@@ -5,5 +5,6 @@ rem shows the page's address and the server's messages; close it to stop Strataq
 rem on your network use Strataq, unless the Models tab's Connect section says otherwise. Arguments go to the server
 rem (--help lists them).
 title Strataq in browser
-"%~dp0app\node\node.exe" "%~dp0app\src\server\main.ts" --open --auto-expose %*
+"%~dp0app\node\node.exe" --experimental-transform-types --disable-warning=ExperimentalWarning ^
+    "%~dp0app\src\server\main.ts" --open --auto-expose %*
 if errorlevel 1 pause

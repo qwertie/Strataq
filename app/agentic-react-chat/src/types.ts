@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode } from 'react';
+import type { ReactNode } from 'react';
 
 /** Effort level sent with a prompt; `undefined` lets the model use its default. */
 export type EffortLevel = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
@@ -36,18 +36,23 @@ export interface ToolCallRecord {
     result?: ToolCallResult;
     /** Set while the tool is still running. */
     running?: boolean;
-    /** The subagent this call started, if any. */
+    /** The subagent this call started or resumed, if any. */
     agent?: SubagentRecord;
 }
 
-/** A subagent started by a tool call. Only the call's result (its report) reaches the agent. */
+/** A run of a subagent, started (or resumed) by a tool call. The subagent's conversation is a
+ *  thread of its own; only what the harness reports back (e.g. the call's result) reaches the
+ *  agent. */
 export interface SubagentRecord {
+    /** The harness's id of the subagent, the same for each of its runs. */
     id: string;
+    /** `ThreadMeta.id` of the subagent's conversation. */
+    threadId: string;
     name?: string;
     model?: string;
     status: SubagentStatus;
-    /** What the subagent did, shown under the tool call. */
-    turn: ChatTurn;
+    /** The call returned at once while the subagent works in the background. */
+    background?: boolean;
 }
 
 /** Where a subagent is in its life; only `running` ones can be stopped. */
@@ -78,6 +83,9 @@ export interface QuestionRecord {
     /** Details shown as code, e.g. the command the harness wants to run. */
     detail?: string;
     options?: string[];
+    /** Options whose choice removes the card once answered, when the rest of the transcript
+     *  already shows the outcome (e.g. "Allow" on a permission request beside its tool call). */
+    hideIfChosen?: string[];
     allowFreeText?: boolean;
     allowMultiple?: boolean;
     /** Non-blocking mode: agent kept working while awaiting an answer. */
@@ -91,7 +99,9 @@ export interface QuestionRecord {
     answeredAt?: number;
 }
 
-/** Measured token & speed statistics for an assistant response. */
+/** Measured token & speed statistics for one model response or, on a `ChatTurn`, for all the
+ *  responses of the turn: the turn's tokens and times are totals while its prompt and cache
+ *  sizes are the last response's. */
 export interface TurnMetrics {
     promptTokens?: number;
     outputTokens?: number;
@@ -99,6 +109,8 @@ export interface TurnMetrics {
     tokensPerSecond?: number;
     promptMs?: number;
     decodeMs?: number;
+    /** On a `ChatTurn`, the context size after it: the last response's prompt plus output. */
+    contextTokens?: number;
 }
 
 /** Position of streamed text or a generated item within an assistant turn. */
@@ -114,6 +126,9 @@ export type TurnPart = (
 export interface ChatTurn {
     id: string;
     role: 'user' | 'assistant';
+    /** Who wrote a user turn: the user (default), or the harness, e.g. a notice that a background
+     *  subagent finished, which woke the agent. */
+    sender?: 'user' | 'harness';
     /** Display order for turns recorded by timeline-aware clients. */
     parts?: TurnPart[];
     /** Raw text or Markdown content. */
@@ -141,7 +156,7 @@ export interface ChatTurn {
     completedAt?: number;
     /** Token & speed measurements once complete. */
     metrics?: TurnMetrics;
-    /** Non-fatal server/tool notice (e.g. tool-round limit). */
+    /** Non-fatal server/tool notice. */
     notice?: string;
     /** Error message if generation failed. */
     error?: string;
@@ -183,6 +198,9 @@ export interface ThreadAnnotations {
 export interface ThreadMeta {
     id: string;
     title: string;
+    /** Picks the view that shows the conversation, e.g. in `AgentChat.conversationViews`
+     *  (default `'chat'`). */
+    type?: string;
     /** True once the user manually renamed the thread (prevents auto-title overwrite). */
     titleManual?: boolean;
     createdAt: number;
@@ -194,15 +212,63 @@ export interface ThreadMeta {
     usedFolders?: string[];
     /** Active working folder remembered for this thread. */
     workingFolder?: string;
+    /** The git branch checked out in `workingFolder` when it was last looked up (see
+     *  `ConversationCatalog.refreshBranch`). */
+    lastKnownBranch?: string;
     /** Harness, model and effort of the latest prompt, restored when the thread is selected. */
     harness?: string;
     model?: string;
     effort?: EffortLevel;
+    /** Tokens in the agent's context window after its latest response, if known. */
+    contextTokens?: number;
     /** Number of turns currently stored in the thread. */
     turnCount: number;
     /** Cached snippet of recent text for fast preview. */
     preview?: string;
+    /** Set when a run finishes while the conversation isn't open, until it is opened. */
+    unread?: boolean;
+    /** When a snoozed conversation wakes up (ms since the epoch). */
+    snoozedUntil?: number;
+    /** The conversation whose agent started this one, a subagent's. `ConversationCatalog.threads`
+     *  leaves such threads out (see `ConversationCatalog.getSubagents`). */
+    parentId?: string;
+    /** The subagent whose conversation this is, and the status of its latest run. */
+    agent?: Pick<SubagentRecord, 'id' | 'name' | 'model' | 'status'>;
+    /** First line of the unsent prompt, if any (the prompt itself is `ThreadAnnotations.draft`). */
+    draftPreview?: string;
+    /** Messages sent while the agent worked, awaiting delivery. They survive Stop and restarts. */
+    followups?: QueuedFollowup[];
+    /** True while the agent runs. If it is still set when nothing runs, the app closed during the
+     *  run, so the conversation can be resumed (`ThreadViewModel.isResumable`). */
+    running?: boolean;
 }
+
+/** How a prompt runs: which harness, model and effort level, in which folder. */
+export interface RunSettings {
+    /** `AgentHarness.id`. */
+    harness?: string;
+    model?: string;
+    effort?: EffortLevel;
+    workingFolder?: string;
+    temperature?: number;
+    maxTokens?: number;
+}
+
+/** A message sent while the agent was working, waiting to be delivered. */
+export interface QueuedFollowup {
+    id: string;
+    text: string;
+    pictures?: ImageAttachment[];
+    /** Delivered at the next safe point instead of when the agent stops. */
+    soon: boolean;
+    /** The settings captured when it was sent. */
+    settings: RunSettings;
+}
+
+/** What a conversation is doing, shown in `ThreadList`: `working` while the agent runs,
+ *  `waiting` while it waits for a tool, `question` while a question awaits the user's answer,
+ *  and `done` while it is `unread`. */
+export type ThreadStatus = 'working' | 'waiting' | 'question' | 'done';
 
 /** Partial slice of turns delivered by `ThreadStore.loadWindow`. */
 export interface ThreadWindow {
@@ -216,8 +282,10 @@ export interface ThreadWindow {
 /** Search result returned by `ThreadStore.searchThreads`. */
 export interface ThreadSearchHit {
     threadId: string;
+    /** How many paragraphs (counting the title as one) contain every word of the query. */
     matchCount: number;
-    snippet: string;
+    /** Text around the first, second and last matching paragraphs in the turns. */
+    snippets: string[];
 }
 
 /** Pluggable persistence backend for threads, turns, and out-of-band annotations. */
@@ -234,7 +302,8 @@ export interface ThreadStore {
     saveTurns(threadId: string, turns: readonly ChatTurn[]): Promise<void>;
     /** Truncates a thread starting at `turnId` (inclusive), used by rewind. */
     truncateFrom(threadId: string, turnId: string): Promise<ChatTurn | undefined>;
-    /** Searches across entire stored conversations to filter the thread list. */
+    /** Searches across entire stored conversations to filter the thread list, returning hits in
+     *  order of relevance (see `searchThreadList`). */
     searchThreads(query: string, options?: { includeArchived?: boolean }): Promise<ThreadSearchHit[]>;
     loadAnnotations(threadId: string): Promise<ThreadAnnotations>;
     saveAnnotations(threadId: string, annotations: ThreadAnnotations): Promise<void>;
@@ -260,6 +329,8 @@ export interface ModelInfo {
     isDefault?: boolean;
     /** Effort levels the model accepts, lowest first (default: unknown, so all are offered). */
     efforts?: readonly EffortLevel[];
+    /** Effort level used when none is sent (default: unknown). */
+    defaultEffort?: EffortLevel;
     /** Overrides the provider's capabilities for this model. */
     capabilities?: ProviderCapabilities;
 }
@@ -312,21 +383,42 @@ export interface InferenceProvider {
     streamChat(request: InferenceRequest): AsyncIterable<InferenceEvent>;
 }
 
-/** Runs agent turns for `ChatController`: an inference API wrapped by `makeApiHarness`, or an
+/** Runs agent turns for an `ArcViewModel`: an inference API wrapped by `makeApiHarness`, or an
  *  agent harness such as Claude Code or Codex that runs its own loop. */
 export interface AgentHarness {
-    /** Unique among the harnesses of a `ChatController`. */
+    /** Unique among the harnesses of an `ArcViewModel`. */
     readonly id: string;
     /** Display name (default: `id`). */
     readonly name?: string;
+    /** Icon in the model picker: an image URL, or SVG markup (`<svg ...>`, inserted as HTML, so
+     *  only from a trusted source) that may use `currentColor`, e.g. `CODEX_ICON`. */
+    readonly icon?: string;
+    /** A command that signs the user in to the harness in a terminal, e.g. `claude auth login`,
+     *  which the model picker offers when `getBilling` says the user isn't using a subscription. */
+    readonly signInCommand?: string;
     /** Static or dynamic getter for model capabilities (vision, maxContext, concurrency). */
     getCapabilities?(): ProviderCapabilities;
     /** Lists the models `AgentRunRequest.model` may name. */
     listModels?(signal?: AbortSignal): Promise<readonly ModelInfo[]>;
+    /** Tells who pays for the harness's inference, e.g. whether Claude Code uses a subscription or
+     *  an API key. It may be cached; `fresh` checks again (e.g. after the user signs in). */
+    getBilling?(fresh?: boolean): Promise<HarnessBilling>;
     /** Starts the harness's state for one conversation; called before its first run. */
     openSession(options: AgentSessionOptions): AgentSession;
     /** Completes a prompt without tools or history, e.g. to title a conversation. */
     generateText?(request: TextRequest): Promise<string>;
+}
+
+/** Who pays for a harness's inference (`AgentHarness.getBilling`). */
+export interface HarnessBilling {
+    /** `subscription`: a plan with usage limits (e.g. Claude Max, ChatGPT Plus); `metered`: paid per
+     *  token (an API key, or a cloud such as Amazon Bedrock); `unmetered`: free to use, e.g. local
+     *  inference; `signedOut`: the harness needs the user to sign in. */
+    kind: 'subscription' | 'metered' | 'unmetered' | 'signedOut' | 'unknown';
+    /** E.g. "Claude Max" or "API key (ANTHROPIC_API_KEY)". */
+    label?: string;
+    /** The signed-in account, e.g. an email address. */
+    account?: string;
 }
 
 /** Setup for one conversation's `AgentSession`. */
@@ -335,6 +427,20 @@ export interface AgentSessionOptions {
     systemPrompt: string;
     /** Tools from `ToolPlugin`s, which the harness calls with `AgentRunRequest.context`. */
     tools: readonly ToolDefinition[];
+    /** Receives the events of subagents (with `agentId`) that arrive between runs, e.g. from a
+     *  background subagent. */
+    onEvent?(event: AgentEvent): void;
+    /** Called when the agent starts a turn on its own, e.g. after a background subagent finished. */
+    onWake?(wake: AgentWake): void;
+}
+
+/** A turn the agent started on its own (see `AgentSessionOptions.onWake`). */
+export interface AgentWake {
+    /** What woke the agent, which it sees as a message from the harness (`ChatTurn.sender`). */
+    notice?: string;
+    /** Streams the turn, which is buffered until this is called. `turnIds` names the turns added for
+     *  it: the notice's, if any, then the assistant turn (`context.turnId`). */
+    run(context: ToolExecutionContext, turnIds: readonly string[]): AsyncIterable<AgentEvent>;
 }
 
 /** One conversation as seen by an `AgentHarness`. */
@@ -342,7 +448,7 @@ export interface AgentSession {
     /** Runs one agent turn, from the user's message until the agent stops. Aborting the run's
      *  signal with a `FollowupInterrupt` lets running subagents finish first. */
     run(request: AgentRunRequest): AsyncIterable<AgentEvent>;
-    /** Stops one subagent of the run in progress. */
+    /** Stops one running subagent, even one working in the background between runs. */
     stopAgent?(agentId: string): void;
     close?(): void | Promise<void>;
 }
@@ -371,10 +477,19 @@ type AgentEventBody =
     | { kind: 'metrics'; metrics: TurnMetrics }
     /** Ends a step of the turn (a model call and its tool calls), a safe point to interrupt. */
     | { kind: 'step_end' }
-    /** Non-fatal notice shown on the turn, e.g. the tool-round limit. */
+    /** Non-fatal notice shown on the turn. */
     | { kind: 'notice'; text: string }
-    /** Starts the subagent `agentId`, under the tool call that started it. */
-    | { kind: 'agent_start'; parentToolCallId: string; name?: string; model?: string }
+    /** Starts a run of the subagent `agentId` (again, if it ran before), from the tool call
+     *  `parentToolCallId`. `prompt` is what the subagent was asked; `background` says the call
+     *  returns at once. */
+    | {
+        kind: 'agent_start';
+        parentToolCallId: string;
+        name?: string;
+        model?: string;
+        prompt?: string;
+        background?: boolean;
+    }
     | { kind: 'agent_end'; status: Exclude<SubagentStatus, 'running'> };
 
 /** Parameters for `AgentHarness.generateText`. */
@@ -400,8 +515,8 @@ export interface ToolExecutionContext {
     workingFolder?: string;
     signal: AbortSignal;
     workspace?: WorkspaceAdapter;
-    /** Opens or focuses a tab in the right panel (e.g. HTML preview or file editor). */
-    openPanelTab(tab: PanelTab): void;
+    /** Opens or focuses a pane beside the conversation (e.g. an HTML preview or a file editor). */
+    openPane(pane: Pane): void;
     /** Emits a durable HTML file link onto the current assistant turn. */
     emitHtmlLink(link: Omit<HtmlFileLink, 'id'>): HtmlFileLink;
     /** Emits an inline HTML block onto the current assistant turn. */
@@ -489,6 +604,9 @@ export interface WorkspaceAdapter {
     resolveHtmlPreview?(path: string, workingFolder?: string): Promise<{ html?: string; url?: string; error?: string }>;
     /** Searches files/symbols in the workspace for the right-hand Search tab. */
     searchWorkspace?(query: string, workingFolder?: string): Promise<WorkspaceSearchHit[]>;
+    /** Gets the git branch checked out in `workingFolder`, or `undefined` if it isn't in a
+     *  repository or has no branch checked out. */
+    getBranch?(workingFolder?: string): Promise<string | undefined>;
     /** Opens an OS folder picker (e.g. Tauri `pickPath`), returning the chosen path. */
     pickFolder?(current?: string): Promise<string | undefined>;
     /** Host-provided context menu actions for files (e.g. Open in VS Code, Reveal in Explorer). */
@@ -552,25 +670,28 @@ export interface OutputPlugin {
     }): ReactNode;
 }
 
-/** Tab shown inside the right panel. */
-export interface PanelTab {
+/** Where a `Pane` goes in the layout. `AgentChat` shows `'right'` panes in its right sidebar and
+ *  `'bottom'` panes in its bottom tray; other layouts can put any other placements anywhere. */
+export type PanePlacement = string | 'right' | 'bottom';
+
+/** Something shown in a pane beside a conversation, e.g. a file, an HTML preview, a terminal or a
+ *  subagent's conversation. `kind` picks what draws it (`AgentChat.paneKinds`), and `data` is
+ *  whatever that needs, e.g. `FilePaneData`. */
+export interface Pane<D = unknown> {
     id: string;
-    kind: 'html' | 'file' | 'search' | 'workspace-files' | string;
+    kind: string;
     title: string;
-    /** Optional path, query, or plugin-specific payload. */
-    path?: string;
-    line?: number;
-    query?: string;
-    workingFolder?: string;
-    data?: unknown;
+    /** Default `'right'`. */
+    placement?: PanePlacement;
+    data?: D;
 }
 
-/** Props passed to a custom `renderPanelTabs` tab-bar renderer. */
-export interface PanelTabBarProps {
-    tabs: readonly PanelTab[];
-    activeTabId: string | undefined;
-    onSelect(tabId: string): void;
-    onClose(tabId: string): void;
+/** Props passed to a custom `renderPaneTabs` tab-bar renderer. */
+export interface PaneTabBarProps {
+    panes: readonly Pane[];
+    activePaneId: string | undefined;
+    onSelect(paneId: string): void;
+    onClose(paneId: string): void;
 }
 
 /** Context-window fill metrics shown in the composer's `ContextMeter`. */
@@ -579,10 +700,4 @@ export interface ContextUsage {
     maxTokens?: number;
 }
 
-/** Style & class override for a named component part (appends `className` by default). */
-export interface PartStyle {
-    className?: string;
-    style?: CSSProperties;
-    /** Set true to replace the library's default structural class instead of appending. */
-    replaceClass?: boolean;
-}
+export type { PartStyle } from './styles.js';

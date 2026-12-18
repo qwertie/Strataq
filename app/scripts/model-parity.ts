@@ -2,8 +2,8 @@
  *  CPU's experts give essentially the GPU's answers, and did a change move the answers?
  *  (engine/tests/model_parity/README.md)
  *
- *      node scripts/model-parity.ts run iq3_s --out ../results/parity/q38 [--save] [--exact] [-- --gpu-mib 55800]
- *      node scripts/model-parity.ts compare NEW.json.gz [--snapshot OLD.json.gz] [--exact]
+ *      npm run parity -- run iq3_s --out ../results/parity/q38 [--save] [--exact] [-- --gpu-mib 55800]
+ *      npm run parity -- compare NEW.json.gz [--snapshot OLD.json.gz] [--exact]
  *
  *  `run` starts the engine of a model configuration (a name from the model configurations folder, --user-data,
  *  default: the checkout's `user-data`; or a path to a model configuration file), runs every setup on it

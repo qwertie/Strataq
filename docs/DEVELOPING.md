@@ -168,7 +168,7 @@ pack. The answers are nonsense (the weights are zeros), but a pass shows that th
 every tensor type and layout in the pack. For example, in `app/`:
 
 ```sh
-node scripts/hollow-download.ts DeepSeek-V4.1-Flash-1214 --all --to C:/AI-models/hollow --exe <build>/strata-ds41.exe
+npm run hollow -- DeepSeek-V4.1-Flash-1214 --all --to C:/AI-models/hollow --exe <build>/strata-ds41.exe
 ```
 
 The script's first comment lists its options.

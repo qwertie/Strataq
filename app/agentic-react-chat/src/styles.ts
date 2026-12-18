@@ -1,6 +1,12 @@
 import type { CSSProperties } from 'react';
 
-import type { PartStyle } from './types.js';
+/** Style & class override for a named component part (appends `className` by default). */
+export interface PartStyle {
+    className?: string;
+    style?: CSSProperties;
+    /** Set true to replace the library's default structural class instead of appending. */
+    replaceClass?: boolean;
+}
 
 /** Joins truthy class names with a space. */
 export function cx(...names: (string | false | null | undefined)[]): string | undefined {

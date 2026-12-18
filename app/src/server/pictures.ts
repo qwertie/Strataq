@@ -69,20 +69,15 @@ class ReaderPictures implements PictureInput<EncodedPicture> {
     private reader?: Promise<PictureReader>;
     /** True once `stop` was called: a picture still being decoded then does not start the reader. */
     private stopped = false;
-    private readonly commands: PictureReaderCommand[];
-    private readonly folder: string;
-    private readonly logFile: string;
-    /** The ids of `<|image_pad|>`, of `<|vision_start|>` (which comes before a picture's), and of the text
-     *  "<|image_pad|>". */
-    private readonly tokens: { pad: number; start: number; literal: number[] };
 
-    constructor(commands: PictureReaderCommand[], folder: string, logFile: string,
-        tokens: { pad: number; start: number; literal: number[] }) {
-        this.commands = commands;
-        this.folder = folder;
-        this.logFile = logFile;
-        this.tokens = tokens;
-    }
+    constructor(
+        private readonly commands: PictureReaderCommand[],
+        private readonly folder: string,
+        private readonly logFile: string,
+        /** The ids of `<|image_pad|>`, of `<|vision_start|>` (which comes before a picture's), and of the text
+         *  "<|image_pad|>". */
+        private readonly tokens: { pad: number; start: number; literal: number[] },
+    ) {}
 
     async prepare(bytes: Buffer) {
         const picture = await getReaderPicture(bytes);
@@ -114,16 +109,12 @@ class ReaderPictures implements PictureInput<EncodedPicture> {
 
 /** Decodes and resizes a DeepSeek V4.1 model's pictures for its engine's vision tower. */
 class DeepSeekPictures implements PictureInput<RgbPicture & { tokens: number }> {
-    private readonly folder: string;
-    /** The image token: every position of a picture's run in the prompt holds it. */
-    private readonly imageToken: number;
-    private readonly shape: DeepSeekPictureShape;
-
-    constructor(folder: string, imageToken: number, shape: DeepSeekPictureShape) {
-        this.folder = folder;
-        this.imageToken = imageToken;
-        this.shape = shape;
-    }
+    constructor(
+        private readonly folder: string,
+        /** The image token: every position of a picture's run in the prompt holds it. */
+        private readonly imageToken: number,
+        private readonly shape: DeepSeekPictureShape,
+    ) {}
 
     async prepare(bytes: Buffer) {
         const picture = await getRgbPicture(bytes, (width, height) => fitDeepSeekSize(width, height, this.shape));

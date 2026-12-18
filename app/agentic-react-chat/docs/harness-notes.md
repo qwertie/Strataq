@@ -22,7 +22,7 @@ entries last within each step.
   again: delivering a message *inside* a running turn would need the transcript to split the
   turn, which no harness needs yet. Send soon = interrupt at the next safe point + new turn, for
   every harness. Revisit if Claude Code/Codex native steering proves clearly better.
-- **Abort reasons reach the agent.** `ChatController` aborts runs with `Error` reasons ("the user
+- **Abort reasons reach the agent.** `ArcViewModel` aborts runs with `Error` reasons ("the user
   stopped the agent", "the user interrupted to send a new message"); harnesses use the reason's
   message. Tools that were requested but not run get the result `Not run: <reason>.`
 - **Stop/Interrupt keeps requested calls.** If a response is stopped after it finished
@@ -97,8 +97,8 @@ entries last within each step.
   connection, so a reloaded page continues them (in-memory only: a host restart starts over).
 - **Catching up (`planHarnessInput`).** Each session remembers the turn ids it has seen. If they
   are a prefix of the history, it sends only the new user messages, preceded by a plain-text
-  transcript of any turns another harness did in between. Otherwise (first run, rewind, retry,
-  changed working folder) it starts a new session and sends the whole transcript. No resume
+  transcript of any turns another harness did in between. Otherwise (first run, rewind, retry)
+  it starts a new session and sends the whole transcript. No resume
   state is persisted (e.g. Claude session ids), since the history can always reseed a session.
 - **Permission prompts** use `askUser` with `source: 'harness'` and `detail` (the command);
   `QuestionCard` draws them with a dashed warning border and a "Permission" badge. Options:
@@ -137,8 +137,7 @@ entries last within each step.
   text. `stopAgent` calls `Query.stopTask`. Claude Code's interrupt stops subagents too, so there
   Interrupt can't spare them. Subagents of subagents aren't shown (their parent call isn't in
   the main turn).
-- **Codex:** not done. Its subagents are separate Codex threads (`collabAgentToolCall`,
-  `subAgentActivity`) whose notifications would need routing to the parent turn.
+- **Codex:** done later (see "Codex subagents" below).
 
 ## Fixes from the second review (Codex GPT-6.1 Sol, high)
 
@@ -150,7 +149,7 @@ entries last within each step.
   carried the run, so an old "Allow" can't answer a newer permission request after a
   reconnect; a run whose signal is already aborted doesn't start.
 - Claude Code and Codex replan from the whole history whenever they start a new process or
-  thread (the working folder changed, or Codex restarted), and a Claude Code query that failed
+  thread (e.g. Codex restarted), and a Claude Code query that failed
   is closed and replaced. A missing `codex` executable is reported ("Codex failed to start")
   instead of crashing the process.
 - `send` with only a `harness` override uses that harness's default model (not the chosen
@@ -177,3 +176,119 @@ entries last within each step.
   failure. A finished subagent's (and the main turn's) tool cards that never got a result end
   with "Ended without a result." The composer's Stop confirmation resets when the conversation
   changes or the run ends.
+
+## Subagents as conversations, and turns the agent starts on its own
+
+- **Bug.** The Claude Code adapter read Claude Code's messages only during a run, up to the next
+  `result`. When a background subagent finished, Claude Code started a turn on its own; its
+  messages waited unread, so every later run showed the previous reply (off by one). SendMessage
+  resumes weren't recognized, and subagents' text (sent whole in `assistant` messages, not
+  streamed) was dropped.
+- **Subagents are conversations.** A subagent's conversation is a thread like any other, with
+  `ThreadMeta.parentId` and `ThreadMeta.agent` (id, name, status). Its id derives from the
+  parent's id and the agent id, so SendMessage resumes add runs to the same conversation (a user
+  turn with the prompt, then an assistant turn). `SubagentRecord` on a tool call only links to
+  it. `ChatController.threads` leaves these threads out (`getSubagents`).
+- **UI.** Every subagent, foreground or background, is a chip under its tool card; Open shows its
+  conversation read-only in a right-panel tab. The selected conversation lists its subagents as
+  indented rows in `ThreadList`; clicking one selects the parent and opens that tab. Asked
+  whether a subagent row should open in the right panel or as the main conversation:
+  > OK
+  (the right panel). Asked whether foreground subagents should still show inline:
+  > if it's simpler, omit this (foreground => sidebar too)
+- **Between runs.** `AgentSessionOptions.onEvent` gets subagents' events between runs, and
+  `onWake` gets turns the agent starts on its own. The notice that woke it is shown as a user turn
+  with `sender: 'harness'`, since the model sees it. A wake makes the conversation busy like a
+  send (messages sent meanwhile queue), and a wake that arrives while busy runs after the current
+  turn. The Claude adapter reads each process's messages for its whole life (`startMessagePump`),
+  and a run ends at its own `result`, so the composer is free while background subagents work.
+- **Notice text.** Claude Code doesn't emit the text it injects; the adapter uses a
+  `task-notification` user message if one comes, or else `Background agent "<name>" <status>:
+  <summary>` from `task_notification`.
+- **Remote.** The host sends `sessionEvent` and `wake` to the browser of the session's latest run,
+  or keeps them until the session's next run if that browser left. **Limitation:** a wake
+  delivered that way is shown after that run's turn, though Claude Code did it earlier.
+- Smoke test (2026-12-15, real CLI, Haiku): a background subagent's reply, the self-started turn
+  and a SendMessage resume all landed in the right places.
+
+## Codex subagents
+
+- **What Codex sends** (probed 2026-12-15, Codex 0.177.3, `multi_agent` and `multi_agent_v2`
+  alike): a spawn is a `subAgentActivity` item (`kind: started`, id = the spawn call,
+  `agentThreadId`, `agentPath` like `/root/pong`, `model`) on the parent thread. The subagent is a
+  Codex thread of its own, whose `turn/started`, items, `turn/completed` and requests (approvals,
+  dynamic tool calls) carry its `threadId`. Input sent to it later is `kind: interacted`, followed
+  by a new turn of its thread; `wait` and the other collab tools are `collabAgentToolCall` items.
+  Subagents always run asynchronously, and when one finishes after the parent's turn, Codex
+  doesn't start a parent turn on its own (so there is no wake), it only adds a `subAgentActivity`
+  `kind: completed` item to the parent.
+- **Mapping.** Spawn and input calls become `spawn_agent` / `send_input` tool cards, and each turn
+  of the subagent's thread is a run (`agent_start` with `background: true`, `agent_end` from the
+  turn's status) started by the latest such call, so follow-ups add to the same conversation.
+  Subagents' events go into the run while one is going and to `onEvent` between runs. Their
+  approvals and chat-tool calls use the latest run's context (as with Claude Code). `stopAgent`
+  interrupts the subagent's turn.
+- **Limitations.** The prompt a subagent got isn't available (not in notifications,
+  `thread/read` or `thread/turns/list`), so its conversation starts with its reply. Subagents of
+  subagents get no handler: their requests are refused.
+
+## Billing: subscriptions vs. API keys
+
+- **How the CLIs are billed.** Both harnesses drive the user's own CLI, which uses its own sign-in
+  (Claude Pro/Max, a ChatGPT plan) unless a key overrides it: `ANTHROPIC_API_KEY` or
+  `ANTHROPIC_AUTH_TOKEN` (also from `settings.json`'s `env` or `apiKeyHelper`) for Claude Code,
+  an API-key sign-in for Codex. T3 Code works the same way and, rather than enforcing a mode,
+  shows which one is in use.
+- **`AgentHarness.getBilling`** reports `subscription`, `metered` (API key or cloud), `unmetered`
+  (e.g. local inference, set with `makeApiHarness`'s `billing` option), `signedOut` or `unknown`.
+  Claude Code's comes from the account in its `initialize` reply (shared with `listModels`, one
+  probe); Codex's from `account/read`. The model picker shows it above the lists.
+- **`requireSubscription`** (both CLI harnesses) hides the key variables from the CLI and refuses
+  to start a session unless the account is a subscription. The check is needed because a key can
+  come from places other than the environment. T3 has no such option: a desktop app's user owns
+  its environment, and T3 only strips keys for the Codex runtime it manages itself.
+
+## Changing the working folder mid-conversation
+
+Changing folders used to start a new Claude Code process or Codex thread, which lost the prompt
+cache, the reasoning and full tool output, and killed running subagents. Now both keep their
+sessions:
+
+- **Codex** passes `cwd` on every `turn/start`, which moves the thread for that turn and later
+  ones.
+- **Claude Code** can't move a running process, so `applyFlagSettings` adds the folder to
+  `permissions.additionalDirectories` (keeping the permissions from `sdkOptions.settings`, since
+  the call replaces the whole `permissions` value). Relative paths still resolve against the
+  starting folder, and the new folder's `CLAUDE.md` and skills aren't loaded
+  (`register_repo_root` takes only subfolders of folders the session already has).
+- **`ChatController`** tells the agent, visibly: the first user message after a change starts
+  with "Please start working in this folder instead: <folder>". This also tells API harnesses,
+  whose model otherwise never learns of the change.
+
+Not built, for when a harness must restart to change folders: harnesses would declare that as a
+static fact in browser-safe shared code (not a server query), and sending a message in a new
+folder would ask first, e.g. in a `QuestionCard`: "Claude Code does not support changing folders
+mid-conversation, so changing it will restart it and rebuild the conversation, which stops 2
+running sub-agents. [Switch and send] [Soft folder change and send] [Cancel]". Checking at send
+time, not when the folder is picked, avoids a race with subagents the agent starts in between.
+The composer's folder, context and attachment widgets would also take per-harness facts (e.g.
+attachment limits) from that shared code, with one shared component drawing them.
+
+## Terminals, the BottomTray and signing in
+
+- **Design.** `TerminalBackend` (level 1, `src/terminals/`) opens terminals by id.
+  `makeRemoteTerminals` connects to `makeTerminalHost` (node-pty, as T3 Code uses) over a
+  WebSocket, and `TerminalView` draws a terminal with xterm.js. The host keeps each shell and its
+  recent output while no browser is attached. Its messages name the attachment (`open`) they're
+  for, so React's quick detach and reattach in StrictMode can't double the replay.
+- **Sign-in.** `AgentHarness.signInCommand` (`claude auth login`, `codex login`). The model picker
+  offers "Sign in" when the billing is `signedOut` or `metered`; it opens a terminal tab that types
+  the command, and the picker checks the billing again whenever it opens.
+- Asked whether "Fork conversation" should be interactive in the right panel, and when:
+  > Interactive, later commit
+- Asked where terminals live (both the BottomTray and right-panel tabs, the tray spanning only the
+  chat column):
+  > Both, and my thinking was that the terminal would consume only space that the conversation
+  > now occupies, not also right-sidebar space
+- Asked about lifetime (per conversation, starting in its working folder, kept by the server
+  across reloads, vs. global): per conversation.

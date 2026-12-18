@@ -3,6 +3,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { t } from '../i18n.js';
 import { reactive } from '../reactivity.js';
 import { cx } from '../styles.js';
+import { getScaledFontSize } from '../theme.js';
 import type { StorageInfo, WorkspaceAdapter, WorkspaceFileEntry } from '../types.js';
 
 /** Props for `WorkspaceFilesPanel`. */
@@ -265,7 +266,7 @@ const headerStyle: React.CSSProperties = {
 };
 
 const storageStyle: React.CSSProperties = {
-    fontSize: 12.5,
+    fontSize: getScaledFontSize(0.893),
     color: 'var(--arc-text-muted)',
 };
 
@@ -279,7 +280,7 @@ const dropzoneStyle: React.CSSProperties = {
     padding: '8px 10px',
     border: '1px dashed var(--arc-border-strong)',
     borderRadius: 'var(--arc-radius-sm)',
-    fontSize: 12,
+    fontSize: getScaledFontSize(0.857),
     color: 'var(--arc-text-muted)',
     textAlign: 'center',
 };
@@ -304,14 +305,14 @@ const filePathStyle: React.CSSProperties = {
     flex: 1,
     minWidth: 0,
     fontFamily: 'var(--arc-mono)',
-    fontSize: 12,
+    fontSize: getScaledFontSize(0.857),
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
 };
 
 const fileSizeStyle: React.CSSProperties = {
-    fontSize: 11.5,
+    fontSize: getScaledFontSize(0.821),
     color: 'var(--arc-text-muted)',
     whiteSpace: 'nowrap',
 };
@@ -324,7 +325,7 @@ const rowActionsStyle: React.CSSProperties = {
 };
 
 const mutedStyle: React.CSSProperties = {
-    fontSize: 13,
+    fontSize: getScaledFontSize(0.929),
     color: 'var(--arc-text-muted)',
 };
 

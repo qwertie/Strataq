@@ -10,7 +10,8 @@ export interface TemplateMessage {
 export type WorkerRequest =
     | { type: 'load'; model: string }
     | { type: 'generate'; id: number; messages: TemplateMessage[]; maxTokens: number; temperature: number }
-    | { type: 'interrupt'; id: number };
+    | { type: 'interrupt'; id: number }
+    | { type: 'prefetch' };
 
 /** Messages the inference worker sends back to the page; an `error` without `id` is fatal. */
 export type WorkerResponse =

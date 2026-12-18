@@ -28,20 +28,18 @@ export class Tokenizer {
     private readonly pieceCache = new Map<string, number[]>();
     private readonly bytesCache = new Map<number, Uint8Array>();
 
-    /** Gets each token's text, by id. */
-    readonly tokens: string[];
-    /** Gets each token's GGUF type, by id; see `specialIds`. */
-    readonly tokenTypes: number[];
-    /** Gets the ids of special roles from the GGUF, e.g. `{ eos: 1 }` or
-     *  `{ 'tokenizer.ggml.eos_token_id': 248046 }`. */
-    readonly roleIds: Record<string, number>;
-
     /** @param pre the pre-tokenizer: `qwen35` (or empty), `qwen4` or a name starting with `deepseek`. */
-    constructor(tokens: string[], merges: string[], tokenTypes: number[] = [], pre = 'qwen35',
-        roleIds: Record<string, number> = {}) {
-        this.tokens = tokens;
-        this.tokenTypes = tokenTypes;
-        this.roleIds = roleIds;
+    constructor(
+        /** Gets each token's text, by id. */
+        readonly tokens: string[],
+        merges: string[],
+        /** Gets each token's GGUF type, by id; see `specialIds`. */
+        readonly tokenTypes: number[] = [],
+        pre = 'qwen35',
+        /** Gets the ids of special roles from the GGUF, e.g. `{ eos: 1 }` or
+         *  `{ 'tokenizer.ggml.eos_token_id': 248046 }`. */
+        readonly roleIds: Record<string, number> = {},
+    ) {
         tokens.forEach((t, i) => this.ids.set(t, i));
         merges.forEach((m, i) => {
             if (m !== '')
@@ -195,11 +193,8 @@ export class Tokenizer {
  *  across tokens until its last byte arrives. */
 export class Detokenizer {
     private readonly decoder = new TextDecoder('utf-8');
-    private readonly tokenizer: Tokenizer;
 
-    constructor(tokenizer: Tokenizer) {
-        this.tokenizer = tokenizer;
-    }
+    constructor(private readonly tokenizer: Tokenizer) {}
 
     /** Gets the text that `id` completes (possibly empty). */
     push(id: number): string {

@@ -45,13 +45,6 @@ const LOG_TAIL_LINES = 12;
  *  One picture is read at a time; the rows of recent pictures are kept in the work folder.
  */
 export class PictureReader {
-    /** Gets the width of each row: the text model's embedding size. */
-    width = 0;
-    /** Gets how the running reader was started: the first of `start`'s commands that started. */
-    command: PictureReaderCommand;
-    private process: ReaderProcess;
-    private readonly folder: string;
-    private readonly logFile?: string;
     /** The kept pictures' row counts and output files, by hash, least recently used first. */
     private readonly kept = new Map<string, { tokens: number; file: string }>();
     /** Ends when the reader has finished the pictures asked for so far. */
@@ -59,14 +52,15 @@ export class PictureReader {
     /** True once `stop` was called: pictures still waiting then fail instead of starting the reader again. */
     private stopped = false;
 
-    private constructor(command: PictureReaderCommand, process: ReaderProcess, width: number, folder: string,
-        logFile?: string) {
-        this.command = command;
-        this.process = process;
-        this.width = width;
-        this.folder = folder;
-        this.logFile = logFile;
-    }
+    private constructor(
+        /** Gets how the running reader was started: the first of `start`'s commands that started. */
+        public command: PictureReaderCommand,
+        private process: ReaderProcess,
+        /** Gets the width of each row: the text model's embedding size. */
+        public width: number,
+        private readonly folder: string,
+        private readonly logFile?: string,
+    ) {}
 
     /** Starts the first of `commands` that starts (a GPU reader first, then the CPU reader to fall back on), in
      *  `folder` (a folder of its own, whose path has no spaces), appending its log to `logFile`. `note` gets a line

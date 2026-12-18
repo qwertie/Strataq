@@ -1,106 +1,193 @@
 import { useState } from 'react';
 
+import chatScreenshot from '../../docs/images/chat-screenshot.png';
+import collapsibleShot from './assets/collapsible-details.png';
+import marginNotesShot from './assets/margin-notes.png';
 import { LiveDemo } from './demo/LiveDemo.js';
 
 const REPO_URL = 'https://github.com/qwertie/agentic-react-chat';
+const NPM_URL = 'https://www.npmjs.com/package/agentic-react-chat';
+const INSTALL_COMMAND = 'npm i agentic-react-chat';
 
-const FEATURES = [
+const QUICK_START = `import 'agentic-react-chat/chat.css';
+import { AgentChat, autoTheme, makeOpenAIProvider } from 'agentic-react-chat';
+import { makeBrowserWorkspacePlugin } from 'agentic-react-chat/web-sandbox';
+
+const provider = makeOpenAIProvider({
+    baseUrl: 'http://127.0.0.1:8080/v1',
+    model: 'my-model',
+});
+
+export function App() {
+    return (
+        <AgentChat
+            provider={provider}
+            theme={autoTheme}
+            plugins={[makeBrowserWorkspacePlugin()]}
+        />
+    );
+}`;
+
+interface Feature {
+    title: string;
+    body: string;
+    image?: { src: string; alt: string };
+    wide?: boolean;
+}
+
+const FEATURES: Feature[] = [
     {
-        title: 'Composable widgets',
-        body: 'Use the AgentChat shell, or pick parts: ThreadList, MessageList, Composer, RightPanel, '
-            + 'SplitPane and more.',
+        title: 'Made for long transcripts',
+        body: 'Margin notes, highlights, text sizes and one-click collapsing turn a long agent session '
+            + 'into something you can study, annotate and come back to. Notes stay out of the model’s context.',
+        image: { src: marginNotesShot, alt: 'Numbered steps with notes in the right margin' },
+        wide: true,
     },
     {
-        title: 'Bring any model',
+        title: 'Any model, any harness',
         body: 'OpenAI and Anthropic providers are built in, with append-only history for KV-cache reuse. '
-            + 'Write a provider for anything else, like the in-browser one below.',
+            + 'Claude Code and Codex run as harnesses, and the user can switch mid-conversation.',
     },
     {
         title: 'Tools and workspaces',
-        body: 'A QuickJS + IndexedDB sandbox in the browser, or real folders on a desktop/server, plus '
-            + 'ask_user questions, HTML previews and MCP.',
+        body: 'A QuickJS + IndexedDB sandbox in the browser, or real folders and Node.js on a desktop or '
+            + 'server. Plus ask_user questions, live HTML previews, subagents and MCP.',
     },
     {
-        title: 'Fast streaming Markdown',
+        title: 'Streaming Markdown that stays fast',
         body: 'Finished blocks render once; only the trailing block updates. Callouts, tables, '
-            + 'clickable file links and pluggable renderers.',
+            + 'collapsible details and clickable file links are built in, and every renderer is pluggable.',
+        image: { src: collapsibleShot, alt: 'Two collapsed details sections' },
+        wide: true,
     },
     {
-        title: 'Reading tools',
-        body: 'Margin notes, highlights, collapsible blocks, text sizes and repeated-phrase detection '
-            + 'for long agent transcripts.',
+        title: 'Built from parts',
+        body: 'AgentChat is assembled from ThreadList, ThreadTranscript, Composer, RightPanel, SplitPane and '
+            + 'more. Use the whole shell, or only the pieces you need.',
     },
     {
         title: 'Your state library, your theme',
         body: 'Plain React, MobX or Legend-State. CSS-variable themes, className and typed parts '
-            + 'overrides, and pluggable translation.',
+            + 'overrides, and pluggable storage and translation.',
+        wide: true,
     },
 ];
 
-/** Draft homepage: hero, feature grid and an in-browser live demo. */
+/** The homepage: hero, live in-browser demo, features and quick start. */
 export function App() {
-    const [copied, setCopied] = useState(false);
-
     return (
         <div className="site">
             <header className="site-nav">
-                <span className="site-logo">agentic-react-chat</span>
-                <nav>
-                    <a href="#demo">Demo</a>
-                    <a href="#features">Features</a>
-                    <a href={REPO_URL}>GitHub</a>
-                </nav>
+                <div className="site-nav-inner">
+                    <a className="site-logo" href="#top">
+                        <span className="site-logo-mark" aria-hidden="true" />
+                        agentic-react-chat
+                    </a>
+                    <nav>
+                        <a href="#demo">Demo</a>
+                        <a href="#features">Features</a>
+                        <a href="#start">Get started</a>
+                        <a className="site-nav-github" href={REPO_URL}>GitHub</a>
+                    </nav>
+                </div>
             </header>
 
-            <section className="hero">
-                <p className="hero-kicker">React library · MIT · draft homepage</p>
-                <h1>Agent chat interfaces, built from parts.</h1>
-                <p className="hero-lede">
-                    Modular, stylable, reactive components and a plugin stack for agentic chat: streaming
-                    Markdown, tool calls, workspaces and pluggable model providers.
-                </p>
-                <div className="hero-actions">
-                    <a className="btn btn-primary" href="#demo">Try it in your browser</a>
-                    <button type="button" className="btn btn-code" onClick={copyInstall}>
-                        <code>npm i agentic-react-chat</code>
-                        <span className="btn-code-hint">{copied ? 'Copied' : 'Copy'}</span>
-                    </button>
-                </div>
-            </section>
+            <main id="top">
+                <section className="hero">
+                    <p className="hero-kicker">Open-source React components · MIT</p>
+                    <h1>
+                        Chat interfaces for agents that <span className="hero-accent">do real work</span>.
+                    </h1>
+                    <p className="hero-lede">
+                        Streaming Markdown, tool calls, live previews, sandboxed workspaces and Claude Code or
+                        Codex harnesses, as React components you can theme, rearrange or take apart.
+                    </p>
+                    <div className="hero-actions">
+                        <a className="btn btn-primary" href="#demo">Try it in your browser</a>
+                        <CopyCommand command={INSTALL_COMMAND} />
+                    </div>
+                    <div className="hero-shot">
+                        <img
+                            src={chatScreenshot}
+                            width={1370}
+                            height={775}
+                            alt="agentic-react-chat with a conversation list, a chat and an HTML preview of a 3D scene"
+                        />
+                    </div>
+                </section>
 
-            <section id="demo" className="section">
-                <h2>Live demo</h2>
-                <p className="section-lede">
-                    This is the real <code>AgentChat</code> component. The model, Falcon-H1-Tiny-90M-Instruct,
-                    runs entirely on your device with Transformers.js (WebGPU, or WASM as a fallback). Nothing
-                    you type leaves your browser. It is a 90-million-parameter model, so expect charming
-                    nonsense rather than wisdom.
-                </p>
-                <LiveDemo />
-            </section>
+                <section id="demo" className="section">
+                    <div className="section-head">
+                        <p className="section-kicker">Live demo</p>
+                        <h2>A real model, running in this tab</h2>
+                        <p>
+                            This is the actual <code>AgentChat</code> component. Falcon-H1-Tiny-90M runs on your
+                            device with Transformers.js (WebGPU, or WASM as a fallback), so nothing you type leaves
+                            your browser, and your conversations stay in its storage. It has only 90 million
+                            parameters, so expect charm rather than wisdom.
+                        </p>
+                    </div>
+                    <LiveDemo />
+                </section>
 
-            <section id="features" className="section">
-                <h2>What's inside</h2>
-                <div className="feature-grid">
-                    {FEATURES.map(feature => (
-                        <article key={feature.title} className="feature">
-                            <h3>{feature.title}</h3>
-                            <p>{feature.body}</p>
-                        </article>
-                    ))}
-                </div>
-            </section>
+                <section id="features" className="section">
+                    <div className="section-head">
+                        <p className="section-kicker">What’s inside</p>
+                        <h2>Everything an agent chat needs, nothing it doesn’t</h2>
+                    </div>
+                    <div className="feature-grid">
+                        {FEATURES.map(feature => (
+                            <article key={feature.title} className={feature.wide ? 'feature feature-wide' : 'feature'}>
+                                <div>
+                                    <h3>{feature.title}</h3>
+                                    <p>{feature.body}</p>
+                                </div>
+                                {feature.image && (
+                                    <img className="feature-shot" src={feature.image.src} alt={feature.image.alt} />
+                                )}
+                            </article>
+                        ))}
+                    </div>
+                </section>
+
+                <section id="start" className="section start">
+                    <div className="section-head">
+                        <p className="section-kicker">Get started</p>
+                        <h2>A working chat in a dozen lines</h2>
+                        <p>
+                            Point it at any OpenAI-compatible server, such as llama.cpp, vLLM or a hosted API.
+                            See the <a href={`${REPO_URL}#readme`}>README</a> for Anthropic, Claude Code, Codex and
+                            the rest.
+                        </p>
+                        <CopyCommand command={INSTALL_COMMAND} />
+                    </div>
+                    <pre className="code-block"><code>{QUICK_START}</code></pre>
+                </section>
+            </main>
 
             <footer className="site-footer">
-                <a href={REPO_URL}>GitHub</a>
-                <a href="https://www.npmjs.com/package/agentic-react-chat">npm</a>
-                <span>MIT License</span>
+                <span>agentic-react-chat · MIT License</span>
+                <nav>
+                    <a href={REPO_URL}>GitHub</a>
+                    <a href={NPM_URL}>npm</a>
+                </nav>
             </footer>
         </div>
     );
+}
 
-    function copyInstall() {
-        void navigator.clipboard.writeText('npm i agentic-react-chat').then(() => {
+function CopyCommand(p: { command: string }) {
+    const [copied, setCopied] = useState(false);
+    return (
+        <button type="button" className="btn btn-code" onClick={copy} title="Copy to clipboard">
+            <span className="btn-code-prompt" aria-hidden="true">$</span>
+            <code>{p.command}</code>
+            <span className="btn-code-hint">{copied ? 'Copied' : 'Copy'}</span>
+        </button>
+    );
+
+    function copy() {
+        void navigator.clipboard.writeText(p.command).then(() => {
             setCopied(true);
             setTimeout(() => setCopied(false), 1500);
         });

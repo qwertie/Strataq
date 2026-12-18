@@ -589,7 +589,8 @@ if(STRATA_BUILD_TESTS AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../tools/source-rul
   endif()
   if(_strata_node_version VERSION_GREATER_EQUAL 24)
     # Node expands the pattern itself, so it works without a shell
-    add_test(NAME source_rules COMMAND ${STRATA_NODE} --test "tools/source-rules/*.test.ts"
+    add_test(NAME source_rules COMMAND ${STRATA_NODE}
+             --experimental-transform-types --disable-warning=ExperimentalWarning --test "tools/source-rules/*.test.ts"
              WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
   else()
     add_test(NAME source_rules COMMAND ${CMAKE_COMMAND} -E echo

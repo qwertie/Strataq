@@ -140,7 +140,7 @@ new number is published, so publish the engines with the app.
 
 ## Steps
 
-1. Run the interactive release script (`node ci/release.ts`, or `ci\Release.cmd` / `./ci/release.sh`; see
+1. Run the interactive release script (`ci\Release.cmd` or `./ci/release.sh`; see
    [ci/README.md](../README.md)). It checks the branch, updates `app/desktop/Cargo.toml` and `app/package.json`,
    commits and tags `v<version>`, and triggers `.github/workflows/release.yml` on `main` (so the job reads and
    refreshes `main`'s compiler caches, instead of starting cold on a tag). It creates a **draft** release and attaches
@@ -154,13 +154,15 @@ new number is published, so publish the engines with the app.
    Python:
 
    ```bat
-   node ci\installer-packaging\get-rocm-sdk.ts .rocm-sdk
+   node --experimental-transform-types --disable-warning=ExperimentalWarning ^
+       ci\installer-packaging\get-rocm-sdk.ts .rocm-sdk
    set ROCM_PATH=%CD%\.rocm-sdk\_rocm_sdk_devel
    set STRATAQ_BACKEND=hip
    set STRATAQ_PORTABLE=ON
    set STRATAQ_HIP_ARCH=gfx1030;gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1200;gfx1201
    Build-engine.cmd
-   node ci\installer-packaging\package-engines.ts engine\build\hip-release v<version>
+   node --experimental-transform-types --disable-warning=ExperimentalWarning ^
+       ci\installer-packaging\package-engines.ts engine\build\hip-release v<version>
    gh release upload v<version> ci\installer-packaging\out\strataq-engines-v<version>-windows-hip.zip ^
        ci\installer-packaging\out\strataq-engines-v<version>-windows-hip.json
    ```

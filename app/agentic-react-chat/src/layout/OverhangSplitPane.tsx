@@ -3,8 +3,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 
 import { t } from '../i18n.js';
 import { reactive } from '../reactivity.js';
-import { cx, makePartProps } from '../styles.js';
-import type { PartStyle } from '../types.js';
+import { cx, makePartProps, type PartStyle } from '../styles.js';
 import { Draggable } from './Draggable.js';
 
 export type OverhangFocus = 'left' | 'right';

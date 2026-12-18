@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-import { ChatController } from 'agentic-react-chat';
+import { ArcViewModel } from 'agentic-react-chat';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi, type MockInstance } from 'vitest';
@@ -115,7 +115,7 @@ describe('App', () => {
 
     it('keeps a chat request alive through status polls and tab changes', async () => {
         window.location.hash = 'models';
-        const init = vi.spyOn(ChatController.prototype, 'init');
+        const init = vi.spyOn(ArcViewModel.prototype, 'init');
         const originalFetch = globalThis.fetch;
         let onStarted!: (signal: AbortSignal) => void;
         const started = new Promise<AbortSignal>(resolve => { onStarted = resolve; });
@@ -134,10 +134,10 @@ describe('App', () => {
             const root = await showApp();
             expect(init).not.toHaveBeenCalled();
             await act(async () => findButton('Chat').click());
-            const controller = init.mock.instances.at(-1) as ChatController;
+            const vm = init.mock.instances.at(-1) as ArcViewModel;
             const initializations = init.mock.calls.length;
             await act(async () => {
-                generation = controller.send('Tell me about turtles.');
+                generation = vm.active!.send('Tell me about turtles.');
                 await started;
             });
             const signal = await started;

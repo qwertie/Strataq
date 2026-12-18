@@ -1,0 +1,12 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "types": ["node", "vite/client"],
+    "paths": {
+      "agentic-react-chat": ["../src/index.ts"],
+      "agentic-react-chat/harness-node": ["../src/harness-node/index.ts"]
+    }
+  },
+  "include": ["server", "web", "shared", "*.ts"]
+}

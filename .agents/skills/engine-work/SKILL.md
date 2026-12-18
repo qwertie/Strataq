@@ -46,8 +46,8 @@ because NVIDIA's numbers are unknown. Name the cards that nobody measured in you
 - The CPU checks, in `engine/`:
   `cmake --preset cpu-check && cmake --build --preset cpu-check && ctest --preset cpu-check`.
 - The source rules, lint-like checks of the engine's code (`gpu::` stand-ins, settings reader, settings list) and of
-  `data/` (every file in it is named outside it): `node --test "tools/source-rules/*.test.ts"` in the checkout. ctest
-  runs them too, and `npm run typecheck` in `app/` checks their types.
+  `data/` (every file in it is named outside it): `npm run ts -- --test "../tools/source-rules/*.test.ts"` in `app/`.
+  ctest runs them too, and `npm run typecheck` in `app/` checks their types.
 - Building by hand, AMD tuning tables and GPU tests: [DEVELOPING.md](../../../docs/DEVELOPING.md). On Windows with
   HIP, read its "GPU tests" before the first `ctest`: a missing `PATH` entry makes tests hang on error windows.
 - Build every backend a file touches (CUDA, HIP) before asking for review.

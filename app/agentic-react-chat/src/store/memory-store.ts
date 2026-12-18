@@ -6,6 +6,7 @@ import type {
     ThreadStore,
     ThreadWindow,
 } from '../types.js';
+import { searchThreadList } from './thread-search.js';
 
 /** In-memory `ThreadStore` implementation suitable for tests, SSR, or ephemeral sessions. */
 export class MemoryThreadStore implements ThreadStore {
@@ -94,20 +95,8 @@ export class MemoryThreadStore implements ThreadStore {
         query: string,
         options?: { includeArchived?: boolean },
     ): Promise<ThreadSearchHit[]> {
-        const trimmed = query.trim();
-        if (!trimmed) {
-            return [];
-        }
         const ordered = sortAndFilterThreads([...this.metas.values()], options?.includeArchived);
-        const hits: ThreadSearchHit[] = [];
-        for (const meta of ordered) {
-            const turns = this.turnsByThread.get(meta.id) ?? [];
-            const hit = matchThreadSearch(meta, turns, trimmed);
-            if (hit) {
-                hits.push(hit);
-            }
-        }
-        return hits;
+        return searchThreadList(ordered, id => this.turnsByThread.get(id) ?? [], query);
     }
 
     async loadAnnotations(threadId: string): Promise<ThreadAnnotations> {
@@ -123,6 +112,26 @@ export class MemoryThreadStore implements ThreadStore {
 /** Creates an in-memory `ThreadStore`. */
 export function makeMemoryStore(): ThreadStore {
     return new MemoryThreadStore();
+}
+
+/** Wraps `store` so that threads whose ids are in `unlisted` live in memory instead, left out of
+ *  `listThreads` and `searchThreads`. */
+export function makeUnlistedOverlay(store: ThreadStore, unlisted: ReadonlySet<string>): ThreadStore {
+    const memory = makeMemoryStore();
+    const pick = (id: string) => (unlisted.has(id) ? memory : store);
+    return {
+        listThreads: options => store.listThreads(options),
+        searchThreads: (query, options) => store.searchThreads(query, options),
+        getThreadMeta: id => pick(id).getThreadMeta(id),
+        saveThreadMeta: meta => pick(meta.id).saveThreadMeta(meta),
+        deleteThread: id => pick(id).deleteThread(id),
+        loadWindow: (id, options) => pick(id).loadWindow(id, options),
+        loadAllTurns: id => pick(id).loadAllTurns(id),
+        saveTurns: (id, turns) => pick(id).saveTurns(id, turns),
+        truncateFrom: (id, turnId) => pick(id).truncateFrom(id, turnId),
+        loadAnnotations: id => pick(id).loadAnnotations(id),
+        saveAnnotations: (id, annotations) => pick(id).saveAnnotations(id, annotations),
+    };
 }
 
 /** Creates an empty `ThreadAnnotations` container. */
@@ -205,45 +214,6 @@ export function pruneAnnotationsForTurns(
     return { ...annotations, blocks, notes };
 }
 
-/** Runs a case-insensitive search across a thread's title and turns. */
-export function matchThreadSearch(
-    meta: ThreadMeta,
-    turns: readonly ChatTurn[],
-    query: string,
-): ThreadSearchHit | undefined {
-    const needle = query.toLowerCase();
-    let matchCount = 0;
-    let snippet = '';
-
-    const sources: string[] = [meta.title];
-    for (const turn of turns) {
-        if (turn.content) {
-            sources.push(turn.content);
-        }
-    }
-
-    for (const text of sources) {
-        const lower = text.toLowerCase();
-        let pos = 0;
-        while (true) {
-            const idx = lower.indexOf(needle, pos);
-            if (idx === -1) {
-                break;
-            }
-            if (matchCount === 0) {
-                snippet = buildSnippet(text, idx, needle.length);
-            }
-            matchCount += 1;
-            pos = idx + needle.length;
-        }
-    }
-
-    if (matchCount === 0) {
-        return undefined;
-    }
-    return { threadId: meta.id, matchCount, snippet };
-}
-
 /** Derives a short preview string from the trailing non-empty turn content. */
 export function derivePreviewFromTurns(turns: readonly ChatTurn[]): string | undefined {
     for (let i = turns.length - 1; i >= 0; i -= 1) {
@@ -261,15 +231,4 @@ export function cloneValue<T>(value: T): T {
         return structuredClone(value);
     }
     return JSON.parse(JSON.stringify(value)) as T;
-}
-
-function buildSnippet(text: string, matchIndex: number, matchLength: number): string {
-    const contextBefore = 35;
-    const contextAfter = 65;
-    const start = Math.max(0, matchIndex - contextBefore);
-    const end = Math.min(text.length, matchIndex + matchLength + contextAfter);
-    const prefix = start > 0 ? '…' : '';
-    const suffix = end < text.length ? '…' : '';
-    const slice = text.slice(start, end).replace(/\s+/g, ' ').trim();
-    return `${prefix}${slice}${suffix}`;
 }

@@ -30,13 +30,13 @@ export default defineConfig({
     },
 });
 
-/** Maps tsconfig.json's exact import paths to source files for Vite. */
+/** Maps tsconfig.json's exact import paths (the built chat library's types) to the matching files for Vite. */
 function findPathAliases() {
     const tsconfig: { compilerOptions: { paths: Record<string, string[]> } } =
         JSON.parse(readFileSync(new URL('tsconfig.json', import.meta.url), 'utf8'));
     return Object.entries(tsconfig.compilerOptions.paths).map(([name, [file]]) => ({
         find: new RegExp(`^${name.replaceAll('.', '\\.')}$`),
-        replacement: fileURLToPath(new URL(file, import.meta.url)),
+        replacement: fileURLToPath(new URL(file.replace(/\.d\.ts$/, '.js'), import.meta.url)),
     }));
 }
 

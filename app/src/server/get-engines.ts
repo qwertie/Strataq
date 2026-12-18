@@ -3,7 +3,8 @@
  *  folder, where the app finds them later (engine-setup.ts); it prints how far it is. Windows' installer runs it with
  *  the Node.js it installs when the reader agrees (ci/installer-packaging/download-engines.nsh):
  *
- *      app\node\node.exe app\src\server\get-engines.ts
+ *      app\node\node.exe --experimental-transform-types --disable-warning=ExperimentalWarning ^
+ *          app\src\server\get-engines.ts
  *
  *  Downloads that the app had queued go on too, as the queue is the app's.
  */

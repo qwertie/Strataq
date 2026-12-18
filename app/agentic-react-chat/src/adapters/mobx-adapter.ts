@@ -1,4 +1,4 @@
-import { computed, runInAction } from 'mobx';
+import { computed, observable, runInAction } from 'mobx';
 import { observer } from 'mobx-react';
 import type React from 'react';
 
@@ -14,4 +14,8 @@ export const mobxReactivityAdapter: ReactivityAdapter = {
     observer: <P extends object>(component: React.FC<P>) => observer(component),
     runInAction: fn => runInAction(fn),
     computed: fn => computed(fn),
+    box: <T>(value: T) => {
+        const cell = observable.box(value, { deep: false });
+        return { get: () => cell.get(), set: (next: T) => runInAction(() => cell.set(next)) };
+    },
 };

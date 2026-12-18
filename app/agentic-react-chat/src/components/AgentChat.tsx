@@ -1,14 +1,18 @@
 import React, { useEffect, useMemo, useState } from 'react';
 
 import { useChatConfig, type FileEditorRenderProps } from '../config.js';
-import { ChatController } from '../core/ChatController.js';
+import { ArcViewModel } from '../core/ArcViewModel.js';
+import { makeFilePane, makeSearchPane, makeWorkspaceFilesPane } from '../core/panes.js';
+import type { ThreadViewModel } from '../core/ThreadViewModel.js';
 import { t } from '../i18n.js';
 import { OverhangSplitPane } from '../layout/OverhangSplitPane.js';
 import { SplitPane } from '../layout/SplitPane.js';
 import { makeHtmlPreviewPlugin } from '../plugins/html-preview-plugin.js';
 import { makeQuestionPlugin } from '../plugins/question-plugin.js';
-import { reactive, useWatched } from '../reactivity.js';
+import { makeDefaultThreadListPlugins, type ThreadListPlugin } from '../plugins/thread-list-plugin.js';
+import { reactive } from '../reactivity.js';
 import { cx } from '../styles.js';
+import type { TerminalBackend } from '../terminals/terminal-types.js';
 import { themeProps, type ChatTheme } from '../theme.js';
 import type {
     AgentHarness,
@@ -16,23 +20,26 @@ import type {
     InferenceProvider,
     MarkdownRenderers,
     OutputPlugin,
-    PanelTabBarProps,
+    PaneTabBarProps,
     SystemPromptConfig,
     TextPostProcessor,
     ThreadStore,
     ToolPlugin,
 } from '../types.js';
+import { BottomTray } from './BottomTray.js';
+import { ChatToolbar } from './ChatToolbar.js';
 import { Composer } from './Composer.js';
 import { FollowupQueue } from './FollowupQueue.js';
-import { MessageList } from './MessageList.js';
+import { ThreadTranscript } from './ThreadTranscript.js';
+import { getBaseName, makeDefaultPaneKinds, type PaneKinds } from './pane-kinds.js';
 import { RightPanel } from './RightPanel.js';
-import { SettingsView } from './SettingsView.js';
+import { SettingsView, type SettingsTab } from './SettingsView.js';
 import { ThreadList } from './ThreadList.js';
 
 /** Props for `AgentChat`. */
 export interface AgentChatProps {
-    controller?: ChatController;
-    /** Run the agent turns when there is no `controller` (see `ChatControllerOptions`). */
+    vm?: ArcViewModel;
+    /** Run the agent turns when there is no `vm` (see `ArcViewModelOptions`). */
     harnesses?: readonly AgentHarness[];
     /** Shorthand for `harnesses: [makeApiHarness(provider)]`. */
     provider?: InferenceProvider;
@@ -40,6 +47,8 @@ export interface AgentChatProps {
     plugins?: readonly ToolPlugin[];
     systemPrompt?: SystemPromptConfig;
     autoTitle?: 'auto' | boolean;
+    /** Opens shells for the user when there is no `vm` (`ArcViewModelOptions.terminals`). */
+    terminals?: TerminalBackend;
     theme?: ChatTheme | string;
     initialSidebarOpen?: boolean;
     leftWidth?: number;
@@ -53,100 +62,143 @@ export interface AgentChatProps {
     outputPlugins?: readonly OutputPlugin[];
     postProcessors?: readonly TextPostProcessor[];
     enableRepeatDetector?: boolean;
-    renderPanelTabs?: (props: PanelTabBarProps) => React.ReactNode;
+    renderPaneTabs?: (props: PaneTabBarProps) => React.ReactNode;
     renderFileEditor?: (props: FileEditorRenderProps) => React.ReactNode;
     fileContextActions?: readonly FileContextAction[];
-    /** Builds the settings (shown in place of the conversation) from the built-in ones. */
+    /** Draws kinds of panes besides (or instead of) the built-in ones (`makeDefaultPaneKinds`). */
+    paneKinds?: PaneKinds;
+    /** Add sections, menu items, statuses and settings to the thread list (default:
+     *  `makeDefaultThreadListPlugins()`); leave one out to disable it. */
+    threadListPlugins?: readonly ThreadListPlugin[];
+    /** Builds the General tab of the settings (shown in place of the conversation) from the
+     *  built-in settings. */
     renderSettings?: (defaultItems: React.ReactNode) => React.ReactNode;
-    /** Builds the thread list's footer tray from its built-in items (the Settings button). */
+    /** Builds the tabs of the settings from the built-in ones (`SettingsViewProps.renderTabs`). */
+    renderSettingsTabs?: (defaultTabs: SettingsTab[]) => SettingsTab[];
+    /** Builds the thread list's footer tray from its built-in items (the Settings and Back
+     *  buttons). */
     renderThreadListFooter?: (defaultItems: React.ReactNode) => React.ReactNode;
+    /** Views of conversation types (`ThreadMeta.type`), besides the built-in `chat` and `settings`
+     *  views; unknown types use the `chat` view. */
+    conversationViews?: Readonly<Record<string, ConversationView>>;
     /** Builds what is pinned above the composer from the built-in `FollowupQueue`, e.g. to
-     *  replace it with a custom view of `controller.followups`. */
+     *  replace it with a custom view of `ThreadViewModel.followups`. */
     renderFollowups?: (defaultView: React.ReactNode) => React.ReactNode;
     className?: string;
     style?: React.CSSProperties;
 }
 
+/** Draws the selected conversation of some type in `AgentChat`. */
+export type ConversationView = (thread: ThreadViewModel) => React.ReactNode;
+
+const SETTINGS_ID = '__settings__';
+
 /** Top-level chat shell combining thread sidebar, message list, composer, and right panel. */
 export const AgentChat = reactive(function AgentChat(p: AgentChatProps) {
-    if (!p.controller && !p.harnesses && !p.provider) {
-        throw new Error('AgentChat requires a controller, harnesses or provider prop.');
+    if (!p.vm && !p.harnesses && !p.provider) {
+        throw new Error('AgentChat requires a vm, harnesses or provider prop.');
     }
 
-    const ownedController = useMemo(() => {
-        if (p.controller) {
+    const ownedVm = useMemo(() => {
+        if (p.vm) {
             return undefined;
         }
-        return new ChatController({
+        return new ArcViewModel({
             harnesses: p.harnesses,
             provider: p.provider,
             store: p.store,
             plugins: p.plugins ?? [makeQuestionPlugin(), makeHtmlPreviewPlugin()],
             systemPrompt: p.systemPrompt,
             autoTitle: p.autoTitle,
+            terminals: p.terminals,
         });
-    }, [p.controller, p.harnesses, p.provider, p.store]);
+    }, [p.vm, p.harnesses, p.provider, p.store, p.terminals]);
 
-    const controller = useWatched(p.controller ?? ownedController!);
+    const vm = p.vm ?? ownedVm!;
+    const thread = vm.active;
+    const defaultThreadListPlugins = useMemo(makeDefaultThreadListPlugins, []);
+    const threadListPlugins = p.threadListPlugins ?? defaultThreadListPlugins;
     const config = useChatConfig();
     const [sidebarOpen, setSidebarOpen] = useState(p.initialSidebarOpen ?? true);
+    const [trayHeight, setTrayHeight] = useState(240);
 
     useEffect(() => {
-        if (!ownedController) {
+        if (!ownedVm) {
             return;
         }
-        void ownedController.init();
+        void ownedVm.init();
         return () => {
-            void ownedController.dispose();
+            void ownedVm.dispose();
         };
-    }, [ownedController]);
+    }, [ownedVm]);
 
-    const followupQueue = <FollowupQueue controller={controller} />;
+    const paneKinds = useMemo(
+        () => ({
+            ...makeDefaultPaneKinds({ renderFileEditor: p.renderFileEditor, fileContextActions: p.fileContextActions }),
+            ...p.paneKinds,
+        }),
+        [p.renderFileEditor, p.fileContextActions, p.paneKinds],
+    );
     const shellProps = themeProps(p.theme ?? config.theme, cx('arc-shell', p.className), p.style);
-
-    const chatColumn = (
-        <div className={cx('arc-chat-column', !sidebarOpen && 'arc-sidebar-closed')}>
-            {controller.settingsOpen ? (
-                <SettingsView controller={controller} renderSettings={p.renderSettings} />
-            ) : <MessageList
-                controller={controller}
+    const views: Record<string, ConversationView> = {
+        chat: chatThread => (
+            <ThreadTranscript
+                thread={chatThread}
                 emptyState={p.emptyState}
                 markdownRenderers={p.markdownRenderers}
                 outputPlugins={p.outputPlugins}
                 postProcessors={p.postProcessors}
                 enableRepeatDetector={p.enableRepeatDetector}
-                onClickPath={handleClickPath}
-                onClickSymbol={handleClickSymbol}
+                onClickPath={(path, line) => chatThread.panes.open(makeFilePane(path, getBaseName(path),
+                    { line, workingFolder: chatThread.workingFolder }))}
+                onClickSymbol={symbol => chatThread.panes.open(makeSearchPane(symbol, t('Search: {q}', { q: symbol }),
+                    chatThread.workingFolder))}
+                header={<ChatToolbar thread={chatThread} />}
                 footer={(
                     <div className="arc-composer-dock">
-                        {p.renderFollowups ? p.renderFollowups(followupQueue) : followupQueue}
+                        {p.renderFollowups
+                            ? p.renderFollowups(<FollowupQueue thread={chatThread} />)
+                            : <FollowupQueue thread={chatThread} />}
                         <Composer
-                            controller={controller}
+                            thread={chatThread}
                             placeholder={p.placeholder}
-                            onOpenWorkspaceFiles={handleOpenWorkspaceFiles}
+                            onOpenWorkspaceFiles={() => chatThread.panes.open(
+                                makeWorkspaceFilesPane(t('Workspace files'), chatThread.workingFolder))}
                         />
                     </div>
                 )}
-            />}
+            />
+        ),
+        settings: () => (
+            <SettingsView vm={vm} threadListPlugins={threadListPlugins}
+                renderSettings={p.renderSettings} renderTabs={p.renderSettingsTabs} />
+        ),
+        ...p.conversationViews,
+    };
+
+    // The tray follows the conversation as a sibling, so opening it doesn't remount the conversation
+    const chatColumn = (
+        <div className={cx('arc-chat-column', !sidebarOpen && 'arc-sidebar-closed')}>
+            {thread && (views[thread.type] ?? views.chat)(thread)}
+            {thread?.isBottomTrayOpen && (
+                <SplitPane primary="bottom" noContainer size={{ get: () => trayHeight, set: setTrayHeight }}
+                    minSize={80}>
+                    {null}
+                    <BottomTray thread={thread} paneKinds={paneKinds} renderPaneTabs={p.renderPaneTabs} />
+                </SplitPane>
+            )}
         </div>
     );
 
     const mainPane = (
         <OverhangSplitPane
-            rightOpen={controller.rightPanelOpen}
+            rightOpen={!!thread?.panes.isOpen('right')}
             leftMinWidth={p.chatMinWidth ?? 240}
             leftPreferred={p.chatPreferredWidth ?? 600}
             rightMinWidth={p.rightMinWidth ?? 160}
             rightPreferred={p.rightPreferredWidth ?? 700}
             left={chatColumn}
-            right={(
-                <RightPanel
-                    controller={controller}
-                    renderPanelTabs={p.renderPanelTabs}
-                    renderFileEditor={p.renderFileEditor}
-                    fileContextActions={p.fileContextActions}
-                />
-            )}
+            right={thread && <RightPanel thread={thread} paneKinds={paneKinds} renderPaneTabs={p.renderPaneTabs} />}
         />
     );
 
@@ -167,7 +219,8 @@ export const AgentChat = reactive(function AgentChat(p: AgentChatProps) {
 
             {sidebarOpen ? (
                 <SplitPane primary="left" size={p.leftWidth ?? 240} minSize={170} maxSize={420}>
-                    <ThreadList controller={controller} renderFooter={p.renderThreadListFooter} />
+                    <ThreadList vm={vm} plugins={threadListPlugins}
+                        renderFooter={renderThreadListFooter} />
                     {mainPane}
                 </SplitPane>
             ) : (
@@ -176,38 +229,27 @@ export const AgentChat = reactive(function AgentChat(p: AgentChatProps) {
         </div>
     );
 
-    function handleClickPath(path: string, line?: number) {
-        controller.openPanelTab({
-            id: `file:${path}`,
-            kind: 'file',
-            title: getBaseName(path),
-            path,
-            line,
-            workingFolder: controller.workingFolder,
-        });
+    function renderThreadListFooter(backButton: React.ReactNode) {
+        const items = (
+            <>
+                <button
+                    type="button"
+                    className="arc-icon-btn"
+                    title={t('Settings')}
+                    aria-label={t('Settings')}
+                    aria-pressed={thread?.type === 'settings'}
+                    onClick={handleOpenSettings}
+                >
+                    {config.icons.settings}
+                </button>
+                {backButton}
+            </>
+        );
+        return p.renderThreadListFooter ? p.renderThreadListFooter(items) : items;
     }
 
-    function handleClickSymbol(symbol: string) {
-        controller.openPanelTab({
-            id: `search:${symbol}`,
-            kind: 'search',
-            title: t('Search: {q}', { q: symbol }),
-            query: symbol,
-            workingFolder: controller.workingFolder,
-        });
-    }
-
-    function handleOpenWorkspaceFiles() {
-        controller.openPanelTab({
-            id: 'workspace-files',
-            kind: 'workspace-files',
-            title: t('Workspace files'),
-            workingFolder: controller.workingFolder,
-        });
+    function handleOpenSettings() {
+        void vm.openUnlisted({ id: SETTINGS_ID, title: t('Settings'), type: 'settings' });
     }
 });
 
-function getBaseName(path: string): string {
-    const normalized = path.replace(/\\/g, '/');
-    return normalized.split('/').pop() || path;
-}

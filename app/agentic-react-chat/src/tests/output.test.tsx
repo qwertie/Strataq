@@ -1,11 +1,12 @@
 import '@testing-library/jest-dom/vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { marked } from 'marked';
+import { Lexer } from 'marked';
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ChatConfig } from '../config.js';
 import { BlockGutter, computeHiddenBars, sumHiddenSizes } from '../output/BlockGutter.js';
+import { InlineHtmlFrame } from '../output/InlineHtmlFrame.js';
 import { MarginNotes } from '../output/MarginNotes.js';
 import { getMarkdownTableColumnWidths, MarkdownTable } from '../output/MarkdownTable.js';
 import { MarkdownView } from '../output/MarkdownView.js';
@@ -210,7 +211,7 @@ describe('MarkdownView', () => {
     });
 
     it('re-lexes only the last block and renders only the new rows of a streaming table', () => {
-        const lexer = vi.spyOn(marked, 'lexer');
+        const lexer = vi.spyOn(Lexer, 'lex');
         const codespan = vi.fn((_: { text: string }, fallback: () => React.ReactNode) => fallback());
         const renderers = { codespan };
         const view = (text: string) => (
@@ -220,7 +221,7 @@ describe('MarkdownView', () => {
         const table = 'Intro.\n\n| A |\n|---|\n| `one` |\n';
         const { rerender } = render(view(table));
         rerender(view(`${table}| \`two\` |\n`));
-        expect(lexer).toHaveBeenLastCalledWith('| A |\n|---|\n| `one` |\n| `two` |\n');
+        expect(lexer.mock.lastCall?.[0]).toBe('| A |\n|---|\n| `one` |\n| `two` |\n');
         expect(codespan.mock.calls.map(([arg]) => arg.text)).toEqual(['one', 'two']);
         lexer.mockRestore();
     });
@@ -410,6 +411,83 @@ describe('MarkdownView', () => {
         const span = container.querySelector('.arc-repeat');
         expect(span).not.toBeNull();
         expect(span).toHaveAttribute('title', 'Repeated from turn 1');
+    });
+
+    it('shows footnote definitions collapsed in place and their notes on hovering a reference', () => {
+        const markdown = [
+            'Water boils at 100 °C.[^1] Labels can be words.[^boil]',
+            '',
+            '[^1]: At 1 atm of **pressure**.',
+            '[^boil]: First line',
+            '    continues here.',
+        ].join('\n');
+        const { container } = render(<MarkdownView text={markdown} turnId="t1" turnIndex={0} />);
+
+        const defs = [...container.querySelectorAll<HTMLDetailsElement>('details.arc-footnote')];
+        expect(defs.map(d => d.open)).toEqual([false, false]);
+        expect(defs[0].querySelector('summary')).toHaveTextContent('1');
+        expect(defs[0].querySelector('.arc-footnote-body')).toHaveTextContent('At 1 atm of pressure.');
+        expect(defs[1].querySelector('summary')).toHaveTextContent('boil');
+        expect(defs[1].querySelector('.arc-footnote-body')).toHaveTextContent('First line continues here.');
+        const refs = [...container.querySelectorAll('.arc-footnote-ref')];
+        expect(refs.map(r => r.textContent)).toEqual(['1', 'boil']);
+        expect(container.querySelector('.arc-footnote-popover')).toBeNull();
+
+        fireEvent.mouseEnter(refs[0]);
+        expect(screen.getByRole('tooltip')).toHaveTextContent('At 1 atm of pressure.');
+        expect(screen.getByRole('tooltip').querySelector('strong')).toHaveTextContent('pressure');
+    });
+
+    it('keeps a footnote reference as plain text until its definition streams in', () => {
+        const view = (text: string) => (
+            <MarkdownView text={text} streaming streamRenderIntervalMs={0} turnId="t1" turnIndex={0} />
+        );
+        const intro = 'Claim.[^n] More.\n\n';
+        const { container, rerender } = render(view(intro));
+        expect(container.querySelector('.arc-footnote-ref')).toBeNull();
+        expect(container).toHaveTextContent('Claim.[^n] More.');
+
+        rerender(view(`${intro}[^n]: Source.`));
+        expect(container.querySelector('.arc-footnote-ref')).toHaveTextContent('n');
+    });
+
+    it('renders inline footnotes, including nested brackets, once they close', () => {
+        const { container, rerender } = render(
+            <MarkdownView text="Text^[a note [with brackets" streaming turnId="t1" turnIndex={0} />,
+        );
+        expect(container.querySelector('.arc-footnote-ref')).toBeNull();
+
+        rerender(<MarkdownView text="Text^[a note [with brackets] *here*] after." turnId="t1" turnIndex={0} />);
+        const ref = container.querySelector('.arc-footnote-ref')!;
+        expect(ref.closest('p')).toHaveTextContent('Textfootnote after.');
+        fireEvent.focus(ref);
+        expect(screen.getByRole('tooltip')).toHaveTextContent('a note [with brackets] here');
+    });
+
+    it('Regression_2026_12_13 resolves nested footnotes and updates notes when a link definition arrives', () => {
+        const view = (text: string) => <MarkdownView text={text} streaming turnId="t1" turnIndex={0} />;
+        const { container, rerender } = render(view('> Claim.[^q]\n>\n> [^q]: See [source][s].\n\n'));
+        const ref = container.querySelector('.arc-footnote-ref')!;
+        expect(ref).toHaveTextContent('q');
+
+        rerender(view('> Claim.[^q]\n>\n> [^q]: See [source][s].\n\n[s]: https://example.com\n'));
+        fireEvent.mouseEnter(ref);
+        expect(screen.getByRole('tooltip').querySelector('a')).toHaveAttribute('href', 'https://example.com');
+    });
+
+    it('Regression_2026_12_14 skips code spans in inline footnotes and keeps a focused note shown', () => {
+        vi.useFakeTimers();
+        const { container } = render(<MarkdownView text={'Use^[the `]` key] after.'} turnId="t1" turnIndex={0} />);
+        const ref = container.querySelector('.arc-footnote-ref')!;
+        expect(ref.closest('p')).toHaveTextContent('Usefootnote after.');
+
+        fireEvent.focus(ref);
+        fireEvent.mouseEnter(ref);
+        fireEvent.mouseLeave(ref);
+        act(() => {
+            vi.advanceTimersByTime(1000);
+        });
+        expect(screen.getByRole('tooltip')).toHaveTextContent('the ] key');
     });
 
     it('Bug_2026_12_sanitizeHref blocks data:text/html, javascript, and svg data images', () => {
@@ -885,6 +963,49 @@ describe('QuestionCard', () => {
         expect(onAnswer).toHaveBeenCalledWith('q1', 'CUDA, CPU: release mode', ['CUDA', 'CPU']);
     });
 
+    it('answers a single-select question with one click, including any typed text', () => {
+        const onAnswer = vi.fn();
+        const record: QuestionRecord = {
+            id: 'q3', question: 'Favorite color?', options: ['Red', 'Blue'], createdAt: 0, status: 'pending',
+        };
+        render(<QuestionCard record={record} onAnswer={onAnswer} />);
+
+        fireEvent.change(screen.getByRole('textbox', { name: 'Your answer' }), { target: { value: 'navy' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Blue' }));
+        expect(onAnswer).toHaveBeenCalledWith('q3', 'Blue: navy', ['Blue']);
+    });
+
+    it('hides a card answered with one of its hideIfChosen options', () => {
+        const record: QuestionRecord = {
+            id: 'q4', question: 'Run ls?', options: ['Allow', 'Deny'], hideIfChosen: ['Allow'],
+            createdAt: 0, status: 'pending',
+        };
+        const { container, rerender } = render(<QuestionCard record={record} />);
+        expect(screen.getByRole('button', { name: 'Allow' })).toBeInTheDocument();
+
+        rerender(<QuestionCard record={{
+            ...record, status: 'answered', answer: 'Allow', selectedOptions: ['Allow'],
+        }} />);
+        expect(container).toBeEmptyDOMElement();
+
+        rerender(<QuestionCard record={{ ...record, status: 'answered', answer: 'Deny', selectedOptions: ['Deny'] }} />);
+        expect(screen.getByText('Deny')).toBeInTheDocument();
+    });
+
+    it('Regression_2026_12_answers choices-only questions without a Submit button', () => {
+        const onAnswer = vi.fn();
+        const record: QuestionRecord = {
+            id: 'q5', question: 'Proceed?', options: ['Yes', 'No'], allowFreeText: false,
+            createdAt: 0, status: 'pending',
+        };
+        render(<QuestionCard record={record} onAnswer={onAnswer} />);
+
+        expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Submit' })).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Yes' }));
+        expect(onAnswer).toHaveBeenCalledExactlyOnceWith('q5', 'Yes', ['Yes']);
+    });
+
     it('renders settled summaries for answered, timed_out, and cancelled states', () => {
         const base: QuestionRecord = {
             id: 'q2',
@@ -904,6 +1025,32 @@ describe('QuestionCard', () => {
         rerender(<QuestionCard record={{ ...base, status: 'cancelled', answer: undefined }} />);
         expect(screen.getByText('Cancelled')).toBeInTheDocument();
     });
+});
+
+describe('InlineHtmlFrame', () => {
+    it('resizes from the bar along its bottom by dragging or arrow keys, but not below 120px', () => {
+        render(<InlineHtmlFrame html="<p>hi</p>" />);
+        const handle = screen.getByRole('separator', { name: 'Resize HTML preview' });
+        const box = handle.parentElement!;
+        Object.defineProperty(box, 'offsetHeight', { value: 300 });
+        dragVertically(handle, 50);
+        expect(box).toHaveStyle({ height: '350px' });
+        fireEvent.keyDown(handle, { key: 'ArrowUp' });
+        expect(box).toHaveStyle({ height: '334px' });
+        fireEvent.keyDown(handle, { key: 'ArrowDown' });
+        expect(box).toHaveStyle({ height: '350px' });
+        dragVertically(handle, -600);
+        expect(box).toHaveStyle({ height: '120px' });
+        fireEvent.keyDown(handle, { key: 'ArrowUp' });
+        expect(box).toHaveStyle({ height: '120px' });
+    });
+
+    /** jsdom lacks `PointerEvent`, so send MouseEvents (which carry coordinates) by those names. */
+    function dragVertically(handle: HTMLElement, deltaY: number) {
+        fireEvent(handle, new MouseEvent('pointerdown', { bubbles: true, button: 0, clientY: 100 }));
+        fireEvent(document, new MouseEvent('pointermove', { clientY: 100 + deltaY }));
+        fireEvent(document, new MouseEvent('pointerup'));
+    }
 });
 
 /** Moves the mouse over the first block in `container`, which reveals its buttons. */

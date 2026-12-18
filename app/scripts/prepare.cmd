@@ -11,5 +11,5 @@ if not exist node_modules (
     echo Installing Strataq's packages...
     call npm ci || exit /b 1
 )
-node scripts\build-if-stale.ts %*
+node --experimental-transform-types --disable-warning=ExperimentalWarning scripts\build-if-stale.ts %*
 exit /b %errorlevel%

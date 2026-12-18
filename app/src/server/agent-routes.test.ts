@@ -135,8 +135,10 @@ describe('agent-routes', () => {
         // Run a real TypeScript snippet in Node reading a file from workingFolder
         const tsCode = [
             "import { readFileSync } from 'node:fs';",
-            "const s: string = readFileSync('src/hello.txt', 'utf8');",
-            "console.log(s.trim().split('\\n')[0]);",
+            'enum Line { First }',
+            'class TextFile { constructor(public file: string) {}',
+            "read(): string { return readFileSync(this.file, 'utf8'); } }",
+            "console.log(new TextFile('src/hello.txt').read().trim().split('\\n')[Line.First]);",
         ].join(' ');
         const runRes = await fetch(`${base}/api/agent/run-script`, {
             method: 'POST',

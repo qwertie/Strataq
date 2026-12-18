@@ -7,7 +7,7 @@
  *  getUnsupportedTypes) and that Strataq can make the engine's pack of each Qwen pack (qwen38-pack.ts's
  *  checkTensorTypes), and fails for a pack that fails either, which the catalog must not offer.
  *
- *      node app/scripts/pin-downloads.ts [--check] [--remove-unsupported]
+ *      npm run ts -- scripts/pin-downloads.ts [--check] [--remove-unsupported]
  *
  *  Without --check it writes the Hub's values into the file and prints what changed; with --check it only prints
  *  the differences, and fails if there are any. --remove-unsupported removes the packs that fail those checks from

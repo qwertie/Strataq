@@ -8,4 +8,4 @@ node -e "process.exit(Number(process.versions.node.split('.')[0] < 24))" >/dev/n
     exit 1
 }
 [ -d node_modules ] || { echo "Installing Strataq's packages..."; npm ci; }
-exec node scripts/build-if-stale.ts "$@"
+exec node --experimental-transform-types --disable-warning=ExperimentalWarning scripts/build-if-stale.ts "$@"

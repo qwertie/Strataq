@@ -55,8 +55,6 @@ const SPEED_TIME = 2000;
 
 /** The server's downloads, which run one at a time. */
 export class DownloadQueue {
-    /** The file that keeps the queue: a JSON array of Jobs. */
-    private readonly file: string;
     private readonly jobs: Job[];
     /** The job that runs, and how to stop it. */
     private running?: { job: Job; stop: AbortController; doneBytes: number; speed?: number; settled?: Promise<void> };
@@ -66,13 +64,14 @@ export class DownloadQueue {
     private removals = 0;
     /** The callers of whenFinished that wait, with the download each waits for. */
     private readonly waiters: { id: string; resolve(done: boolean): void }[] = [];
-    /** Called after each successful download. */
-    private readonly onDone?: () => void;
 
     /** Opens the queue kept in `file` and goes on with its downloads; calls `onDone` after each succeeds. */
-    constructor(file: string, onDone?: () => void) {
-        this.file = file;
-        this.onDone = onDone;
+    constructor(
+        /** The file that keeps the queue: a JSON array of Jobs. */
+        private readonly file: string,
+        /** Called after each successful download. */
+        private readonly onDone?: () => void,
+    ) {
         let jobs: Job[] = [];
         try {
             jobs = JSON.parse(readFileSync(file, 'utf8')) as Job[];

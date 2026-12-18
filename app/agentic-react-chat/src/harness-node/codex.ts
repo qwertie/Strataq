@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 
 import { executeToolCall, makeAbortListener, makeNotRunResult } from '../harnesses/api-harness.js';
-import { makeAsyncQueue, type AsyncQueue } from '../harnesses/async-queue.js';
+import { makeAsyncQueue } from '../harnesses/async-queue.js';
 import type {
     AgentEvent,
     AgentHarness,
@@ -10,14 +10,19 @@ import type {
     AgentSession,
     AgentSessionOptions,
     EffortLevel,
+    HarnessBilling,
     ModelInfo,
+    SubagentStatus,
     ToolCallResult,
     ToolExecutionContext,
 } from '../types.js';
 import { planHarnessInput } from './handoff.js';
-import { askPermission, toRecord } from './harness-utils.js';
+import { askPermission, assertSubscription, formatPlanName, getEnvWithout, toRecord } from './harness-utils.js';
 
 const EFFORT_LEVELS: readonly EffortLevel[] = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+const CODEX_SIGN_IN = 'codex login';
+/** Variables that can make Codex bill an API key instead of the signed-in ChatGPT plan. */
+const API_KEY_VARIABLES = ['OPENAI_API_KEY', 'CODEX_API_KEY'];
 
 /** Options for `makeCodexHarness`. */
 export interface CodexHarnessOptions {
@@ -34,6 +39,9 @@ export interface CodexHarnessOptions {
     approvalPolicy?: 'untrusted' | 'on-request' | 'never';
     /** What Codex's commands may touch (default `'workspace-write'`). */
     sandbox?: 'read-only' | 'workspace-write' | 'danger-full-access';
+    /** Refuses to run unless Codex is signed in with a ChatGPT plan rather than an API key or a
+     *  cloud; also hides `OPENAI_API_KEY` and `CODEX_API_KEY` from it. */
+    requireSubscription?: boolean;
     /** Opens the connection to `codex app-server` (default: starts `command`); for tests. */
     connect?: () => CodexTransport;
 }
@@ -56,11 +64,18 @@ interface CodexMessage {
     error?: { message: string };
 }
 
+/** Codex's reply to `account/read`. */
+interface CodexAccountReply {
+    account?: { type: 'apiKey' | 'amazonBedrock' | 'gcp' } | { type: 'chatgpt'; email: string | null; planType: string }
+        | null;
+    requiresOpenaiAuth: boolean;
+}
+
 interface CodexParams {
     threadId?: string;
     delta?: string;
     item?: CodexItem;
-    turn?: { id: string; status: string; error?: { message: string } | null };
+    turn?: CodexTurn;
     tokenUsage?: { last: { inputTokens: number; outputTokens: number } };
     willRetry?: boolean;
     error?: { message: string };
@@ -68,6 +83,12 @@ interface CodexParams {
     arguments?: unknown;
     command?: string;
     reason?: string;
+}
+
+interface CodexTurn {
+    id: string;
+    status: string;
+    error?: { message: string } | null;
 }
 
 interface CodexItem {
@@ -87,6 +108,15 @@ interface CodexItem {
     contentItems?: { type: string; text?: string }[] | null;
     success?: boolean | null;
     query?: string;
+    // subAgentActivity: a subagent was spawned (`started`) or sent input (`interacted`)
+    kind?: string;
+    agentThreadId?: string;
+    agentPath?: string;
+    model?: string | null;
+    // collabAgentToolCall, e.g. `wait`
+    receiverThreadIds?: string[];
+    prompt?: string | null;
+    agentsStates?: Record<string, { status: string; message: string | null } | undefined>;
 }
 
 interface CodexModel {
@@ -95,6 +125,7 @@ interface CodexModel {
     hidden: boolean;
     isDefault: boolean;
     supportedReasoningEfforts: { reasoningEffort: string }[];
+    defaultReasoningEffort?: string;
 }
 
 /** Handles the messages about one Codex thread. */
@@ -109,14 +140,28 @@ interface CodexClient {
     handleThread(threadId: string, handler: ThreadHandler): () => void;
 }
 
+/** A subagent of a conversation's Codex thread, which is a Codex thread of its own. */
+interface CodexSubagent {
+    name: string;
+    model?: string;
+    /** The call that spawned it or sent it input most recently. */
+    callId: string;
+    /** Its turn in progress. */
+    turnId?: string;
+    stopHandling(): void;
+}
+
 /** Wraps Codex (`codex app-server`, which must be installed and signed in) in an `AgentHarness`.
  *  One Codex process serves every conversation, each in its own Codex thread, which runs Codex's
- *  own tools; the chat's tools are offered as Codex dynamic tools. */
+ *  own tools; the chat's tools are offered as Codex dynamic tools. Subagents are Codex threads too,
+ *  whose turns are reported as subagent runs. */
 export function makeCodexHarness(options: CodexHarnessOptions = {}): AgentHarness {
+    const name = options.name ?? 'Codex';
     let client: Promise<CodexClient> | undefined;
     return {
         id: options.id ?? 'codex',
-        name: options.name ?? 'Codex',
+        name,
+        signInCommand: CODEX_SIGN_IN,
         async listModels() {
             const { data } = await (await getClient()).request<{ data: CodexModel[] }>('model/list', {});
             return data.filter(model => !model.hidden).map((model): ModelInfo => ({
@@ -126,10 +171,16 @@ export function makeCodexHarness(options: CodexHarnessOptions = {}): AgentHarnes
                 efforts: EFFORT_LEVELS.filter(level => (
                     model.supportedReasoningEfforts.some(effort => effort.reasoningEffort === level)
                 )),
+                defaultEffort: EFFORT_LEVELS.find(level => level === model.defaultReasoningEffort),
             }));
         },
+        getBilling,
         openSession: session => makeCodexSession(session),
     };
+
+    async function getBilling(): Promise<HarnessBilling> {
+        return toCodexBilling(await (await getClient()).request<CodexAccountReply>('account/read', {}));
+    }
 
     function getClient(): Promise<CodexClient> {
         client ??= connectCodex(options.connect?.() ?? spawnCodex(options), () => {
@@ -139,16 +190,29 @@ export function makeCodexHarness(options: CodexHarnessOptions = {}): AgentHarnes
     }
 
     function makeCodexSession(session: AgentSessionOptions): AgentSession {
-        let thread: { id: string; client: CodexClient; cwd: string } | undefined;
+        let thread: { id: string; client: CodexClient } | undefined;
         let seen: string[] = [];
-        return { run };
+        /** The context of the latest run, which also answers subagents' requests between runs. */
+        let context: ToolExecutionContext | undefined;
+        /** Receives subagents' events during a run; between runs they go to `session.onEvent`. */
+        let pushRunEvent: ((event: AgentEvent) => void) | undefined;
+        const subagents = new Map<string, CodexSubagent>();
+        return {
+            run,
+            stopAgent,
+            close: forgetSubagents,
+        };
 
         async function* run(request: AgentRunRequest): AsyncGenerator<AgentEvent> {
-            const { context } = request;
+            context = request.context;
+            const { signal } = context;
             const codex = await getClient();
+            if (options.requireSubscription) {
+                assertSubscription(await getBilling(), name, CODEX_SIGN_IN);
+            }
             const cwd = context.workingFolder ?? options.cwd ?? process.cwd();
             // A new Codex thread has seen nothing
-            const input = planHarnessInput(thread?.client === codex && thread.cwd === cwd ? seen : [], request.history);
+            const input = planHarnessInput(thread?.client === codex ? seen : [], request.history);
             if (input.fresh || !thread) {
                 const started = await codex.request<{ thread: { id: string } }>('thread/start', {
                     cwd,
@@ -160,15 +224,33 @@ export function makeCodexHarness(options: CodexHarnessOptions = {}): AgentHarnes
                         type: 'function', name: tool.name, description: tool.description, inputSchema: tool.parameters,
                     })),
                 });
-                thread = { id: started.thread.id, client: codex, cwd };
+                forgetSubagents();
+                thread = { id: started.thread.id, client: codex };
             }
             seen = [...request.history.map(turn => turn.id), context.turnId];
 
             const threadId = thread.id;
             const events = makeAsyncQueue<AgentEvent>();
+            const afterTurn: AgentEvent[] = [];
+            pushRunEvent = event => events.push(event);
             const stopHandling = codex.handleThread(threadId, {
-                notify: makeNotificationTranslator(events, context.signal),
-                request: (method, params) => answerRequest(method, params, context),
+                notify: makeNotificationTranslator({
+                    emit: event => events.push(event),
+                    end(turn, unfinished) {
+                        // Between-run events must follow the events still queued for this run.
+                        pushRunEvent = event => afterTurn.push(event);
+                        for (const id of unfinished) {
+                            events.push({ kind: 'tool_end', id, result: makeNotRunResult(signal) });
+                        }
+                        if (turn.status === 'failed' && !signal.aborted) {
+                            events.fail(new Error(turn.error?.message ?? 'Codex failed.'));
+                        } else {
+                            events.end();
+                        }
+                    },
+                    onSubagent: item => trackSubagent(codex, item),
+                }),
+                request: (method, params) => answerRequest(method, params),
             });
             let removeAbortListener = () => {};
             try {
@@ -178,25 +260,97 @@ export function makeCodexHarness(options: CodexHarnessOptions = {}): AgentHarnes
                         { type: 'text', text: input.text },
                         ...input.pictures.map(picture => ({ type: 'image', url: picture.url })),
                     ],
+                    // A thread can change folders between turns
+                    cwd,
                     model: request.model,
                     effort: request.effort,
                     summary: 'auto',
                 });
-                removeAbortListener = makeAbortListener(context.signal, () => {
+                removeAbortListener = makeAbortListener(signal, () => {
                     codex.request('turn/interrupt', { threadId, turnId: turn.id }).catch(() => undefined);
                 });
                 yield* events;
             } finally {
+                pushRunEvent = undefined;
                 stopHandling();
                 removeAbortListener();
+                for (const event of afterTurn) {
+                    session.onEvent?.(event);
+                }
             }
         }
 
-        async function answerRequest(
-            method: string,
-            params: CodexParams,
-            context: ToolExecutionContext,
-        ): Promise<unknown> {
+        function stopAgent(agentId: string): void {
+            const agent = subagents.get(agentId);
+            if (thread && agent?.turnId) {
+                thread.client.request('turn/interrupt', { threadId: agentId, turnId: agent.turnId })
+                    .catch(() => undefined);
+            }
+        }
+
+        /** Starts reporting the subagent that `item` (a `subAgentActivity`) spawned or sent input to:
+         *  each turn of its Codex thread is a run of the subagent, started by `item`'s call. */
+        function trackSubagent(codex: CodexClient, item: CodexItem): void {
+            const agentId = item.agentThreadId ?? '';
+            const known = subagents.get(agentId);
+            if (known) {
+                known.callId = item.id;
+                return;
+            }
+            const agent: CodexSubagent = {
+                name: item.agentPath?.split('/').pop() || agentId,
+                model: item.model ?? undefined,
+                callId: item.id,
+                stopHandling: () => {},
+            };
+            subagents.set(agentId, agent);
+            agent.stopHandling = codex.handleThread(agentId, {
+                notify: makeNotificationTranslator({
+                    emit(event) {
+                        if (event.kind !== 'step_end') {
+                            emitSubagentEvent({ ...event, agentId });
+                        }
+                    },
+                    start(turnId) {
+                        agent.turnId = turnId;
+                        const { name, model, callId: parentToolCallId } = agent;
+                        emitSubagentEvent({ kind: 'agent_start', agentId, parentToolCallId, name, model,
+                            background: true });
+                    },
+                    end(turn) {
+                        if (agent.turnId !== undefined) {
+                            agent.turnId = undefined;
+                            emitSubagentEvent({ kind: 'agent_end', agentId, status: toSubagentStatus(turn.status) });
+                        }
+                    },
+                }),
+                request: (method, params) => answerRequest(method, params),
+            });
+        }
+
+        function emitSubagentEvent(event: AgentEvent): void {
+            if (pushRunEvent) {
+                pushRunEvent(event);
+            } else {
+                session.onEvent?.(event);
+            }
+        }
+
+        function forgetSubagents(): void {
+            for (const [agentId, agent] of subagents) {
+                stopAgent(agentId);
+                agent.stopHandling();
+                if (agent.turnId) {
+                    emitSubagentEvent({ kind: 'agent_end', agentId, status: 'stopped' });
+                }
+            }
+            subagents.clear();
+        }
+
+        async function answerRequest(method: string, params: CodexParams): Promise<unknown> {
+            if (!context) {
+                throw new Error('Codex asked something outside a run.');
+            }
             if (method === 'item/tool/call') {
                 const name = params.tool ?? '';
                 const tool = session.tools.find(item => item.name === name);
@@ -222,42 +376,51 @@ export function makeCodexHarness(options: CodexHarnessOptions = {}): AgentHarnes
     }
 }
 
-/** Makes a function that translates the notifications about a turn into `events`. */
-function makeNotificationTranslator(events: AsyncQueue<AgentEvent>, signal: AbortSignal) {
+/** What `makeNotificationTranslator` reports a Codex thread's turns to. */
+interface TurnHandlers {
+    emit(event: AgentEvent): void;
+    start?(turnId: string): void;
+    /** Ends the turn; `unfinished` names the tools that never completed. */
+    end(turn: CodexTurn, unfinished: string[]): void;
+    /** Called when the thread spawns a subagent or sends one input. */
+    onSubagent?(item: CodexItem): void;
+}
+
+/** Makes a function that translates the notifications about a thread's turns for `handlers`. */
+function makeNotificationTranslator(handlers: TurnHandlers) {
     const runningTools = new Set<string>();
     return (method: string, params: CodexParams): void => {
         const { item } = params;
         if (method === 'item/agentMessage/delta' && params.delta) {
-            events.push({ kind: 'content', text: params.delta });
+            handlers.emit({ kind: 'content', text: params.delta });
         } else if (method === 'item/reasoning/summaryTextDelta' && params.delta) {
-            events.push({ kind: 'reasoning', text: params.delta });
+            handlers.emit({ kind: 'reasoning', text: params.delta });
         } else if (method === 'item/started' && item) {
             const call = describeToolItem(item);
             if (call) {
+                if (item.type === 'subAgentActivity') {
+                    handlers.onSubagent?.(item);
+                }
                 runningTools.add(item.id);
-                events.push({ kind: 'tool_start', id: item.id, ...call });
+                handlers.emit({ kind: 'tool_start', id: item.id, ...call });
             }
         } else if (method === 'item/completed' && item) {
             if (item.type === 'reasoning') {
-                events.push({ kind: 'reasoning_end' });
+                handlers.emit({ kind: 'reasoning_end' });
             } else if (runningTools.delete(item.id)) {
-                events.push({ kind: 'tool_end', id: item.id, result: getItemResult(item) });
+                handlers.emit({ kind: 'tool_end', id: item.id, result: getItemResult(item) });
                 if (runningTools.size === 0) {
-                    events.push({ kind: 'step_end' });
+                    handlers.emit({ kind: 'step_end' });
                 }
             }
         } else if (method === 'thread/tokenUsage/updated' && params.tokenUsage) {
             const { inputTokens, outputTokens } = params.tokenUsage.last;
-            events.push({ kind: 'metrics', metrics: { promptTokens: inputTokens, outputTokens } });
+            handlers.emit({ kind: 'metrics', metrics: { promptTokens: inputTokens, outputTokens } });
+        } else if (method === 'turn/started' && params.turn) {
+            handlers.start?.(params.turn.id);
         } else if (method === 'turn/completed' && params.turn) {
-            for (const id of runningTools) {
-                events.push({ kind: 'tool_end', id, result: makeNotRunResult(signal) });
-            }
-            if (params.turn.status === 'failed' && !signal.aborted) {
-                events.fail(new Error(params.turn.error?.message ?? 'Codex failed.'));
-            } else {
-                events.end();
-            }
+            handlers.end(params.turn, [...runningTools]);
+            runningTools.clear();
         }
     };
 }
@@ -275,6 +438,17 @@ function describeToolItem(item: CodexItem): { name: string; arguments: Record<st
             return { name: item.tool ?? '', arguments: toRecord(item.arguments) };
         case 'webSearch':
             return { name: 'web_search', arguments: { query: item.query } };
+        case 'subAgentActivity':
+            // Other kinds report what subagents did rather than calls
+            return item.kind === 'started' ? { name: 'spawn_agent', arguments: { agent: item.agentPath,
+                ...item.model && { model: item.model } } }
+                : item.kind === 'interacted' ? { name: 'send_input', arguments: { agent: item.agentPath } }
+                : undefined;
+        case 'collabAgentToolCall':
+            return { name: item.tool ?? '', arguments: {
+                ...item.receiverThreadIds?.length && { agents: item.receiverThreadIds },
+                ...item.prompt && { prompt: item.prompt },
+            } };
         default:
             return undefined;
     }
@@ -289,9 +463,19 @@ function getItemResult(item: CodexItem): ToolCallResult {
             return { ok, text: `${item.status}: ${item.changes?.map(change => change.path).join(', ') ?? ''}` };
         case 'dynamicToolCall':
             return { ok, text: item.contentItems?.map(content => content.text ?? '[image]').join('\n') ?? '' };
+        case 'subAgentActivity':
+            return { ok: true, text: `${item.kind === 'started' ? 'Started' : 'Sent input to'} ${item.agentPath}` };
+        case 'collabAgentToolCall':
+            return { ok, text: Object.entries(item.agentsStates ?? {}).map(([id, state]) => (
+                [id, state?.status, state?.message].filter(Boolean).join(': ')
+            )).join('\n') || (item.status ?? '') };
         default:
             return { ok, text: JSON.stringify(item.result ?? item.error ?? item.status ?? '') };
     }
+}
+
+function toSubagentStatus(turnStatus: string): Exclude<SubagentStatus, 'running'> {
+    return turnStatus === 'completed' ? 'done' : turnStatus === 'interrupted' ? 'stopped' : 'failed';
 }
 
 /** Starts the JSON-RPC conversation with `codex app-server` over `transport`. */
@@ -368,6 +552,7 @@ async function connectCodex(transport: CodexTransport, onClose: () => void): Pro
 function spawnCodex(options: CodexHarnessOptions): CodexTransport {
     const child = spawn(options.command ?? 'codex', [...options.args ?? ['app-server']], {
         stdio: ['pipe', 'pipe', 'inherit'],
+        env: options.requireSubscription ? getEnvWithout(process.env, API_KEY_VARIABLES) : undefined,
     });
     const lines = createInterface({ input: child.stdout });
     child.stdin.on('error', () => {});
@@ -381,4 +566,25 @@ function spawnCodex(options: CodexHarnessOptions): CodexTransport {
         },
         close: () => child.kill(),
     };
+}
+
+/** Tells how Codex is billed from its reply to `account/read`. */
+function toCodexBilling({ account, requiresOpenaiAuth }: CodexAccountReply): HarnessBilling {
+    switch (account?.type) {
+        case 'chatgpt':
+            return {
+                kind: 'subscription',
+                label: `ChatGPT ${formatPlanName(account.planType)}`,
+                account: account.email ?? undefined,
+            };
+        case 'apiKey':
+            return { kind: 'metered', label: 'OpenAI API key' };
+        case 'amazonBedrock':
+            return { kind: 'metered', label: 'Amazon Bedrock' };
+        case 'gcp':
+            return { kind: 'metered', label: 'Google Cloud' };
+        default:
+            // No account is needed for a model provider other than OpenAI's
+            return { kind: requiresOpenaiAuth ? 'signedOut' : 'unknown' };
+    }
 }

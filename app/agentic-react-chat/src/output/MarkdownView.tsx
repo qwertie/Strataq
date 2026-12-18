@@ -1,4 +1,4 @@
-import { marked, type MarkedToken, type Token, type Tokens } from 'marked';
+import { Marked, type MarkedToken, type Token, type Tokens } from 'marked';
 import React, { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { useChatConfig } from '../config.js';
@@ -10,6 +10,10 @@ import type {
     PostProcessSpan, TextPostProcessor,
 } from '../types.js';
 import { BlockGutter, measureTextSize } from './BlockGutter.js';
+import { FootnoteRef } from './FootnoteRef.js';
+import {
+    FOOTNOTE_EXTENSIONS, FOOTNOTE_TOKEN_TYPES, type FootnoteDefToken, type FootnoteToken,
+} from './footnotes.js';
 import { MarginNotes } from './MarginNotes.js';
 
 /** Props for `MarkdownView`. */
@@ -44,9 +48,14 @@ export interface MarkdownViewProps extends PartStyle {
 
 type PriorTurns = readonly { id: string; index: number; content: string }[];
 
+type ArcToken = MarkedToken | FootnoteToken;
+
+/** Footnote definitions by label. */
+type FootnoteMap = ReadonlyMap<string, readonly Token[]>;
+
 /** A top-level block; `start` is the offset of `raw` in the text. */
 type AstBlock =
-    | { kind: 'token'; raw: string; start: number; token: MarkedToken }
+    | { kind: 'token'; raw: string; start: number; token: ArcToken }
     | {
         kind: 'callout';
         raw: string;
@@ -78,6 +87,7 @@ interface RenderContext {
     priorAssistantTurns: PriorTurns;
     renderers: MarkdownRenderers;
     postProcessors: readonly TextPostProcessor[];
+    footnotes: FootnoteMap;
     onClickPath?: (path: string) => void;
     onClickSymbol?: (symbol: string) => void;
 }
@@ -93,6 +103,7 @@ interface MarkdownBlockProps {
     priorAssistantTurns: PriorTurns;
     renderers: MarkdownRenderers;
     postProcessors: readonly TextPostProcessor[];
+    footnotes: FootnoteMap;
     annotation?: BlockAnnotation;
     notes?: readonly MarginNote[];
     enableBlockControls: boolean;
@@ -113,10 +124,12 @@ const EMPTY_PARAGRAPH: AstBlock = {
 };
 const EMPTY_POST_PROCESSORS: readonly TextPostProcessor[] = [];
 
-const KNOWN_TOKEN_TYPES = new Set([
+const KNOWN_TOKEN_TYPES = new Set<string>([
     'blockquote', 'br', 'code', 'codespan', 'def', 'del', 'em', 'escape', 'heading', 'hr',
     'html', 'image', 'link', 'list', 'list_item', 'paragraph', 'space', 'strong', 'table', 'text',
+    ...FOOTNOTE_TOKEN_TYPES,
 ]);
+const markdownParser = new Marked({ extensions: FOOTNOTE_EXTENSIONS });
 
 const DIRECTIVE_OPEN_RE = /^:::\s*(tip|warning|note|important|caution|details)(?:\s+(.*))?$/i;
 const DIRECTIVE_CLOSE_RE = /^:::\s*$/;
@@ -126,7 +139,7 @@ const DETAILS_SINGLE_RE = /^\s*<details(\b[^>]*)>([\s\S]*?)<\/details>\s*$/i;
 const DETAILS_OPEN_RE = /^\s*<details(\b[^>]*)>([\s\S]*)$/i;
 const DETAILS_CLOSE_RE = /<\/details>/i;
 const SUMMARY_RE = /<summary[^>]*>([\s\S]*?)<\/summary>/i;
-const REFERENCE_DEF_RE = /^[ \t>]*\[[^\]\n]+\]:/m;
+const REFERENCE_DEF_RE = /^[ \t>]*\[(?!\^)[^\]\n]+\]:/m;
 const OPEN_ATTR_RE = /(?:^|\s)open(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?(?=\s|$)/i;
 
 const PATH_LIKE_RE = new RegExp(
@@ -143,11 +156,12 @@ const PLAIN_PATH_RE = new RegExp(
     'g',
 );
 
-/** Renders Markdown via `marked.lexer` into a safe React AST (never using `dangerouslySetInnerHTML`
+/** Renders Markdown via `marked`'s lexer into a safe React AST (never using `dangerouslySetInnerHTML`
  *  for standard Markdown), with streaming updates (throttled Markdown renders that re-lex only the
  *  last block, plus fading-in plain text between them), sealed-block `React.memo` caching,
- *  pluggable renderers, quasi-markdown callouts, clickable paths/symbols, post-processors,
- *  left-gutter controls, and right-margin notes. */
+ *  pluggable renderers, quasi-markdown callouts, footnotes (definitions collapsed in place, notes
+ *  shown on hovering a reference), clickable paths/symbols, post-processors, left-gutter controls,
+ *  and right-margin notes. */
 export const MarkdownView = reactive(function MarkdownView(p: MarkdownViewProps) {
     const config = useChatConfig();
     const { markdown, spans } = useStreamedText(
@@ -177,6 +191,7 @@ export const MarkdownView = reactive(function MarkdownView(p: MarkdownViewProps)
     }, [config.postProcessors, p.postProcessors]);
 
     const blocks = useBlocks(markdown);
+    const footnotes = useFootnotes(blocks);
     const last = blocks.at(-1);
     const startsBlock = !last || (/\n[ \t]*\n\s*$/.test(markdown) && !isUnclosed(last));
     const continuesParagraph = !startsBlock && last?.kind === 'token' && last.token.type === 'paragraph';
@@ -234,6 +249,7 @@ export const MarkdownView = reactive(function MarkdownView(p: MarkdownViewProps)
                         priorAssistantTurns={priorTurns}
                         renderers={mergedRenderers}
                         postProcessors={mergedPostProcessors}
+                        footnotes={footnotes}
                         annotation={annotation}
                         notes={blockNotes}
                         enableBlockControls={enableBlockControls}
@@ -256,7 +272,7 @@ const MemoMarkdownBlock = React.memo(MarkdownBlock, areBlockPropsEqual);
 function MarkdownBlock(p: MarkdownBlockProps) {
     // Rendered rows depend on the renderers and callbacks too, so they are kept only while those stay
     const tableRows = useRef<{ deps: readonly unknown[]; rows: Map<string, ParsedRow> }>(undefined);
-    const rowDeps = [p.renderers, p.onClickPath, p.onClickSymbol];
+    const rowDeps = [p.renderers, p.footnotes, p.onClickPath, p.onClickSymbol];
     const prevRows = tableRows.current && sameArray(tableRows.current.deps, rowDeps)
         ? tableRows.current.rows
         : new Map<string, ParsedRow>();
@@ -270,6 +286,7 @@ function MarkdownBlock(p: MarkdownBlockProps) {
         priorAssistantTurns: p.priorAssistantTurns,
         renderers: p.renderers,
         postProcessors: p.postProcessors,
+        footnotes: p.footnotes,
         onClickPath: p.onClickPath,
         onClickSymbol: p.onClickSymbol,
     };
@@ -392,6 +409,31 @@ function useBlocks(text: string): AstBlock[] {
     }, [text]);
 }
 
+/** Collects the footnote definitions in `blocks`, at any depth, returning the same map while
+ *  their tokens are unchanged so that sealed blocks re-render only when a definition changes. */
+function useFootnotes(blocks: readonly AstBlock[]): FootnoteMap {
+    const cache = useRef<{ defs: FootnoteDefToken[]; map: FootnoteMap }>(undefined);
+    const defs: FootnoteDefToken[] = [];
+    collectFootnoteDefs(blocks.flatMap(block => (block.kind === 'token' ? [block.token] : block.tokens)), defs);
+    if (!cache.current || !sameArray(cache.current.defs, defs)) {
+        cache.current = { defs, map: new Map(defs.map(def => [def.label, def.tokens])) };
+    }
+    return cache.current.map;
+}
+
+function collectFootnoteDefs(tokens: readonly Token[], out: FootnoteDefToken[]) {
+    for (const token of tokens) {
+        if (isFootnoteDef(token)) {
+            out.push(token);
+        }
+        const children: Token[] | undefined = token.type === 'list' ? token.items
+            : 'tokens' in token ? token.tokens : undefined;
+        if (children) {
+            collectFootnoteDefs(children, out);
+        }
+    }
+}
+
 function areBlockPropsEqual(prev: MarkdownBlockProps, next: MarkdownBlockProps): boolean {
     if (
         prev.blockKey !== next.blockKey
@@ -402,6 +444,7 @@ function areBlockPropsEqual(prev: MarkdownBlockProps, next: MarkdownBlockProps):
         || prev.turnIndex !== next.turnIndex
         || prev.enableBlockControls !== next.enableBlockControls
         || prev.priorAssistantTurns !== next.priorAssistantTurns
+        || prev.footnotes !== next.footnotes
         || prev.onSetAnnotation !== next.onSetAnnotation
         || prev.onAddNote !== next.onAddNote
         || prev.onUpdateNote !== next.onUpdateNote
@@ -561,7 +604,7 @@ function parseTopLevelBlocks(text: string, base: number): AstBlock[] {
                     calloutKind,
                     title,
                     defaultOpen: calloutKind !== 'details',
-                    tokens: bodyMd.trim() ? marked.lexer(bodyMd) : [],
+                    tokens: bodyMd.trim() ? lex(bodyMd) : [],
                 });
                 continue;
             }
@@ -594,7 +637,7 @@ function parseTopLevelBlocks(text: string, base: number): AstBlock[] {
 }
 
 function lexMarkdownBlocks(markdown: string, base: number): AstBlock[] {
-    const tokens = marked.lexer(markdown);
+    const tokens = lex(markdown);
     const tokenStarts: number[] = [];
     let offset = base;
     for (const token of tokens) {
@@ -606,7 +649,7 @@ function lexMarkdownBlocks(markdown: string, base: number): AstBlock[] {
 
     while (i < tokens.length) {
         const token = tokens[i];
-        if (!isMarkedToken(token)) {
+        if (!isArcToken(token)) {
             i++;
             continue;
         }
@@ -642,7 +685,7 @@ function tryConsumeDetailsBlock(
     start: number,
 ): { block: AstBlock; nextIndex: number } | undefined {
     const first = tokens[startIndex];
-    if (!isMarkedToken(first) || first.type !== 'html') {
+    if (!isArcToken(first) || first.type !== 'html') {
         return undefined;
     }
 
@@ -659,7 +702,7 @@ function tryConsumeDetailsBlock(
                 calloutKind: 'details',
                 title,
                 defaultOpen: OPEN_ATTR_RE.test(attrs),
-                tokens: rest.trim() ? marked.lexer(rest) : [],
+                tokens: rest.trim() ? lex(rest) : [],
             },
             nextIndex: startIndex + 1,
         };
@@ -680,27 +723,27 @@ function tryConsumeDetailsBlock(
         title = firstInner.title;
     }
     if (firstInner.rest.trim()) {
-        bodyTokens.push(...marked.lexer(firstInner.rest));
+        bodyTokens.push(...lex(firstInner.rest));
     }
 
     let i = startIndex + 1;
     while (i < tokens.length) {
         const current = tokens[i];
         rawParts.push(current.raw);
-        if (isMarkedToken(current) && current.type === 'html') {
+        if (isArcToken(current) && current.type === 'html') {
             if (title === undefined && SUMMARY_RE.test(current.text)) {
                 const extracted = extractSummary(current.text);
                 title = extracted.title;
                 if (DETAILS_CLOSE_RE.test(extracted.rest)) {
                     const beforeClose = extracted.rest.replace(DETAILS_CLOSE_RE, '').trim();
                     if (beforeClose) {
-                        bodyTokens.push(...marked.lexer(beforeClose));
+                        bodyTokens.push(...lex(beforeClose));
                     }
                     i++;
                     break;
                 }
                 if (extracted.rest.trim()) {
-                    bodyTokens.push(...marked.lexer(extracted.rest));
+                    bodyTokens.push(...lex(extracted.rest));
                 }
                 i++;
                 continue;
@@ -708,7 +751,7 @@ function tryConsumeDetailsBlock(
             if (DETAILS_CLOSE_RE.test(current.text)) {
                 const beforeClose = current.text.replace(DETAILS_CLOSE_RE, '').trim();
                 if (beforeClose) {
-                    bodyTokens.push(...marked.lexer(beforeClose));
+                    bodyTokens.push(...lex(beforeClose));
                 }
                 i++;
                 break;
@@ -744,7 +787,7 @@ function extractSummary(html: string): { title?: string; rest: string } {
 
 function tryParseGithubAlert(token: Tokens.Blockquote, start: number): AstBlock | undefined {
     const first = token.tokens[0];
-    if (!first || !isMarkedToken(first) || first.type !== 'paragraph') {
+    if (!first || !isArcToken(first) || first.type !== 'paragraph') {
         return undefined;
     }
     const match = GITHUB_ALERT_RE.exec(first.text.trimStart());
@@ -762,13 +805,13 @@ function tryParseGithubAlert(token: Tokens.Blockquote, start: number): AstBlock 
     if (afterNewline !== undefined) {
         title = sameLine || undefined;
         if (afterNewline.trim()) {
-            bodyTokens.push(...marked.lexer(afterNewline));
+            bodyTokens.push(...lex(afterNewline));
         }
     } else if (sameLine) {
         if (tailTokens.length > 0) {
             title = sameLine;
         } else {
-            bodyTokens.push(...marked.lexer(sameLine));
+            bodyTokens.push(...lex(sameLine));
         }
     }
     bodyTokens.push(...tailTokens);
@@ -846,7 +889,7 @@ function renderBlockTokenList(
     const out: ReactNode[] = [];
     for (let i = 0; i < tokens.length; i++) {
         const token = tokens[i];
-        if (!isMarkedToken(token) || token.type === 'space' || token.type === 'def') {
+        if (!isArcToken(token) || token.type === 'space' || token.type === 'def') {
             continue;
         }
         out.push(
@@ -858,7 +901,7 @@ function renderBlockTokenList(
     return out;
 }
 
-function renderBlockToken(token: MarkedToken, ctx: RenderContext, keyPrefix: string): ReactNode {
+function renderBlockToken(token: ArcToken, ctx: RenderContext, keyPrefix: string): ReactNode {
     switch (token.type) {
         case 'paragraph':
             return (
@@ -912,6 +955,19 @@ function renderBlockToken(token: MarkedToken, ctx: RenderContext, keyPrefix: str
 
         case 'hr':
             return <hr className="arc-md-hr" />;
+
+        case 'footnoteDef':
+            return (
+                <details className="arc-footnote" data-footnote={token.label}>
+                    <summary className="arc-footnote-summary">
+                        <sup className="arc-footnote-label">{token.label}</sup>
+                        <span className="arc-footnote-preview">{extractTokensText(token.tokens)}</span>
+                    </summary>
+                    <div className="arc-footnote-body">
+                        {renderBlockTokenList(token.tokens, ctx, `${keyPrefix}-fn`)}
+                    </div>
+                </details>
+            );
 
         case 'html': {
             const fallback = () => <pre className="arc-md-raw-html">{token.text}</pre>;
@@ -1008,7 +1064,7 @@ function renderInlineTokens(
     const out: ReactNode[] = [];
     for (let i = 0; i < tokens.length; i++) {
         const token = tokens[i];
-        if (!isMarkedToken(token)) {
+        if (!isArcToken(token)) {
             continue;
         }
         out.push(
@@ -1020,7 +1076,7 @@ function renderInlineTokens(
     return out;
 }
 
-function renderInlineToken(token: MarkedToken, ctx: RenderContext, keyPrefix: string): ReactNode {
+function renderInlineToken(token: ArcToken, ctx: RenderContext, keyPrefix: string): ReactNode {
     switch (token.type) {
         case 'text':
             if (token.tokens && token.tokens.length > 0) {
@@ -1075,6 +1131,19 @@ function renderInlineToken(token: MarkedToken, ctx: RenderContext, keyPrefix: st
                     alt={token.text}
                     title={token.title ?? undefined}
                 />
+            );
+
+        case 'footnoteRef': {
+            const note = ctx.footnotes.get(token.label);
+            if (!note) {
+                return token.raw;
+            }
+            return <FootnoteRef label={token.label} renderNote={() => renderBlockTokenList(note, ctx, keyPrefix)} />;
+        }
+
+        case 'inlineFootnote':
+            return (
+                <FootnoteRef label={t('footnote')} renderNote={() => renderInlineTokens(token.tokens, ctx, keyPrefix)} />
             );
 
         case 'html': {
@@ -1295,14 +1364,14 @@ function extractBlockPreview(block: AstBlock): string {
 function extractTokensText(tokens: readonly Token[]): string {
     const parts: string[] = [];
     for (const token of tokens) {
-        if (isMarkedToken(token)) {
+        if (isArcToken(token)) {
             parts.push(extractTokenText(token));
         }
     }
     return parts.join(' ');
 }
 
-function extractTokenText(token: MarkedToken): string {
+function extractTokenText(token: ArcToken): string {
     switch (token.type) {
         case 'paragraph':
         case 'heading':
@@ -1325,6 +1394,8 @@ function extractTokenText(token: MarkedToken): string {
             return token.tokens ? extractTokensText(token.tokens) : token.text;
         case 'image':
             return token.text;
+        case 'footnoteDef':
+            return `${token.label}: ${extractTokensText(token.tokens)}`;
         default:
             return token.raw;
     }
@@ -1388,6 +1459,14 @@ function stripControlChars(value: string): string {
     return value.replace(/[\u0000-\u001f\u007f\s]+/g, '');
 }
 
-function isMarkedToken(token: Token): token is MarkedToken {
+function isFootnoteDef(token: Token): token is FootnoteDefToken {
+    return token.type === 'footnoteDef';
+}
+
+function lex(markdown: string): Token[] {
+    return markdownParser.lexer(markdown);
+}
+
+function isArcToken(token: Token): token is ArcToken {
     return KNOWN_TOKEN_TYPES.has(token.type);
 }

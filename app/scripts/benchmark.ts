@@ -3,7 +3,7 @@
  *  the benchmarks page (benchmarks.html) shows. Double-click Run-benchmark.cmd (Windows) or run ./Run-benchmark.sh
  *  (Linux) in the checkout to be asked which model configurations to use and with which settings, or give them here:
  *
- *      node scripts/benchmark.ts [CONFIG ...] [--standard | --own-settings] [--user-data DIR]
+ *      npm run benchmark -- [CONFIG ...] [--standard | --own-settings] [--user-data DIR]
  *          [--tests LIST | --tests-file FILE] [--unload-between] [--trials N] [--cool-seconds N]
  *          [--no-stay-awake]
  *

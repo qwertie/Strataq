@@ -2,9 +2,10 @@
  *  Packs an engine build folder into the engine package that Strataq downloads from a GitHub release
  *  (app/src/downloads/engine-releases.ts):
  *
- *      node ci/installer-packaging/package-engines.ts <build folder> <release>
+ *      node --experimental-transform-types --disable-warning=ExperimentalWarning \
+ *          ci/installer-packaging/package-engines.ts <build folder> <release>
  *
- *  for example `node ci/installer-packaging/package-engines.ts engine/build/cuda-release v0.4.0` after
+ *  for example with `engine/build/cuda-release v0.4.0` as the arguments, after
  *  `STRATAQ_PORTABLE=ON Build-engine.cmd` (ci/installer-packaging/README.md). It writes
  *  `ci/installer-packaging/out/strataq-engines-<release>-<windows|linux>-<cuda|hip>.<zip|tar.gz>`, which holds the
  *  build's programs and the libraries they open, its `tuning` folder (AMD) and a manifest
@@ -33,7 +34,7 @@ const MSVC_RUNTIME = /^(msvcp140|vcruntime140(_1)?)\.dll$/i;
 
 const [buildFolder, release] = process.argv.slice(2);
 if (!buildFolder || !release) {
-    console.error('Usage: node ci/installer-packaging/package-engines.ts <build folder> <release>');
+    console.error('Usage: package-engines.ts <build folder> <release>');
     process.exit(1);
 }
 const windows = process.platform === 'win32';

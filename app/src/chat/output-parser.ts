@@ -36,11 +36,10 @@ export class OutputParser {
     private atSectionStart = true;
     private readonly marks: { callStart: string; callEnd: string };
     private readonly tools: Map<string, ToolDefinition>;
-    private readonly syntax: ToolSyntax;
 
     /** @param thinking whether the prompt left the model inside a `<think>` section. */
-    constructor(thinking: boolean, tools: readonly ToolDefinition[] = [], syntax: ToolSyntax = 'xml') {
-        this.syntax = syntax;
+    constructor(thinking: boolean, tools: readonly ToolDefinition[] = [],
+        private readonly syntax: ToolSyntax = 'xml') {
         this.mode = thinking ? 'reasoning' : 'content';
         this.marks = syntax === 'dsml' ? { callStart: DSML_CALLS, callEnd: DSML_CALLS_END }
             : { callStart: '<tool_call>', callEnd: '</tool_call>' };

@@ -43,6 +43,7 @@ export interface RemoteWorkspaceTransport {
     downloadFile?(path: string, workingFolder?: string): Promise<Blob>;
     searchWorkspace?(query: string, workingFolder?: string): Promise<WorkspaceSearchHit[]>;
     resolveHtmlPreview?(path: string, workingFolder?: string): Promise<{ html?: string; url?: string; error?: string }>;
+    getBranch?(workingFolder?: string): Promise<string | undefined>;
     runScript?(input: RemoteScriptInput): Promise<RemoteScriptResult>;
 }
 
@@ -164,6 +165,13 @@ function makeRemoteWorkspaceAdapter(options: RemoteWorkspaceOptions): WorkspaceA
                 return transport.resolveHtmlPreview(path, workingFolder);
             }
             return { url: buildFileRouteUrl(options.baseUrl, path, workingFolder) };
+        },
+
+        getBranch: async workingFolder => {
+            if (transport?.getBranch) {
+                return transport.getBranch(workingFolder);
+            }
+            return (await postJson<{ branch?: string }>(options, '/branch', { workingFolder })).branch;
         },
     };
 }

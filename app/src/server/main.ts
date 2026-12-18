@@ -10,8 +10,8 @@ import { getFolders } from './user-folders.ts';
 
 /** Starts the Strataq server from the command line:
  *
- *      node src/server/main.ts [--port 8080] [--network-exposed auto|yes|no] [--auto-expose] [--host 127.0.0.1]
- *          [--checkout DIR] [--user-data DIR] [--mcp FILE] [--load NAME] [--open]
+ *      npm run ts -- src/server/main.ts [--port 8080] [--network-exposed auto|yes|no] [--auto-expose]
+ *          [--host 127.0.0.1] [--checkout DIR] [--user-data DIR] [--mcp FILE] [--load NAME] [--open]
  *
  *  Prints `Strataq is at <url>` once it listens (the desktop shell waits for that line). */
 async function main() {

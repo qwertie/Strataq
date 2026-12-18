@@ -2,7 +2,8 @@
  *  Deletes superseded GitHub Actions caches for a given key prefix on the current ref, keeping only the newest
  *  `keep` entries (default 1). Keeps the repo well under GitHub's 10 GiB cache cap so warm caches are never evicted.
  *
- *      node ci/scripts/prune-caches.ts <key-prefix> [--keep N]
+ *      node --experimental-transform-types --disable-warning=ExperimentalWarning \
+ *          ci/scripts/prune-caches.ts <key-prefix> [--keep N]
  */
 import { execFileSync } from 'node:child_process';
 
@@ -22,7 +23,7 @@ const ref = process.env.GITHUB_REF;
 
 if (!prefix || !repo || !ref || !Number.isInteger(keep) || keep < 1) {
     console.error(
-        'Usage: node ci/scripts/prune-caches.ts <key-prefix> [--keep N] (needs GITHUB_REPOSITORY and GITHUB_REF)',
+        'Usage: prune-caches.ts <key-prefix> [--keep N] (needs GITHUB_REPOSITORY and GITHUB_REF)',
     );
     process.exit(1);
 }

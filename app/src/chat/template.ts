@@ -11,11 +11,11 @@ export type TemplateKwargs = Record<string, unknown>;
 /** A model's Jinja chat template, which turns a conversation into the text the model reads. */
 export class ChatTemplate {
     private readonly template: Template;
-    /** Gets the template's Jinja text. */
-    readonly source: string;
 
-    constructor(source: string) {
-        this.source = source;
+    constructor(
+        /** Gets the template's Jinja text. */
+        readonly source: string,
+    ) {
         this.template = new Template(source);
     }
 

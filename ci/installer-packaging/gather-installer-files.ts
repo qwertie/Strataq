@@ -10,8 +10,12 @@
  *                              (not benchmarks/bespoke)
  *
  *  On Windows it also writes the Windows installer's script, `ci/installer-packaging/out/installer.nsi`
- *  (installer-template.ts). Run it with Node.js 24 (`node ci/installer-packaging/gather-installer-files.ts`), then
- *  build the installer with Tauri as ci/installer-packaging/README.md says. It builds the page first.
+ *  (installer-template.ts). Run it with Node.js 24, from the checkout:
+ *
+ *      node --experimental-transform-types --disable-warning=ExperimentalWarning \
+ *          ci/installer-packaging/gather-installer-files.ts
+ *
+ *  then build the installer with Tauri as ci/installer-packaging/README.md says. It builds the page first.
  */
 import { execSync } from 'node:child_process';
 import { copyFileSync, cpSync, mkdirSync, rmSync } from 'node:fs';

@@ -1,34 +1,24 @@
 import React, { useEffect, useRef, useState } from 'react';
 
 import { useChatConfig } from '../config.js';
-import type { ChatController } from '../core/ChatController.js';
+import type { ThreadViewModel } from '../core/ThreadViewModel.js';
 import { t } from '../i18n.js';
-import { reactive, useWatched } from '../reactivity.js';
+import { reactive } from '../reactivity.js';
 import { cx, makePartProps } from '../styles.js';
-import type { AgentHarness, EffortLevel, ImageAttachment } from '../types.js';
+import { getScaledFontSize } from '../theme.js';
+import type { ImageAttachment } from '../types.js';
 import { FolderCombo } from './FolderCombo.js';
 import { ContextMeter } from './ContextMeter.js';
+import { ModelPicker } from './ModelPicker.js';
 
 /** Props for `Composer`. */
 export interface ComposerProps {
-    controller: ChatController;
+    thread: ThreadViewModel;
     placeholder?: string;
     onOpenWorkspaceFiles?(): void;
     className?: string;
     style?: React.CSSProperties;
 }
-
-const EFFORT_LABELS: Record<EffortLevel, string> = {
-    none: 'Off',
-    minimal: 'Minimal',
-    low: 'Low',
-    medium: 'Medium',
-    high: 'High',
-    xhigh: 'Extra high',
-    max: 'Max',
-};
-/** Effort levels offered for models that don't list theirs. */
-const DEFAULT_EFFORTS: readonly EffortLevel[] = ['none', 'low', 'medium', 'high'];
 
 const REMOVE_BTN_STYLE: React.CSSProperties = {
     position: 'absolute',
@@ -44,33 +34,32 @@ const REMOVE_BTN_STYLE: React.CSSProperties = {
     display: 'inline-flex',
     alignItems: 'center',
     justifyContent: 'center',
-    fontSize: 13,
+    fontSize: getScaledFontSize(0.929),
     lineHeight: 1,
     padding: 0,
 };
 
-/** Message composer supporting image paste/drag-drop/picker, working-folder selector, effort
- *  picker, live `ContextMeter`, and send/stop controls. */
+/** Message composer supporting image paste/drag-drop/picker, working-folder selector, model and
+ *  effort picker, live `ContextMeter`, and send/stop controls. */
 export const Composer = reactive(function Composer(p: ComposerProps) {
-    const controller = useWatched(p.controller);
+    const thread = p.thread;
+    const vm = thread.vm;
     const { icons } = useChatConfig();
     const fileInputRef = useRef<HTMLInputElement>(null);
     const [dragOver, setDragOver] = useState(false);
 
-    const caps = controller.capabilities;
+    const caps = thread.capabilities;
     const visionDisabled = caps.supportsVision === false;
     const visionTooltip = visionDisabled
         ? (caps.visionDisabledReason ?? t('Pictures are not available for this model'))
         : t('Attach picture');
-    const efforts = controller.modelInfo?.efforts ?? DEFAULT_EFFORTS;
-    const runningSubagents = controller.runningSubagents;
+    const runningSubagents = thread.runningSubagents;
     const [confirmingStop, setConfirmingStop] = useState(false);
-    useEffect(() => setConfirmingStop(false), [controller.activeThreadId, controller.busy]);
-    const modelChoices = listModelChoices(controller);
-    const harnessIds = [...new Set(modelChoices.map(choice => choice.harness.id))];
+    useEffect(() => setConfirmingStop(false), [thread.id, thread.isBusy]);
 
-    const canSend = controller.composerDraft.trim().length > 0 || controller.composerPictures.length > 0;
-    const workspace = controller.workspace;
+    // A blank prompt resumes a conversation that has follow-ups queued or was cut off
+    const canSend = thread.hasDraft || thread.isResumable;
+    const workspace = vm.workspace;
 
     return (
         <div
@@ -79,9 +68,9 @@ export const Composer = reactive(function Composer(p: ComposerProps) {
             onDragLeave={handleDragLeave}
             onDrop={handleDrop}
         >
-            {controller.composerPictures.length > 0 && (
+            {thread.draftPictures.length > 0 && (
                 <div className="arc-pictures-row">
-                    {controller.composerPictures.map((pic, idx) => (
+                    {thread.draftPictures.map((pic, idx) => (
                         <div
                             key={pic.name ? `${pic.name}-${idx}` : idx}
                             className="arc-picture-thumb"
@@ -106,10 +95,10 @@ export const Composer = reactive(function Composer(p: ComposerProps) {
 
             <textarea
                 className="arc-composer-input"
-                value={controller.composerDraft}
+                value={thread.draftText}
                 placeholder={p.placeholder ?? t('Message... (Enter to send, Shift+Enter for newline)')}
                 aria-label={t('Message input')}
-                onChange={e => controller.setComposerDraft(e.target.value)}
+                onChange={e => thread.setDraftText(e.target.value)}
                 onKeyDown={handleKeyDown}
                 onPaste={handlePaste}
             />
@@ -126,12 +115,12 @@ export const Composer = reactive(function Composer(p: ComposerProps) {
 
             <div className="arc-composer-toolbar">
                 {workspace?.supportsFolders && (
-                    <FolderCombo key={controller.activeThreadId ?? 'new'}
+                    <FolderCombo key={thread.id}
                         value={{
-                            get: () => controller.workingFolder ?? '',
-                            set: value => controller.setWorkingFolder(value || undefined),
+                            get: () => thread.workingFolder ?? '',
+                            set: value => thread.setWorkingFolder(value || undefined),
                         }}
-                        listFolders={() => controller.listWorkingFolders()}
+                        listFolders={() => vm.catalog.listWorkingFolders([thread.workingFolder])}
                         browse={workspace.pickFolder ? handleBrowseFolder : undefined}
                     />
                 )}
@@ -149,7 +138,7 @@ export const Composer = reactive(function Composer(p: ComposerProps) {
 
                 <div className="arc-toolbar-spacer" />
 
-                <ContextMeter usage={controller.contextUsage} />
+                <ContextMeter usage={thread.contextUsage} />
 
                 <button
                     type="button"
@@ -162,43 +151,9 @@ export const Composer = reactive(function Composer(p: ComposerProps) {
                     {icons.picture}
                 </button>
 
-                {modelChoices.length > 1 && (
-                    <select
-                        className="arc-select"
-                        value={makeChoiceKey(controller.harness.id, controller.model)}
-                        aria-label={t('Model')}
-                        title={t('Model')}
-                        onChange={e => {
-                            const choice = modelChoices.find(item => item.key === e.target.value);
-                            if (choice) {
-                                controller.setModel(choice.model, choice.harness.id);
-                            }
-                        }}
-                    >
-                        {harnessIds.length > 1
-                            ? harnessIds.map(id => (
-                                <optgroup key={id} label={controller.harnesses.find(h => h.id === id)?.name ?? id}>
-                                    {renderModelOptions(modelChoices.filter(choice => choice.harness.id === id))}
-                                </optgroup>
-                            ))
-                            : renderModelOptions(modelChoices)}
-                    </select>
-                )}
+                <ModelPicker thread={thread} />
 
-                {efforts.length > 0 && (
-                    <select
-                        className="arc-select"
-                        value={controller.effort ?? ''}
-                        aria-label={t('Effort')}
-                        title={t('Reasoning effort')}
-                        onChange={e => controller.setEffort(efforts.find(effort => effort === e.target.value))}
-                    >
-                        <option value="">{t('Default')}</option>
-                        {efforts.map(effort => <option key={effort} value={effort}>{t(EFFORT_LABELS[effort])}</option>)}
-                    </select>
-                )}
-
-                {controller.busy && (confirmingStop && runningSubagents > 0 ? (
+                {thread.isBusy && (confirmingStop && runningSubagents > 0 ? (
                     <span className="arc-stop-confirm">
                         <span>{t('Also stop {n} running subagent(s)?', { n: runningSubagents })}</span>
                         <button type="button" className="arc-btn arc-btn-danger" onClick={stopAll}>
@@ -212,7 +167,7 @@ export const Composer = reactive(function Composer(p: ComposerProps) {
                     <button
                         type="button"
                         className="arc-btn arc-btn-danger"
-                        onClick={() => (runningSubagents > 0 ? setConfirmingStop(true) : controller.stop())}
+                        onClick={() => (runningSubagents > 0 ? setConfirmingStop(true) : thread.stop())}
                     >
                         {icons.stop}
                         <span>{t('Stop')}</span>
@@ -225,7 +180,7 @@ export const Composer = reactive(function Composer(p: ComposerProps) {
                     onClick={submitMessage}
                 >
                     {icons.send}
-                    <span>{t('Send')}</span>
+                    <span>{thread.hasDraft || !thread.isResumable ? t('Send') : t('Resume')}</span>
                 </button>
             </div>
         </div>
@@ -235,12 +190,12 @@ export const Composer = reactive(function Composer(p: ComposerProps) {
         if (!canSend) {
             return;
         }
-        void controller.send(controller.composerDraft, controller.composerPictures);
+        void (thread.hasDraft ? thread.send(thread.draftText, thread.draftPictures) : thread.resume());
     }
 
     function stopAll() {
         setConfirmingStop(false);
-        controller.stop();
+        thread.stop();
     }
 
     function handleKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
@@ -304,16 +259,15 @@ export const Composer = reactive(function Composer(p: ComposerProps) {
     }
 
     async function attachImageFiles(files: readonly File[]) {
-        const threadId = controller.activeThreadId;
         const loaded = await readImageFiles(files);
-        if (loaded.length > 0 && controller.activeThreadId === threadId) {
-            controller.setComposerPictures([...controller.composerPictures, ...loaded]);
+        if (loaded.length > 0) {
+            thread.setDraftPictures([...thread.draftPictures, ...loaded]);
         }
     }
 
     function removePictureAt(index: number) {
-        const next = controller.composerPictures.filter((_, i) => i !== index);
-        controller.setComposerPictures(next);
+        const next = thread.draftPictures.filter((_, i) => i !== index);
+        thread.setDraftPictures(next);
     }
 
     async function handleBrowseFolder() {
@@ -321,46 +275,15 @@ export const Composer = reactive(function Composer(p: ComposerProps) {
             return;
         }
         try {
-            const threadId = controller.activeThreadId;
-            const chosen = await workspace.pickFolder(controller.workingFolder);
-            if (chosen && threadId === controller.activeThreadId) {
-                controller.setWorkingFolder(chosen);
+            const chosen = await workspace.pickFolder(thread.workingFolder);
+            if (chosen) {
+                thread.setWorkingFolder(chosen);
             }
         } catch {
             // Ignore OS picker cancellation or rejection.
         }
     }
 });
-
-interface ModelChoice {
-    key: string;
-    harness: AgentHarness;
-    /** `undefined` for the default model of a harness that lists none. */
-    model: string | undefined;
-    label: string;
-}
-
-/** Lists each harness's models, or the harness itself if it lists none. */
-function listModelChoices(controller: ChatController): ModelChoice[] {
-    return controller.harnesses.flatMap((harness): ModelChoice[] => {
-        const listed = controller.models.filter(model => model.harnessId === harness.id);
-        return listed.length > 0
-            ? listed.map(model => ({
-                key: makeChoiceKey(harness.id, model.id), harness, model: model.id, label: model.name ?? model.id,
-            }))
-            : [{
-                key: makeChoiceKey(harness.id, undefined), harness, model: undefined, label: harness.name ?? harness.id,
-            }];
-    });
-}
-
-function makeChoiceKey(harnessId: string, model: string | undefined): string {
-    return `${harnessId}\n${model ?? ''}`;
-}
-
-function renderModelOptions(choices: readonly ModelChoice[]) {
-    return choices.map(choice => <option key={choice.key} value={choice.key}>{choice.label}</option>);
-}
 
 function extractImageFilesFromClipboard(data: DataTransfer | null): File[] {
     if (!data) {

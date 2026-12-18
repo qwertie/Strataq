@@ -1,6 +1,6 @@
 //! Strataq's desktop window. It shows the same page as a browser would: if a Strataq server already answers on
-//! port 8080 the window shows it, otherwise the shell starts one (`node app/src/server/main.ts`) and stops it
-//! when the window closes. When another program holds port 8080, the next port that is free or Strataq's is used.
+//! port 8080 the window shows it, otherwise the shell starts one (get_server_command) and stops it when the window
+//! closes. When another program holds port 8080, the next port that is free or Strataq's is used.
 //! The window's own arguments go to the server it starts (`--checkout DIR`, for example).
 //!
 //! With `--web`, it shows no window: it runs the server for the browser instead (run_for_browser), which an AppImage
@@ -201,9 +201,11 @@ extern "system" {
     fn AllocConsole() -> i32;
 }
 
-/// Gets the command that starts the Strataq server of `app_dir`, without the server's arguments.
+/// Gets the command that starts the Strataq server of `app_dir`, without the server's arguments. Node runs the
+/// server's TypeScript with the options of TYPESCRIPT_NODE_FLAGS (app/src/base/node-flags.ts).
 fn get_server_command(app_dir: &Path) -> Command {
     let mut command = Command::new(find_node(app_dir));
+    command.args(["--experimental-transform-types", "--disable-warning=ExperimentalWarning"]);
     command.arg(app_dir.join("src").join("server").join("main.ts")).current_dir(app_dir);
     command
 }

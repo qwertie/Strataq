@@ -1,4 +1,11 @@
-import type { AgentEvent, AgentHarness, AgentRunRequest, AgentSessionOptions, ProviderCapabilities } from '../types.js';
+import type {
+    AgentEvent,
+    AgentHarness,
+    AgentSessionOptions,
+    ProviderCapabilities,
+    ToolExecutionContext,
+} from '../types.js';
+import { openWebSocket } from '../socket.js';
 import {
     describeStop,
     executeToolCall,
@@ -21,12 +28,17 @@ export interface RemoteHarnessOptions {
     /** Opens the socket, resolving once it is open (default: a `WebSocket` to `url`). */
     connect?: () => Promise<HarnessSocket>;
     /** The host's harnesses to offer, by `id`. */
-    harnesses: readonly { id: string; name?: string; capabilities?: ProviderCapabilities }[];
+    harnesses: readonly RemoteHarnessInfo[];
+}
+
+/** Describes a harness on a harness host to `makeRemoteHarnesses`. */
+export interface RemoteHarnessInfo extends Pick<AgentHarness, 'id' | 'name' | 'icon' | 'signInCommand'> {
+    capabilities?: ProviderCapabilities;
 }
 
 type RequestMessage = Extract<HarnessClientMessage, { requestId: number }>;
 type ReplyMessage = Extract<HarnessServerMessage, { requestId: number }>;
-type RunMessage = Extract<HarnessServerMessage, { runId: number }>;
+type RunMessage = Extract<HarnessServerMessage, { type: 'event' | 'end' | 'toolCall' | 'ask' | 'cancelCall' }>;
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
 /** Makes `AgentHarness`es that run on a harness host, such as Claude Code and Codex on a Node
@@ -36,38 +48,70 @@ export function makeRemoteHarnesses(options: RemoteHarnessOptions): AgentHarness
     let nextId = 1;
     const requests = new Map<number, { resolve(reply: ReplyMessage): void; reject(error: Error): void }>();
     const runs = new Map<number, (message: RunMessage) => void>();
+    /** Open sessions, by harness and thread, which get what the host's sessions do between runs. */
+    const sessions = new Map<string, AgentSessionOptions>();
 
-    return options.harnesses.map(({ id, name, capabilities }): AgentHarness => ({
+    return options.harnesses.map(({ id, name, icon, signInCommand, capabilities }): AgentHarness => ({
         id,
         name,
+        icon,
+        signInCommand,
         getCapabilities: () => capabilities ?? {},
         async listModels() {
             const reply = await request({ type: 'listModels', harnessId: id });
             return reply.type === 'models' ? reply.models : [];
+        },
+        async getBilling(fresh) {
+            const reply = await request({ type: 'getBilling', harnessId: id, fresh });
+            return reply.type === 'billing' ? reply.billing : { kind: 'unknown' };
         },
         async generateText({ system, prompt, maxTokens }) {
             const textRequest = { system, prompt, maxTokens };
             const reply = await request({ type: 'generateText', harnessId: id, request: textRequest });
             return reply.type === 'text' ? reply.text : '';
         },
-        openSession: session => ({
-            run: runRequest => run(id, session, runRequest),
-            stopAgent: agentId => void send({ type: 'stopAgent', harnessId: id, threadId: session.threadId, agentId }),
-            close: () => send({ type: 'closeSession', harnessId: id, threadId: session.threadId }),
-        }),
+        openSession: session => {
+            const key = makeSessionKey(id, session.threadId);
+            sessions.set(key, session);
+            return {
+                run: ({ context, history, model, effort, temperature, maxTokens }) => {
+                    const runId = nextId++;
+                    return streamRun(runId, session, context, {
+                        type: 'run',
+                        runId,
+                        harnessId: id,
+                        threadId: session.threadId,
+                        systemPrompt: session.systemPrompt,
+                        tools: session.tools.map(({ name: tool, description, parameters }) => ({
+                            name: tool, description, parameters,
+                        })),
+                        request: {
+                            history, model, effort, temperature, maxTokens,
+                            turnId: context.turnId, workingFolder: context.workingFolder,
+                        },
+                    });
+                },
+                stopAgent: agentId => void send({ type: 'stopAgent', harnessId: id, threadId: session.threadId,
+                    agentId }),
+                close: () => {
+                    sessions.delete(key);
+                    return send({ type: 'closeSession', harnessId: id, threadId: session.threadId });
+                },
+            };
+        },
     }));
 
-    async function* run(
-        harnessId: string,
+    /** Streams the run `runId`, which `start` starts on the host. */
+    async function* streamRun(
+        runId: number,
         session: AgentSessionOptions,
-        request_: AgentRunRequest,
+        context: ToolExecutionContext,
+        start: HarnessClientMessage,
     ): AsyncGenerator<AgentEvent> {
-        const { context, history, model, effort, temperature, maxTokens } = request_;
         const { signal } = context;
         if (signal.aborted) {
             return;
         }
-        const runId = nextId++;
         const events = makeAsyncQueue<AgentEvent>();
         const connection = getSocket();
         const calls = new Map<number, AbortController>();
@@ -90,18 +134,7 @@ export function makeRemoteHarnesses(options: RemoteHarnessOptions): AgentHarness
             type: 'abort', runId, reason: describeStop(signal), followup: signal.reason instanceof FollowupInterrupt,
         }));
         try {
-            await reply({
-                type: 'run',
-                runId,
-                harnessId,
-                threadId: session.threadId,
-                systemPrompt: session.systemPrompt,
-                tools: session.tools.map(({ name, description, parameters }) => ({ name, description, parameters })),
-                request: {
-                    history, model, effort, temperature, maxTokens,
-                    turnId: context.turnId, workingFolder: context.workingFolder,
-                },
-            });
+            await reply(start);
             yield* events;
         } finally {
             runs.delete(runId);
@@ -151,7 +184,7 @@ export function makeRemoteHarnesses(options: RemoteHarnessOptions): AgentHarness
     }
 
     function getSocket(): Promise<HarnessSocket> {
-        socket ??= (options.connect ?? (() => openWebSocket(options.url)))().then(opened => {
+        socket ??= (options.connect ?? connectToUrl)().then(opened => {
             opened.addEventListener('message', event => receive(parseSocketMessage<HarnessServerMessage>(event.data)));
             opened.addEventListener('close', disconnect);
             return opened;
@@ -169,6 +202,17 @@ export function makeRemoteHarnesses(options: RemoteHarnessOptions): AgentHarness
             } else {
                 pending?.resolve(message);
             }
+        } else if (message.type === 'sessionEvent') {
+            sessions.get(makeSessionKey(message.harnessId, message.threadId))?.onEvent?.(message.event);
+        } else if (message.type === 'wake') {
+            const session = sessions.get(makeSessionKey(message.harnessId, message.threadId));
+            const { runId } = message;
+            session?.onWake?.({
+                notice: message.notice,
+                run: (context, turnIds) => streamRun(runId, session, context, {
+                    type: 'wakeRun', runId, turnId: context.turnId, turnIds, workingFolder: context.workingFolder,
+                }),
+            });
         } else {
             runs.get(message.runId)?.(message);
         }
@@ -186,15 +230,14 @@ export function makeRemoteHarnesses(options: RemoteHarnessOptions): AgentHarness
             handle({ type: 'end', runId, error });
         }
     }
+
+    function connectToUrl(): Promise<HarnessSocket> {
+        return options.url
+            ? openWebSocket(options.url, 'harness host')
+            : Promise.reject(new Error('makeRemoteHarnesses needs a url or connect option.'));
+    }
 }
 
-function openWebSocket(url: string | undefined): Promise<HarnessSocket> {
-    if (!url) {
-        return Promise.reject(new Error('makeRemoteHarnesses needs a url or connect option.'));
-    }
-    return new Promise((resolve, reject) => {
-        const ws = new WebSocket(url);
-        ws.addEventListener('open', () => resolve(ws));
-        ws.addEventListener('error', () => reject(new Error(`Can't connect to the harness host at ${url}.`)));
-    });
+function makeSessionKey(harnessId: string, threadId: string): string {
+    return `${harnessId}\n${threadId}`;
 }

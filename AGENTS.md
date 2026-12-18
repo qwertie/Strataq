@@ -42,8 +42,8 @@ with `Build-engine.cmd` or `Build-engine.sh` ([docs/DEVELOPING.md](docs/DEVELOPI
    `app/src/base/engines.ts`). Create one there, or write the file. On the first load the server makes the engine's pack
    in `strataq-packs/` beside the model (`app/src/packs/`); the pack is internal and never named in the model
    configuration.
-3. Load it on the Models tab, or start the server with `node app/src/server/main.ts --checkout . --load <name>` in
-   the checkout (`--checkout` names the checkout that holds the engine builds and `user-data` folder).
+3. Load it on the Models tab, or start the server with `npm start -- --load <name>` in the checkout's `app/` folder
+   (it passes `--checkout ..`, which names the checkout that holds the engine builds and `user-data` folder).
 
 Check the result before you report success: `/health` and `/v1/models` at the printed address, then one real
 request. Keep the server on `127.0.0.1` unless the user asks for more; beyond it, start it with `--api-key`.
@@ -68,6 +68,8 @@ Facts you must not invent:
 - This fork is being reorganized into layers so that code is shared instead of copied. Read
   [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) before adding code: it says where new code goes and which old
   practices not to copy.
+- Run Strataq's TypeScript with `--experimental-transform-types`, as `npm run ts -- file.ts` in `app/` does: the code
+  may use enums and constructor parameter properties, which Node runs only with that option.
 - Keep the docs' style: plain words, short sentences, written for non-technical users first. Give measured numbers
   with what they were measured on. Make no claim without a measurement.
 

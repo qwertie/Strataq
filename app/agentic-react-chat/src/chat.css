@@ -23,14 +23,16 @@
     --arc-tip: #047857;
     --arc-tip-bg: rgba(16, 185, 129, 0.11);
     --arc-ok: #15803d;
+    --arc-question: #0d9488;
     --arc-context-bar-bg: #e2e8f0;
     --arc-repeat-bg: rgba(245, 158, 11, 0.08);
     --arc-draft-bg: #fef9c3;
     --arc-draft-border: #eab308;
+    --arc-draft-prompt-bg: rgba(250, 204, 21, 0.12);
     --arc-overhang-shadow: -6px 0 24px rgba(15, 23, 42, 0.14);
     --arc-font: Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
     --arc-mono: ui-monospace, 'Cascadia Code', 'JetBrains Mono', Consolas, monospace;
-    --arc-font-size: 14px;
+    --arc-font-size: 15.4px;
     --arc-radius: 10px;
     --arc-radius-sm: 6px;
     --arc-gutter-width: 47px;
@@ -102,7 +104,7 @@
     background: var(--arc-surface);
     color: var(--arc-text);
     font: inherit;
-    font-size: 13px;
+    font-size: calc(var(--arc-font-size) * 0.929);
     cursor: pointer;
     white-space: nowrap;
 }
@@ -256,7 +258,7 @@
     background: var(--arc-surface-subtle);
     color: var(--arc-text);
     font: inherit;
-    font-size: 12.5px;
+    font-size: calc(var(--arc-font-size) * 0.893);
     outline: none;
 }
 
@@ -274,10 +276,12 @@
     gap: 2px;
 }
 
+/* Lines span both columns, except the first, which leaves the right column to the corner */
 .arc-thread-item {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 6px;
+    row-gap: 2px;
     padding: 7px 9px;
     border-radius: var(--arc-radius-sm);
     cursor: pointer;
@@ -292,58 +296,296 @@
 
 .arc-thread-item.arc-active {
     background: var(--arc-accent-soft);
-    border-color: rgba(37, 99, 235, 0.25);
+    border-color: color-mix(in srgb, var(--arc-accent) 25%, transparent);
+}
+
+.arc-thread-item > * {
+    grid-column: 1 / -1;
+}
+
+.arc-thread-item > :first-child {
+    grid-column: 1;
 }
 
 .arc-thread-item.arc-settled {
     opacity: 0.72;
 }
 
+/* A row of a compact section, e.g. Settled: just the title and status */
+.arc-thread-item.arc-compact {
+    padding-block: 3px;
+}
+
+.arc-thread-item.arc-compact .arc-thread-title {
+    font-weight: 400;
+}
+
+/* The unsent new conversation */
 .arc-thread-item.arc-thread-draft {
     background: var(--arc-draft-bg);
     border-color: var(--arc-draft-border);
 }
 
 .arc-thread-item.arc-thread-draft:hover {
-    background: var(--arc-draft-bg);
     filter: brightness(0.97);
 }
 
 .arc-thread-item.arc-thread-draft.arc-active {
-    background: var(--arc-draft-bg);
-    border-color: var(--arc-draft-border);
     box-shadow: inset 3px 0 0 var(--arc-draft-border);
 }
 
+/* Threads whose composer holds an unsent prompt: a translucent tint over the item's own
+   background, so the hover and selection colors show through */
+.arc-thread-item.arc-has-draft {
+    background-image: linear-gradient(var(--arc-draft-prompt-bg) 0 0);
+}
+
 .arc-thread-title {
-    font-size: 13px;
+    font-size: calc(var(--arc-font-size) * 0.929);
     font-weight: 500;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
 }
 
-/* The working folder at the start of a thread's title, when threads aren't grouped by folder */
-.arc-thread-folder-name {
-    margin-right: 6px;
-    font-size: 11px;
-    font-weight: 400;
+/* The working folder above a thread's title, elided before its last folder */
+.arc-thread-path {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    min-width: 0;
+    font-size: calc(var(--arc-font-size) * 0.786);
     color: var(--arc-text-muted);
+    white-space: nowrap;
+}
+
+.arc-thread-path-text {
+    display: flex;
+    min-width: 0;
+}
+
+.arc-thread-path-head,
+.arc-thread-path-tail {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.arc-thread-path-tail {
+    flex: none;
+    max-width: 100%;
+}
+
+/* The status or Ctrl+N hint at the top right of a thread */
+.arc-thread-corner {
+    grid-column: 2;
+    grid-row: 1;
+}
+
+.arc-thread-corner,
+.arc-thread-status {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: calc(var(--arc-font-size) * 0.786);
+    font-weight: 500;
+    white-space: nowrap;
+}
+
+.arc-thread-status.arc-working {
+    color: var(--arc-accent);
+}
+
+.arc-thread-status.arc-working::before {
+    content: '';
+    width: 9px;
+    height: 9px;
+    border: 1.5px dashed currentColor;
+    border-radius: 50%;
+    animation: arc-spin 2s linear infinite;
+}
+
+.arc-thread-status.arc-waiting {
+    color: var(--arc-text);
+}
+
+.arc-thread-status.arc-question {
+    color: var(--arc-question);
+}
+
+.arc-thread-status.arc-done {
+    color: var(--arc-ok);
+}
+
+.arc-thread-status.arc-woke {
+    color: var(--arc-draft-border);
+}
+
+.arc-thread-status.arc-idle,
+.arc-thread-hotkey {
+    color: var(--arc-text-muted);
+}
+
+/* A plugin's button, e.g. Settle, shown in place of the status while a thread is hovered */
+.arc-thread-action {
+    display: none;
+    margin: -1px -4px;
+    padding: 1px 4px;
+    border: none;
+    border-radius: var(--arc-radius-sm);
+    background: none;
+    color: var(--arc-accent);
+    font-family: inherit;
+    line-height: inherit;
+    cursor: pointer;
+}
+
+.arc-thread-action:hover {
+    background: var(--arc-accent-soft);
+}
+
+.arc-thread-action.arc-thread-action-icon {
+    color: var(--arc-text);
+}
+
+.arc-thread-action.arc-danger {
+    color: var(--arc-danger);
+}
+
+.arc-thread-item:is(:hover, :focus-visible, :has(:focus-visible)) > .arc-thread-action {
+    display: flex;
+}
+
+.arc-thread-item:is(:hover, :focus-visible, :has(:focus-visible)) > .arc-thread-action ~ .arc-thread-status {
+    display: none;
+}
+
+/* The tooltip of a thread, beside it: its title, folder, branch, model and subagents */
+.arc-thread-tip {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 3px 10px;
+    max-width: min(28rem, calc(100vw - 16px));
+}
+
+.arc-thread-tip-title {
+    grid-column: 1 / -1;
+    font-weight: 600;
+}
+
+.arc-thread-tip-label {
+    color: var(--arc-text-muted);
+}
+
+.arc-thread-tip > span {
+    overflow-wrap: anywhere;
+}
+
+/* Run settings or a subagent, with tokens used in context at the right */
+.arc-thread-tip-row {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+}
+
+.arc-thread-tip-row > :first-child {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.arc-thread-tip-context {
+    margin-left: auto;
+    color: var(--arc-text-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.arc-thread-tip-heading {
+    grid-column: 1 / -1;
+    margin-top: 3px;
+    padding-top: 5px;
+    border-top: 1px solid var(--arc-border);
+    color: var(--arc-text-muted);
+    font-size: calc(var(--arc-font-size) * 0.714);
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+}
+
+.arc-thread-tip-subagents {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.arc-thread-tip-idle {
+    color: var(--arc-text-muted);
+}
+
+/* The harness of a thread's latest prompt, at the right of its last line */
+.arc-thread-meta > .arc-thread-harness {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 16px;
+    margin-left: auto;
+    padding: 0 3px;
+    border-radius: 8px;
+    background: var(--arc-surface-subtle);
+    font-size: calc(var(--arc-font-size) * 0.643);
+    font-weight: 600;
+    color: var(--arc-text-muted);
+}
+
+.arc-thread-meta > .arc-thread-harness-icon {
+    padding: 0;
+    background: none;
+}
+
+.arc-thread-harness-icon > .arc-harness-icon {
+    width: 16px;
+    height: 16px;
 }
 
 .arc-thread-meta {
     display: flex;
     align-items: center;
     gap: 6px;
-    font-size: 11px;
+    font-size: calc(var(--arc-font-size) * 0.786);
+    color: var(--arc-text-muted);
+    white-space: nowrap;
+}
+
+.arc-thread-meta > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* Text around a search match in a thread row */
+.arc-thread-snippet {
+    font-size: calc(var(--arc-font-size) * 0.786);
     color: var(--arc-text-muted);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
 }
 
-/* The thread trees are datatable-tree TreeLists whose rows are styled here instead */
+:is(.arc-thread-title, .arc-thread-snippet) > strong {
+    font-weight: 700;
+    color: var(--arc-text);
+}
+
+/* The thread tree is a datatable-tree TreeList whose rows are styled here instead. It fills the
+   list so that the first compact section's top margin can take the free space. */
 .arc-thread-items > .arc-thread-tree {
+    flex: 1 0 auto;
     display: flex;
     flex-direction: column;
     gap: 2px;
@@ -356,7 +598,12 @@
     --dtbl-item-padding: 0;
 }
 
+.arc-thread-push-down {
+    margin-top: auto;
+}
+
 .arc-thread-tree .arc-thread-item,
+.arc-thread-divider,
 .arc-thread-folder {
     flex: 1;
     min-width: 0;
@@ -364,7 +611,7 @@
 
 .arc-thread-indent {
     flex: none;
-    width: 14px;
+    width: calc(var(--arc-thread-indent, 14px) * var(--arc-depth, 1));
 }
 
 .arc-thread-folder {
@@ -387,17 +634,100 @@
 }
 
 .arc-thread-folder > .arc-thread-title {
+    min-width: 0;
+}
+
+.arc-thread-folder > .arc-thread-meta {
+    flex: none;
+    margin-left: auto;
+}
+
+/* A folder row: its expander, and a New chat button that replaces its count on hover or focus */
+.arc-thread-folder-row {
+    position: relative;
+    display: flex;
     flex: 1;
     min-width: 0;
 }
 
+.arc-thread-folder-new {
+    position: absolute;
+    top: 50%;
+    right: 4px;
+    display: none;
+    width: 22px;
+    height: 22px;
+    transform: translateY(-50%);
+}
+
+.arc-thread-folder-new svg {
+    width: 14px;
+    height: 14px;
+}
+
+.arc-thread-folder-row:is(:hover, :focus-within) > .arc-thread-folder-new {
+    display: inline-flex;
+}
+
+.arc-thread-folder-row:is(:hover, :focus-within) > .arc-thread-folder > .arc-thread-meta {
+    visibility: hidden;
+}
+
+/* A folder's favicon, or a tile with its initials in a color made from its path */
+.arc-folder-icon {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+    object-fit: contain;
+}
+
+.arc-folder-monogram {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: hsl(var(--arc-folder-hue)
+        var(--arc-folder-icon-saturation, 45%) var(--arc-folder-icon-lightness, 40%));
+    color: #fff;
+    font-size: calc(var(--arc-font-size) * 0.571);
+    font-weight: 700;
+    line-height: 1;
+}
+
+.arc-folder-monogram::before {
+    content: attr(data-initials);
+}
+
+/* The header of a section, e.g. Settled, which collapses or expands it */
 .arc-thread-divider {
-    margin: 6px 4px 4px;
-    font-size: 10.5px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin: 6px 0 4px;
+    padding: 1px 4px;
+    border: 0;
+    border-radius: var(--arc-radius-sm);
+    background: transparent;
+    font-family: inherit;
+    font-size: calc(var(--arc-font-size) * 0.75);
     font-weight: 600;
     letter-spacing: 0.04em;
+    text-align: start;
     text-transform: uppercase;
     color: var(--arc-text-muted);
+    cursor: pointer;
+}
+
+.arc-thread-divider:not(:disabled):hover {
+    background: var(--arc-surface-subtle);
+}
+
+.arc-thread-divider:disabled {
+    cursor: default;
+}
+
+.arc-thread-divider-count {
+    font-weight: 400;
 }
 
 .arc-thread-list-foot {
@@ -406,8 +736,12 @@
     gap: 6px;
     padding: 6px 10px;
     border-top: 1px solid var(--arc-border);
-    font-size: 12px;
+    font-size: calc(var(--arc-font-size) * 0.857);
     color: var(--arc-text-muted);
+}
+
+.arc-thread-list-foot .arc-back-btn {
+    margin-left: auto;
 }
 
 /* Settings, shown in place of the conversation */
@@ -424,17 +758,188 @@
     padding-top: 40px;
 }
 
+.arc-settings-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 4px;
+}
+
 .arc-settings-title {
-    margin: 0 0 4px;
-    font-size: 16px;
+    margin: 0;
+    font-size: calc(var(--arc-font-size) * 1.143);
     font-weight: 600;
 }
 
+.arc-settings-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.arc-settings-panel[hidden] {
+    display: none;
+}
+
+.arc-settings-subtitle {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 4px 0 0;
+    font-size: var(--arc-font-size);
+    font-weight: 600;
+}
+
+/* A label (with description) on the left, controls aligned right */
 .arc-setting {
     display: flex;
     align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+}
+
+.arc-setting-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.arc-setting-label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 500;
+}
+
+.arc-setting-description {
+    font-size: calc(var(--arc-font-size) * 0.857);
+    color: var(--arc-text-muted);
+}
+
+.arc-setting-hint {
+    font-size: calc(var(--arc-font-size) * 0.857);
+    color: var(--arc-warning);
+}
+
+.arc-setting-controls {
+    display: flex;
+    align-items: center;
     gap: 8px;
+    margin-left: auto;
+    flex-shrink: 0;
+}
+
+.arc-setting-input {
+    width: min(260px, 45vw);
+    height: 28px;
+    padding: 0 8px;
+    border: 1px solid var(--arc-border);
+    border-radius: var(--arc-radius-sm);
+    background: var(--arc-surface);
+    color: var(--arc-text);
+    font: inherit;
+}
+
+/* Toggle: an on/off switch in place of a checkbox */
+.arc-toggle {
+    position: relative;
+    flex-shrink: 0;
+    width: 34px;
+    height: 20px;
+    padding: 0;
+    border: 1px solid var(--arc-border-strong);
+    border-radius: 10px;
+    background: var(--arc-surface-subtle);
     cursor: pointer;
+    transition: background 0.15s, border-color 0.15s;
+}
+
+.arc-toggle-knob {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: var(--arc-text-muted);
+    transition: left 0.15s, background 0.15s;
+}
+
+.arc-toggle[aria-checked=true] {
+    border-color: var(--arc-accent);
+    background: var(--arc-accent-soft);
+}
+
+.arc-toggle[aria-checked=true] .arc-toggle-knob {
+    left: 16px;
+    background: var(--arc-accent);
+}
+
+.arc-toggle:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+/* InfoTip: an icon that shows help in a bubble */
+.arc-infotip {
+    display: inline-flex;
+    vertical-align: middle;
+}
+
+.arc-infotip-icon {
+    display: inline-flex;
+    color: var(--arc-text-muted);
+    opacity: 0.7;
+    cursor: help;
+}
+
+.arc-infotip-icon:hover,
+.arc-infotip-icon:focus-visible {
+    opacity: 1;
+}
+
+.arc-infotip-bubble {
+    position: fixed;
+    z-index: 50;
+    max-width: min(22rem, calc(100vw - 16px));
+    padding: 6px 9px;
+    border: 1px solid var(--arc-border-strong);
+    border-radius: var(--arc-radius-sm);
+    background: var(--arc-surface-elevated);
+    color: var(--arc-text);
+    font-size: calc(var(--arc-font-size) * 0.893);
+    font-weight: normal;
+    line-height: 1.4;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+
+/* Tabs */
+.arc-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    border-bottom: 1px solid var(--arc-border);
+}
+
+.arc-tab {
+    padding: 6px 12px;
+    margin-bottom: -1px;
+    border: none;
+    border-bottom: 2px solid transparent;
+    background: none;
+    color: var(--arc-text-muted);
+    font: inherit;
+    cursor: pointer;
+}
+
+.arc-tab:hover {
+    color: var(--arc-text);
+}
+
+.arc-tab[aria-selected=true] {
+    border-bottom-color: var(--arc-accent);
+    color: var(--arc-text);
 }
 
 /* Context Menu */
@@ -463,7 +968,7 @@
     background: transparent;
     color: var(--arc-text);
     font: inherit;
-    font-size: 12.5px;
+    font-size: calc(var(--arc-font-size) * 0.893);
     text-align: left;
     cursor: pointer;
 }
@@ -481,6 +986,24 @@
     color: var(--arc-danger);
 }
 
+/* A context menu item that opens a submenu at its right on hover or focus */
+.arc-context-menu-sub {
+    position: relative;
+}
+
+.arc-context-menu.arc-context-submenu {
+    position: absolute;
+    left: 100%;
+    top: -5px;
+    display: none;
+    white-space: nowrap;
+}
+
+.arc-context-menu-sub:hover > .arc-context-submenu,
+.arc-context-menu-sub:focus-within > .arc-context-submenu {
+    display: flex;
+}
+
 /* Chat Main Column */
 .arc-chat-column {
     display: flex;
@@ -494,15 +1017,153 @@
     padding-top: 40px;
 }
 
-/* Message List */
-.arc-message-list {
-    flex: 1;
-    overflow-y: auto;
-    padding: 16px var(--arc-right-gutter-width, 40px) 12px 8px;
+/* The first row of the conversation, at its top left, pinned there as the conversation scrolls
+   under it. It sits `--arc-toolbar-shift` above the list's top padding, both in place and when
+   stuck (`top` counts from inside the padding) */
+.arc-message-list > .arc-chat-toolbar {
+    --arc-toolbar-shift: -12px;
+    position: sticky;
+    top: var(--arc-toolbar-shift);
+    z-index: 2;
+    flex-shrink: 0;
+    margin-top: var(--arc-toolbar-shift);
+    margin-left: -4px;
+    pointer-events: none;
+}
+
+/* Beside the Show sidebar button (8px from the top, below the list's 40px padding) */
+.arc-chat-column.arc-sidebar-closed .arc-message-list > .arc-chat-toolbar {
+    --arc-toolbar-shift: -32px;
+    margin-left: 32px;
+}
+
+.arc-chat-toolbar-buttons {
+    display: flex;
+    justify-content: flex-start;
+    gap: 0;
+}
+
+.arc-chat-toolbar-buttons > * {
+    pointer-events: auto;
+    background: var(--arc-bg);
+}
+
+.arc-chat-toolbar .arc-icon-btn[aria-pressed='true'] {
+    color: var(--arc-text);
+}
+
+.arc-bottom-tray {
     display: flex;
     flex-direction: column;
-    gap: var(--arc-message-gap);
+    height: 100%;
     min-height: 0;
+    background: var(--arc-code-bg);
+}
+
+/* xterm.js fits the terminal to this box */
+.arc-terminal {
+    flex: 1;
+    min-height: 0;
+    padding: 4px 0 0 8px;
+    background: var(--arc-code-bg);
+    overflow: hidden;
+}
+
+.arc-terminal.arc-error {
+    padding: 10px;
+}
+
+.arc-fresh-sidebar-menu {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 40px 16px 16px 40px;
+}
+
+.arc-fresh-sidebar-menu-close {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+}
+
+.arc-fresh-sidebar-menu-group {
+    display: flex;
+    flex-direction: column;
+}
+
+.arc-fresh-sidebar-menu-heading {
+    margin-bottom: 4px;
+    padding: 0 8px;
+    color: var(--arc-text-muted);
+    font-size: calc(var(--arc-font-size) * 0.857);
+}
+
+/* The subagents are indented under their heading */
+.arc-fresh-sidebar-menu-group > .arc-fresh-sidebar-menu-item {
+    padding-left: 24px;
+}
+
+.arc-fresh-sidebar-menu-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    border: none;
+    border-radius: var(--arc-radius-sm);
+    background: transparent;
+    color: var(--arc-text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.arc-fresh-sidebar-menu-item:hover {
+    background: var(--arc-surface-subtle);
+}
+
+.arc-fresh-sidebar-menu-empty {
+    color: var(--arc-text-muted);
+}
+
+/* BlockList, whose rows (datatable-tree's) are styled here instead */
+.arc-block-list {
+    flex: 1;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: var(--arc-block-gap, 6px);
+    min-height: 0;
+    --dtbl-row-bg: transparent;
+    --dtbl-text: inherit;
+    --dtbl-selected-bg: transparent;
+    --dtbl-parent-selected-bg: transparent;
+    --dtbl-hover-selected-bg: transparent;
+    --dtbl-hover-unselected-bg: transparent;
+    --dtbl-item-padding: 0;
+}
+
+/* Rows, and the spacers that stand in for rows off-screen, keep their heights */
+.arc-block-list > * {
+    flex-shrink: 0;
+}
+
+/* The transcript is a BlockList */
+.arc-message-list {
+    padding: 16px var(--arc-right-gutter-width, 40px) 12px 8px;
+}
+
+.arc-list-block-content {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--arc-block-gap, 6px);
+}
+
+/* Turns are further apart than the blocks within them */
+.arc-message-list > .arc-turn-start:not(:first-child) {
+    margin-top: calc(var(--arc-message-gap) - var(--arc-block-gap, 6px));
 }
 
 /* Pinned inside the scroll area so it lines up with the assistant's text */
@@ -540,17 +1201,66 @@
 }
 
 .arc-subagent {
+    display: flex;
+    align-items: center;
+    gap: 8px;
     margin-left: var(--arc-gutter-width);
-    padding: 6px 0 6px 12px;
+    padding: 4px 0 4px 12px;
     border-left: 2px solid var(--arc-border-strong);
 }
 
 .arc-subagent-header {
     display: flex;
+    flex: 1;
+    min-width: 0;
     align-items: center;
     gap: 8px;
     color: var(--arc-text-muted);
     font-size: 0.85em;
+}
+
+.arc-subagent-tab {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+.arc-subagent-tab-header {
+    display: flex;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--arc-border);
+}
+
+/* A message from the harness, such as a notice that woke the agent */
+.arc-harness-notice {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    margin-left: var(--arc-gutter-width);
+    padding: 4px 10px;
+    border-left: 2px solid var(--arc-border-strong);
+    color: var(--arc-text-muted);
+    font-size: 0.85em;
+    white-space: pre-wrap;
+}
+
+.arc-harness-notice-label {
+    flex: none;
+    font-weight: 600;
+}
+
+.arc-harness-notice-text {
+    flex: 1;
+    min-width: 0;
+}
+
+.arc-harness-notice-time {
+    flex: none;
+}
+
+.arc-thread-item.arc-thread-subagent {
+    font-size: 0.9em;
 }
 
 .arc-subagent-name {
@@ -598,7 +1308,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    font-size: 11px;
+    font-size: calc(var(--arc-font-size) * 0.786);
     color: var(--arc-text-muted);
     opacity: 0;
     transition: opacity 0.12s;
@@ -619,24 +1329,18 @@
     flex-wrap: wrap;
     gap: 10px;
     padding-left: var(--arc-gutter-width);
-    font-size: 11.5px;
+    font-size: calc(var(--arc-font-size) * 0.821);
     color: var(--arc-text-muted);
 }
 
 /* A "Worked for..." line and the reasoning and tool calls it hides */
-.arc-work-group {
-    display: flex;
-    flex-direction: column;
-    gap: inherit;
-}
-
 .arc-reasoning {
     white-space: pre-wrap;
     padding: 6px 10px;
     border-left: 2px solid var(--arc-border-strong);
     background: var(--arc-surface-subtle);
     border-radius: 0 var(--arc-radius-sm) var(--arc-radius-sm) 0;
-    font-size: 12.5px;
+    font-size: calc(var(--arc-font-size) * 0.893);
     color: var(--arc-text-muted);
 }
 
@@ -856,7 +1560,7 @@
     border-left: 3px solid var(--arc-accent);
     border-radius: var(--arc-radius-sm);
     background: var(--arc-surface);
-    font-size: 12px;
+    font-size: calc(var(--arc-font-size) * 0.857);
     display: flex;
     flex-direction: column;
     gap: 4px;
@@ -884,15 +1588,15 @@
 }
 
 /* Markdown Typography & Plugins */
-.arc-md p {
+.arc-markdown p {
     margin: 0 0 0.55em;
 }
 
-.arc-md p:last-child {
+.arc-markdown p:last-child {
     margin-bottom: 0;
 }
 
-.arc-md pre {
+.arc-markdown pre {
     margin: 4px 0;
     padding: 10px 12px;
     border-radius: var(--arc-radius-sm);
@@ -900,10 +1604,10 @@
     border: 1px solid var(--arc-border);
     overflow-x: auto;
     font-family: var(--arc-mono);
-    font-size: 12.5px;
+    font-size: calc(var(--arc-font-size) * 0.893);
 }
 
-.arc-md code {
+.arc-markdown code {
     font-family: var(--arc-mono);
     font-size: 0.9em;
     padding: 1px 4px;
@@ -911,7 +1615,7 @@
     background: var(--arc-code-bg);
 }
 
-.arc-md pre code {
+.arc-markdown pre code {
     padding: 0;
     background: transparent;
 }
@@ -930,7 +1634,7 @@
     border-collapse: collapse;
     width: 100%;
     margin: 4px 0;
-    font-size: 13px;
+    font-size: calc(var(--arc-font-size) * 0.929);
 }
 
 .arc-md-table th,
@@ -951,7 +1655,7 @@
     align-items: flex-end;
     gap: 4px;
     margin: 4px 0;
-    font-size: 13px;
+    font-size: calc(var(--arc-font-size) * 0.929);
     --dtbl-row-bg: var(--arc-surface);
     --dtbl-header-bg: var(--arc-surface-subtle);
     --dtbl-text: var(--arc-text);
@@ -969,7 +1673,7 @@
 
 .arc-md-datatable th {
     color: var(--arc-text-muted);
-    font-size: 12px;
+    font-size: calc(var(--arc-font-size) * 0.857);
 }
 
 .arc-md-datatable td {
@@ -978,7 +1682,7 @@
 
 .arc-md-datatable-reset {
     padding: 2px 8px;
-    font-size: 11.5px;
+    font-size: calc(var(--arc-font-size) * 0.821);
 }
 
 .arc-callout {
@@ -1007,14 +1711,66 @@
 
 .arc-callout-title {
     font-weight: 600;
-    font-size: 12.5px;
+    font-size: calc(var(--arc-font-size) * 0.893);
     margin-bottom: 4px;
     cursor: pointer;
+}
+
+/* Footnotes: definitions stay collapsed where they are; references show the note on hover */
+.arc-footnote {
+    color: var(--arc-text-muted);
+    font-size: 0.9em;
+}
+
+.arc-footnote-summary {
+    cursor: pointer;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.arc-footnote-label {
+    margin-right: 4px;
+}
+
+.arc-footnote[open] .arc-footnote-preview {
+    display: none;
+}
+
+.arc-footnote-body {
+    padding-left: 1.2em;
+}
+
+.arc-footnote-ref {
+    padding: 0 1px;
+    color: var(--arc-accent);
+    cursor: help;
+}
+
+.arc-footnote-popover {
+    position: fixed;
+    z-index: 50;
+    max-width: min(28rem, calc(100vw - 16px));
+    max-height: 40vh;
+    overflow: auto;
+    padding: 8px 10px;
+    border: 1px solid var(--arc-border-strong);
+    border-radius: var(--arc-radius-sm);
+    background: var(--arc-surface-elevated);
+    color: var(--arc-text);
+    font-size: 0.92em;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
 }
 
 /* Text streamed in since the last Markdown render */
 .arc-md-fresh {
     animation: arc-fade-in 0.4s ease-out;
+}
+
+@keyframes arc-spin {
+    to {
+        transform: rotate(360deg);
+    }
 }
 
 @keyframes arc-fade-in {
@@ -1092,7 +1848,7 @@
     border-radius: 4px;
     background: var(--arc-code-bg);
     font-family: var(--arc-mono);
-    font-size: 12px;
+    font-size: calc(var(--arc-font-size) * 0.857);
     overflow: auto;
     max-height: 280px;
 }
@@ -1105,22 +1861,48 @@
 .arc-question-card {
     margin-left: var(--arc-gutter-width);
     padding: 12px 14px;
-    border: 1px solid var(--arc-accent);
+    border: 1px solid var(--arc-border-strong);
+    border-left: 3px solid var(--arc-accent);
     border-radius: var(--arc-radius);
     background: var(--arc-surface);
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 10px;
 }
 
 .arc-question-harness {
-    border-color: var(--arc-warning);
-    border-style: dashed;
+    border-left-color: var(--arc-warning);
+}
+
+.arc-question-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 4px 12px;
+}
+
+.arc-question-prompt {
+    font-weight: 500;
+}
+
+.arc-question-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-size: calc(var(--arc-font-size) * 0.857);
+    color: var(--arc-text-muted);
 }
 
 .arc-question-source {
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--arc-warning-bg);
     color: var(--arc-warning);
-    font-size: 0.85em;
+}
+
+.arc-question-countdown {
+    font-variant-numeric: tabular-nums;
 }
 
 .arc-question-detail {
@@ -1135,10 +1917,67 @@
     white-space: pre-wrap;
 }
 
+.arc-question-form {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
 .arc-question-options {
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
+}
+
+.arc-question-option:hover:not(:disabled) {
+    border-color: var(--arc-accent);
+    background: var(--arc-accent-soft);
+}
+
+.arc-question-option.arc-question-option-selected {
+    border-color: var(--arc-accent);
+    background: var(--arc-accent-soft);
+    color: var(--arc-accent);
+}
+
+.arc-question-reply {
+    display: flex;
+    gap: 6px;
+}
+
+.arc-question-input {
+    flex: 1;
+    min-width: 0;
+    padding: 5px 10px;
+    border: 1px solid var(--arc-border-strong);
+    border-radius: var(--arc-radius-sm);
+    background: var(--arc-bg);
+    color: var(--arc-text);
+    font: inherit;
+    font-size: calc(var(--arc-font-size) * 0.929);
+    outline: none;
+}
+
+.arc-question-input:focus {
+    border-color: var(--arc-accent);
+}
+
+.arc-question-settled {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 8px;
+    font-size: calc(var(--arc-font-size) * 0.929);
+}
+
+.arc-question-status-label {
+    color: var(--arc-text-muted);
+}
+
+.arc-question-answer {
+    padding: 1px 8px;
+    border-radius: var(--arc-radius-sm);
+    background: var(--arc-accent-soft);
 }
 
 .arc-html-link {
@@ -1151,20 +1990,32 @@
     border-radius: var(--arc-radius-sm);
     background: var(--arc-surface);
     color: var(--arc-accent);
-    font-size: 12.5px;
+    font-size: calc(var(--arc-font-size) * 0.893);
     cursor: pointer;
     align-self: flex-start;
 }
 
 .arc-inline-html-resizer {
+    position: relative;
     margin-left: var(--arc-gutter-width);
     height: clamp(300px, 55vh, 640px);
     min-height: 120px;
     overflow: hidden;
-    resize: vertical;
     border: 1px solid var(--arc-border);
     border-radius: var(--arc-radius-sm);
     padding-bottom: 6px;
+}
+
+.arc-inline-html-handle {
+    position: absolute;
+    inset: auto 0 0 0;
+    height: 6px;
+    cursor: ns-resize;
+    touch-action: none;
+}
+
+.arc-inline-html-handle:hover, .arc-inline-html-handle:focus-visible {
+    background: var(--arc-accent);
 }
 
 .arc-inline-html-frame {
@@ -1247,15 +2098,16 @@
 
 .arc-composer-input {
     width: 100%;
-    min-height: 54px;
-    max-height: 220px;
+    min-height: 65px;
+    max-height: min(40vh, 400px);
+    field-sizing: content;
     padding: 8px 10px;
     border: 0;
     border-radius: var(--arc-radius-sm);
     background: transparent;
     color: var(--arc-text);
     font: inherit;
-    resize: vertical;
+    resize: none;
     outline: none;
 }
 
@@ -1274,7 +2126,7 @@
     display: inline-flex;
     align-items: center;
     position: relative;
-    flex: 1 1 240px;
+    flex: 1 1 160px;
     min-width: 0;
     max-width: 100%;
 }
@@ -1290,7 +2142,7 @@
     background: var(--arc-bg);
     color: var(--arc-text);
     font: inherit;
-    font-size: 12.5px;
+    font-size: calc(var(--arc-font-size) * 0.893);
 }
 
 .arc-folder-arrow {
@@ -1319,6 +2171,142 @@
     z-index: 3;
 }
 
+/* Model picker: harnesses, the models of the chosen one, and the effort levels of the chosen model.
+   The lists have fixed widths and the popup keeps its right edge so it doesn't move. */
+.arc-model-picker {
+    position: relative;
+}
+
+.arc-model-picker-btn {
+    cursor: pointer;
+}
+
+.arc-model-popup {
+    box-sizing: border-box;
+    position: absolute;
+    bottom: calc(100% + 4px);
+    right: 0;
+    z-index: 3;
+    display: flex;
+    flex-direction: column;
+    max-height: min(50vh, 420px);
+    max-width: calc(100vw - 16px);
+    border: 1px solid var(--arc-border-strong);
+    border-radius: var(--arc-radius-sm);
+    background: var(--arc-surface-elevated);
+    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.18);
+    font-size: calc(var(--arc-font-size) * 0.893);
+}
+
+.arc-model-popup-lists {
+    display: flex;
+    min-height: 0;
+}
+
+/* How the chosen harness is billed */
+.arc-model-popup-billing {
+    padding: 4px 8px;
+    border-bottom: 1px solid var(--arc-border);
+    color: var(--arc-text-muted);
+    font-size: calc(var(--arc-font-size) * 0.821);
+}
+
+.arc-model-popup-sign-in {
+    margin-left: 8px;
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--arc-accent);
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
+}
+
+.arc-model-popup-billing.arc-billing-metered,
+.arc-model-popup-billing.arc-billing-signedOut {
+    color: var(--arc-warning);
+}
+
+/* The lists are bottom-aligned, next to the button, so their options stay put as the other lists'
+   heights change (margin-top rather than justify-content keeps the top reachable if a list
+   scrolls) */
+.arc-model-popup-list {
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    flex: none;
+    padding: 4px;
+    overflow: auto;
+}
+
+.arc-model-popup-list > :first-child {
+    margin-top: auto;
+}
+
+.arc-model-popup-harnesses {
+    width: 32px;
+    padding: 4px 2px;
+}
+
+.arc-model-popup-harnesses .arc-model-popup-option {
+    display: flex;
+    justify-content: center;
+    padding: 4px 0;
+}
+
+.arc-model-popup-models {
+    width: 160px;
+    min-width: 0;
+    flex-shrink: 1;
+}
+
+.arc-model-popup-efforts {
+    width: 96px;
+}
+
+.arc-harness-icon {
+    display: inline-flex;
+    flex: none;
+    width: 20px;
+    height: 20px;
+}
+
+.arc-harness-icon > svg {
+    width: 100%;
+    height: 100%;
+}
+
+.arc-harness-initials {
+    align-items: center;
+    justify-content: center;
+    border-radius: 50%;
+    background: var(--arc-surface-subtle);
+    font-size: calc(var(--arc-font-size) * 0.643);
+    font-weight: 700;
+}
+
+.arc-model-popup-list + .arc-model-popup-list {
+    border-left: 1px solid var(--arc-border);
+}
+
+.arc-model-popup-option {
+    flex: none;
+    padding: 4px 8px;
+    border-radius: var(--arc-radius-sm);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.arc-model-popup-option:hover {
+    background: var(--arc-surface-subtle);
+}
+
+.arc-model-popup-option[aria-selected=true] {
+    background: var(--arc-accent-soft);
+}
+
 .arc-folder-options [role=option] {
     padding: 5px 8px;
     overflow-wrap: anywhere;
@@ -1341,7 +2329,7 @@
     background: var(--arc-bg);
     color: var(--arc-text);
     font: inherit;
-    font-size: 12.5px;
+    font-size: calc(var(--arc-font-size) * 0.893);
 }
 
 /* Context Meter */
@@ -1349,7 +2337,7 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    font-size: 11.5px;
+    font-size: calc(var(--arc-font-size) * 0.821);
     color: var(--arc-text-muted);
 }
 
@@ -1389,7 +2377,7 @@
     border-radius: var(--arc-radius-sm) var(--arc-radius-sm) 0 0;
     background: transparent;
     color: var(--arc-text-muted);
-    font-size: 12.5px;
+    font-size: calc(var(--arc-font-size) * 0.893);
     cursor: pointer;
     max-width: 200px;
 }
@@ -1424,7 +2412,28 @@
     background: rgba(128, 128, 128, 0.2);
 }
 
-.arc-right-panel-body {
+.arc-pane-group {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+}
+
+.arc-pane-group-head {
+    display: flex;
+    align-items: center;
+    background: var(--arc-surface-subtle);
+    border-bottom: 1px solid var(--arc-border);
+}
+
+.arc-pane-group-head > .arc-tab-bar {
+    flex: 1;
+    min-width: 0;
+    border-bottom: none;
+}
+
+.arc-pane-group-body {
     flex: 1;
     min-height: 0;
     display: flex;
@@ -1454,7 +2463,7 @@
     padding: 6px 10px;
     border-bottom: 1px solid var(--arc-border);
     font-family: var(--arc-mono);
-    font-size: 12px;
+    font-size: calc(var(--arc-font-size) * 0.857);
 }
 
 .arc-file-editor-textarea {
@@ -1465,7 +2474,7 @@
     background: var(--arc-bg);
     color: var(--arc-text);
     font-family: var(--arc-mono);
-    font-size: 12.5px;
+    font-size: calc(var(--arc-font-size) * 0.893);
     line-height: 1.5;
     resize: none;
     outline: none;
@@ -1485,7 +2494,7 @@
     border-radius: var(--arc-radius-sm);
     border: 1px solid transparent;
     cursor: pointer;
-    font-size: 12.5px;
+    font-size: calc(var(--arc-font-size) * 0.893);
 }
 
 .arc-search-hit:hover,
@@ -1510,7 +2519,7 @@
     border-radius: var(--arc-radius-sm);
     color: var(--arc-danger);
     background: rgba(220, 38, 38, 0.08);
-    font-size: 13px;
+    font-size: calc(var(--arc-font-size) * 0.929);
 }
 
 .arc-turn-error {
