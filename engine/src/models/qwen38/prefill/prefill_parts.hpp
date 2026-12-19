@@ -75,6 +75,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstring>
+#include <functional>
 #include <future>
 #include <memory>
 #include <optional>
@@ -882,5 +883,32 @@ struct Prefill::Impl {
         js.push_back(b ? Stager::Job{b, bytes} : Stager::Job{nullptr, bytes, src, (int32_t) l, e});
         return (int) js.size() - 1;
     }
+
+    struct HcReadOpts {
+        int64_t ldx = 0;
+        bool xf16 = false;
+        bool allow_upmix = false;
+        bool detail_marks = false;
+    };
+
+    struct QsaStageOpts {
+        int64_t ld_a = 0;
+        bool allow_two_pass = false;
+        bool log_fusion_once = false;
+        bool detail_marks = false;
+        int64_t* kv_pending = nullptr;
+        int64_t kv_qsa_index = -1;
+        std::function<void(const char*, int64_t)> pf_step;
+    };
+
+    bool run_ple_block(const strata::kernels::PleWeights& pw, float* ple_hist, void* ple_scratch, int64_t T,
+                       bool ple_batch, PfTimer& pt, double& ms_ple, std::string& err);
+    bool run_hc_read(const core::LayerView& v, int64_t layer, int half, int64_t T, bool& normed,
+                     const HcReadOpts& opts, PfTimer& pt, std::string& err);
+    bool run_gdn_layer(const core::LayerView& v, float* state, int64_t T, int64_t ld_y, PfTimer& pt, std::string& err);
+    bool run_qsa_layer(const core::LayerView& v, const core::QsaState& st, const strata::kernels::QsaShapes& s,
+                       int64_t layer, int64_t p0, int64_t T, const QsaStageOpts& opts, PfTimer& pt, std::string& err);
+    bool run_shared_expert(const core::LayerView& v, const core::WeightRef* wgi, const core::WeightRef* wsg,
+                           const core::WeightRef* wsu, const core::WeightRef* wsd, int64_t T, std::string& err);
 };
 }  // namespace strata::prefill

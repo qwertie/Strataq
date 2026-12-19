@@ -927,6 +927,52 @@ __device__ __forceinline__ void attn_spans(const AttnRows& ar, int t, int& n_win
     }
 }
 
+// 16-element BF16 row dot (two 16-byte loads) reduced across a 32-lane warp.
+__device__ __forceinline__ float bf16_dot16_warp(const float* q16, const uint4& a, const uint4& b) {
+    const uint16_t* pa = (const uint16_t*) &a;
+    const uint16_t* pb = (const uint16_t*) &b;
+    float s = 0.0f;
+#pragma unroll
+    for (int x = 0; x < 8; ++x)
+        s += q16[x] * bf16f(pa[x]);
+#pragma unroll
+    for (int x = 0; x < 8; ++x)
+        s += q16[8 + x] * bf16f(pb[x]);
+    return warp_sum(s);
+}
+
+// Single-warp online softmax over one tile of `nt` scores in `sc`, updating `m_run_s`, `tile_scale_s`, and `den_s`.
+__device__ __forceinline__ void online_softmax_tile(float* sc, int nt, int lane, float& m_run_s, float& tile_scale_s,
+                                                    float& den_s) {
+    float m = -INFINITY;
+    for (int j = lane; j < nt; j += 32)
+        m = fmaxf(m, sc[j]);
+    m = warp_max(m);
+    const float m_old = m_run_s;
+    const float m_new = fmaxf(m_old, m);
+    float s = 0.0f;
+    for (int j = lane; j < nt; j += 32) {
+        const float p = expf(sc[j] - m_new);
+        sc[j] = p;
+        s += p;
+    }
+    s = warp_sum(s);
+    __syncwarp();
+    if (lane == 0) {
+        tile_scale_s = expf(m_old - m_new);
+        den_s = den_s * tile_scale_s + s;
+        m_run_s = m_new;
+    }
+}
+
+// Final sink-normalized pair store for a 512-dim sparse attention output row.
+__device__ __forceinline__ void attn_store_pair(float* ov, int c, float o0, float o1, float den_s, float sink_v,
+                                                float m_run_s) {
+    const float den = den_s + expf(sink_v - m_run_s);
+    ov[c] = o0 / den;
+    ov[c + 1] = o1 / den;
+}
+
 // kContig: query t's selected rows are ckv's rows t * sel_stride .. (the scratch of rows decoded once a query) - read
 // without sel, a warp's rows of a tile loaded kPre at a time before their dots (0: as the BF16 kernel); the
 // arithmetic the same
@@ -980,54 +1026,25 @@ __global__ void __launch_bounds__(kThreads) sparse_attn_kernel(const float* __re
                 for (int k = 0; k < kPre; ++k) {
                     const int jj = wp + 8 * (k0 + k);
                     if (jj < nt) {
-                        const uint16_t* pa = (const uint16_t*) &ra[k];
-                        const uint16_t* pb = (const uint16_t*) &rb[k];
-                        float s = 0.0f;
-#pragma unroll
-                        for (int x = 0; x < 8; ++x) s += qs[lane * 16 + x] * bf16f(pa[x]);
-#pragma unroll
-                        for (int x = 0; x < 8; ++x) s += qs[lane * 16 + 8 + x] * bf16f(pb[x]);
-                        s = warp_sum(s);
-                        if (lane == 0) sc[jj] = s * scale;
+                        const float s = bf16_dot16_warp(qs + lane * 16, ra[k], rb[k]);
+                        if (lane == 0)
+                            sc[jj] = s * scale;
                     }
                 }
             }
-        } else
+        } else {
             for (int jj = wp; jj < nt; jj += kThreads / 32) {
                 const uint16_t* rr = rows[jj];
                 const uint4 a = *(const uint4*) (rr + lane * 16);
                 const uint4 b = *(const uint4*) (rr + lane * 16 + 8);
-                const uint16_t* pa = (const uint16_t*) &a;
-                const uint16_t* pb = (const uint16_t*) &b;
-                float s = 0.0f;
-#pragma unroll
-                for (int x = 0; x < 8; ++x) s += qs[lane * 16 + x] * bf16f(pa[x]);
-#pragma unroll
-                for (int x = 0; x < 8; ++x) s += qs[lane * 16 + 8 + x] * bf16f(pb[x]);
-                s = warp_sum(s);
-                if (lane == 0) sc[jj] = s * scale;
-            }
-        __syncthreads();
-        if (wp == 0) {
-            float m = -INFINITY;
-            for (int j = lane; j < nt; j += 32) m = fmaxf(m, sc[j]);
-            m = warp_max(m);
-            const float m_old = m_run_s;
-            const float m_new = fmaxf(m_old, m);
-            float s = 0.0f;
-            for (int j = lane; j < nt; j += 32) {
-                const float p = expf(sc[j] - m_new);
-                sc[j] = p;
-                s += p;
-            }
-            s = warp_sum(s);
-            __syncwarp();
-            if (lane == 0) {
-                tile_scale_s = expf(m_old - m_new);
-                den_s = den_s * tile_scale_s + s;
-                m_run_s = m_new;
+                const float s = bf16_dot16_warp(qs + lane * 16, a, b);
+                if (lane == 0)
+                    sc[jj] = s * scale;
             }
         }
+        __syncthreads();
+        if (wp == 0)
+            online_softmax_tile(sc, nt, lane, m_run_s, tile_scale_s, den_s);
         __syncthreads();
         const float cs = tile_scale_s;
         o0 *= cs;
@@ -1048,11 +1065,7 @@ __global__ void __launch_bounds__(kThreads) sparse_attn_kernel(const float* __re
             }
         __syncthreads();
     }
-    const float den = den_s + expf(sink[h] - m_run_s);
-    const int c = threadIdx.x * 2;
-    float* ov = out + ((size_t) t * heads + h) * d;
-    ov[c] = o0 / den;
-    ov[c + 1] = o1 / den;
+    attn_store_pair(out + ((size_t) t * heads + h) * d, threadIdx.x * 2, o0, o1, den_s, sink[h], m_run_s);
 }
 
 #if defined(STRATA_USE_HIP)
@@ -1099,17 +1112,11 @@ __global__ void __launch_bounds__(kThreads) sparse_attn_rows_kernel(const float*
 #pragma unroll
         for (int k = 0; k < kAhead; ++k)
             if (const int j = j0 + nw * k; j < total) {
-                const uint16_t* pa = (const uint16_t*) &a[k];
-                const uint16_t* pb = (const uint16_t*) &b[k];
 #pragma unroll
                 for (int g = 0; g < G; ++g) {
-                    float s = 0.0f;
-#pragma unroll
-                    for (int x = 0; x < 8; ++x) s += qs[g][lane * 16 + x] * bf16f(pa[x]);
-#pragma unroll
-                    for (int x = 0; x < 8; ++x) s += qs[g][lane * 16 + 8 + x] * bf16f(pb[x]);
-                    s = warp_sum(s);
-                    if (lane == 0) sc[g][j] = s * scale;
+                    const float s = bf16_dot16_warp(qs[g] + lane * 16, a[k], b[k]);
+                    if (lane == 0)
+                        sc[g][j] = s * scale;
                 }
             }
     }
@@ -1184,12 +1191,8 @@ __global__ void __launch_bounds__(kThreads) sparse_attn_rows_kernel(const float*
     }
     __syncthreads();
 #pragma unroll
-    for (int g = 0; g < G; ++g) {
-        const float den = den_s[g] + expf(sink[h0 + g] - m_run_s[g]);
-        float* ov = out + ((size_t) t * heads + h0 + g) * d;
-        ov[c] = o0[g] / den;
-        ov[c + 1] = o1[g] / den;
-    }
+    for (int g = 0; g < G; ++g)
+        attn_store_pair(out + ((size_t) t * heads + h0 + g) * d, c, o0[g], o1[g], den_s[g], sink[h0 + g], m_run_s[g]);
 }
 #endif
 
@@ -1219,6 +1222,19 @@ __device__ __forceinline__ void unpack32(const uint8_t* rr, int part, uint4* dst
     dst[1] = make_uint4(o[4], o[5], o[6], o[7]);
     dst[2] = make_uint4(o[8], o[9], o[10], o[11]);
     dst[3] = make_uint4(o[12], o[13], o[14], o[15]);
+}
+
+// Stages 32 values (`part * 32 .. +32`) of a window row (BF16) or compressed row (FP4) as BF16 into `dst[0..4)`.
+__device__ __forceinline__ void stage_kv_row_bf16(const uint8_t* row, bool is_win, int part, uint4* dst) {
+    if (is_win) {
+        const uint4* src = (const uint4*) (row + part * 64);
+        dst[0] = src[0];
+        dst[1] = src[1];
+        dst[2] = src[2];
+        dst[3] = src[3];
+    } else {
+        unpack32(row, part, dst);
+    }
 }
 
 // a few queries' attention (a decode step, a short window): the rows each query selects decoded once to BF16 rows -
@@ -1273,18 +1289,10 @@ __global__ void __launch_bounds__(kThreads) sparse_attn_packed_kernel(const floa
     const int sr = threadIdx.x >> 4, part = threadIdx.x & 15;   // the staging: a thread's row and 32 values
     // rows [s0, s0 + n) of the tile at t0 into tile[] as BF16
     auto stage = [&](int t0, int s0, int n) {
-        if (sr >= n) return;
-        const int j = s0 + sr;
-        uint4* dst = (uint4*) (tile + sr * d + part * 32);
-        if (t0 + j < n_win) {   // a window row: BF16 already
-            const uint4* src = (const uint4*) (rows[j] + part * 64);
-            dst[0] = src[0];
-            dst[1] = src[1];
-            dst[2] = src[2];
-            dst[3] = src[3];
+        if (sr >= n)
             return;
-        }
-        unpack32(rows[j], part, dst);
+        const int j = s0 + sr;
+        stage_kv_row_bf16(rows[j], t0 + j < n_win, part, (uint4*) (tile + sr * d + part * 32));
     };
     const int total = n_win + n_sel;
     for (int t0 = 0; t0 < total; t0 += kAttTile) {
@@ -1303,41 +1311,14 @@ __global__ void __launch_bounds__(kThreads) sparse_attn_packed_kernel(const floa
 #endif
             for (int r = wr; r < n; r += W) {   // (two rows' chains at once)
                 const uint16_t* vr = tile + r * d + lane * 16;
-                const uint4 a = *(const uint4*) vr;
-                const uint4 b = *(const uint4*) (vr + 8);
-                const uint16_t* pa = (const uint16_t*) &a;
-                const uint16_t* pb = (const uint16_t*) &b;
-                float s = 0.0f;
-#pragma unroll
-                for (int x = 0; x < 8; ++x) s += qr[x] * bf16f(pa[x]);
-#pragma unroll
-                for (int x = 0; x < 8; ++x) s += qr[8 + x] * bf16f(pb[x]);
-                s = warp_sum(s);
-                if (lane == 0) sc[gw][s0 + r] = s * scale;
+                const float s = bf16_dot16_warp(qr, *(const uint4*) vr, *(const uint4*) (vr + 8));
+                if (lane == 0)
+                    sc[gw][s0 + r] = s * scale;
             }
             __syncthreads();
         }
-        if (wp < G) {   // head wp's softmax over the tile
-            float* scg = sc[wp];
-            float m = -INFINITY;
-            for (int j = lane; j < nt; j += 32) m = fmaxf(m, scg[j]);
-            m = warp_max(m);
-            const float m_old = m_run_s[wp];
-            const float m_new = fmaxf(m_old, m);
-            float s = 0.0f;
-            for (int j = lane; j < nt; j += 32) {
-                const float p = expf(scg[j] - m_new);
-                scg[j] = p;
-                s += p;
-            }
-            s = warp_sum(s);
-            __syncwarp();
-            if (lane == 0) {
-                tile_scale_s[wp] = expf(m_old - m_new);
-                den_s[wp] = den_s[wp] * tile_scale_s[wp] + s;
-                m_run_s[wp] = m_new;
-            }
-        }
+        if (wp < G)
+            online_softmax_tile(sc[wp], nt, lane, m_run_s[wp], tile_scale_s[wp], den_s[wp]);
         __syncthreads();
 #pragma unroll
         for (int g = 0; g < G; ++g) {
@@ -1362,12 +1343,8 @@ __global__ void __launch_bounds__(kThreads) sparse_attn_packed_kernel(const floa
         }
     }
 #pragma unroll
-    for (int g = 0; g < G; ++g) {
-        const float den = den_s[g] + expf(sink[hb + g] - m_run_s[g]);
-        float* ov = out + ((size_t) t * heads + hb + g) * d;
-        ov[c] = o0[g] / den;
-        ov[c + 1] = o1[g] / den;
-    }
+    for (int g = 0; g < G; ++g)
+        attn_store_pair(out + ((size_t) t * heads + hb + g) * d, c, o0[g], o1[g], den_s[g], sink[hb + g], m_run_s[g]);
 }
 
 // STRATA_DS4_FAST_ATTN=1: the chunked prompt's packed-KV attention on the matrix cores (gfx11/gfx12 WMMA; the R9700's gfx12).
@@ -1417,22 +1394,14 @@ __global__ void __launch_bounds__(kThreads) sparse_attn_wmma_kernel(const float*
     __syncthreads();
     auto stage = [&](int t0, int n) {   // the tile's n rows into ks (BF16 rows -> FP16)
         const int sr = tid >> 4, part = tid & 15;
-        if (sr >= n) return;
-        const uint8_t* row = rows[sr];
+        if (sr >= n)
+            return;
         uint16_t tmp[32];
-        if (t0 + sr < n_win) {
-            const uint4* src = (const uint4*) (row + part * 64);
-            const uint4 a = src[0], b = src[1], c = src[2], d = src[3];
-            ((uint4*) tmp)[0] = a;
-            ((uint4*) tmp)[1] = b;
-            ((uint4*) tmp)[2] = c;
-            ((uint4*) tmp)[3] = d;
-        } else {
-            unpack32(row, part, (uint4*) tmp);
-        }
+        stage_kv_row_bf16(rows[sr], t0 + sr < n_win, part, (uint4*) tmp);
         uint16_t* dst = ks + sr * kFaLd + part * 32;
 #pragma unroll
-        for (int i = 0; i < 32; ++i) dst[i] = __builtin_bit_cast(uint16_t, (_Float16) bf16f(tmp[i]));
+        for (int i = 0; i < 32; ++i)
+            dst[i] = __builtin_bit_cast(uint16_t, (_Float16) bf16f(tmp[i]));
     };
     const int total = n_win + n_sel;
     for (int t0 = 0; t0 < total; t0 += kFaKeys) {

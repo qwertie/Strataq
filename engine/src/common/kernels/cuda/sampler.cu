@@ -41,33 +41,6 @@
 namespace strata::kernels {
 namespace {
 
-// Philox 4x32-10, the counter-based generator the phase asks for.  Counter-based matters because it makes the
-// stream a function of (seed, position) rather than of how many draws came before - so a batch can be sampled
-// in any order and a run is reproducible.
-__device__ __forceinline__ uint32_t philox4x32_round(uint32_t& c0, uint32_t& c1, uint32_t& c2, uint32_t& c3,
-                                                     uint32_t k0, uint32_t k1) {
-    const uint32_t hi0 = __umulhi(0x9E3779B9u, c0);
-    const uint32_t hi1 = __umulhi(0xBB67AE85u, c2);
-    const uint32_t lo0 = 0x9E3779B9u * c0;
-    const uint32_t lo1 = 0xBB67AE85u * c2;
-    const uint32_t n0 = hi1 ^ c1 ^ k0;
-    const uint32_t n1 = lo1;
-    const uint32_t n2 = hi0 ^ c3 ^ k1;
-    const uint32_t n3 = lo0;
-    c0 = n0; c1 = n1; c2 = n2; c3 = n3;
-    return 0;
-}
-
-__device__ __forceinline__ float philox_uniform(uint64_t seed, uint64_t counter) {
-    uint32_t c0 = (uint32_t) counter, c1 = (uint32_t) (counter >> 32);
-    uint32_t c2 = (uint32_t) seed, c3 = (uint32_t) (seed >> 32);
-    for (int i = 0; i < 10; ++i) {
-        philox4x32_round(c0, c1, c2, c3, (uint32_t) i, 0u);
-    }
-    // 24 bits of mantissa, so the value is uniform in [0,1) with no rounding to 1.0
-    return (float) (c0 >> 8) * (1.0f / 16777216.0f);
-}
-
 // GUMBEL-MAX COUPLING (STRATA_SPEC_GUMBEL=1, ported from llama.cpp-lab's --spec-coupled, lab PRs #26/#30).  The pick
 // is argmax_i p_i / E_i with E_i = -log(u_i) ~ Exp(1) and u_i a hash of (seed, counter, TOKEN ID) - exactly
 // equivalent to argmax(log p_i + Gumbel_i), so it is an exact sample of p.  Unlike the inverse-CDF pick over a
@@ -109,43 +82,16 @@ __global__ void sampler_greedy_kernel(const float* __restrict__ logits, int n_vo
     const int t = blockIdx.x;
     const float* l = logits + (size_t) t * n_vocab;
     (void) pmin;
-    const int* hrow = history ? history + (size_t) t * history_len : nullptr;
-    int hlen = 0;
-    if (hrow) {
-        hlen = plen < history_len ? plen : history_len;
-        if (hlen < 0) hlen = 0;
-        hrow += history_len - hlen;          // the window is the TAIL
-    }
-
-    // PENALTY MEMBERSHIP AS A BITMAP.  The history touches at most `hlen` tokens of a quarter-million
-    // vocabulary, but the naive `history_count` per candidate per argmax round costs O(k x n_vocab x hlen)
-    // integer compares (~318 M per token at k=20, hlen=64 - measured 45 -> 31 tok/s on a real workload).
-    // A shared bitmap gives an O(1) membership test, and only the (at most hlen) hits pay the count scan;
-    // the counts - and therefore every sampled value - are exactly what the per-candidate scan produced.
     extern __shared__ unsigned int penal_bits[];
-    const int bits_words = (int) ((n_vocab + 31) / 32);
-    // The gate needs a NON-EMPTY WINDOW (`hlen > 0`): the launch sizes the shared bitmap only when penalties
-    // are on, so a caller handing over a history buffer with `penalty_last_n == 0` must not touch it.
-    const bool use_bits = hrow != nullptr && hlen > 0 && bits_words > 0;
-    if (use_bits) {
-        for (int w = threadIdx.x; w < bits_words; w += blockDim.x) penal_bits[w] = 0u;
-        __syncthreads();
-        for (int i = threadIdx.x; i < hlen; i += blockDim.x)
-            if (hrow[i] >= 0 && hrow[i] < n_vocab)   // an id outside the vocabulary is never a candidate
-                atomicOr(&penal_bits[hrow[i] >> 5], 1u << (hrow[i] & 31));
-        __syncthreads();
-    }
-    auto hit_count = [&](int v) -> int {
-        if (!use_bits || !(penal_bits[v >> 5] & (1u << (v & 31)))) return 0;
-        return history_count(hrow, hlen, v);
-    };
+    PenaltyBitmap pmap;
+    pmap.init(history, history_len, t, plen, n_vocab, penal_bits);
 
     // `n_vocab` is the "no candidate" index: it loses every comparison to a real one, so a thread with no
     // elements contributes nothing rather than contributing a bogus zero.
     float bv = __int_as_float(0xff800000);   // -inf
     int best = n_vocab;
     for (int v = threadIdx.x; v < n_vocab; v += blockDim.x) {
-        const float s = apply_penalties(p.logit_bias ? l[v] + p.logit_bias[v] : l[v], hit_count(v), p);
+        const float s = apply_penalties(p.logit_bias ? l[v] + p.logit_bias[v] : l[v], pmap.count(v), p);
         if (s > bv) { bv = s; best = v; }
     }
     for (int off = 16; off > 0; off >>= 1) {
@@ -391,29 +337,10 @@ sampler_one_block_kernel(const float* __restrict__ logits, int n_vocab, const in
     const int t = blockIdx.x;
     const float* l = logits + (size_t) t * n_vocab;
 
-    // the penalty window and its membership bitmap, exactly as in `sampler_kernel`
-    const int* hrow = history ? history + (size_t) t * history_len : nullptr;
-    int hlen = 0;
-    if (hrow) {
-        hlen = p.penalty_last_n < history_len ? p.penalty_last_n : history_len;
-        if (hlen < 0) hlen = 0;
-        hrow += history_len - hlen;          // the window is the TAIL
-    }
     extern __shared__ unsigned int penal_bits[];
-    const int bits_words = (int) ((n_vocab + 31) / 32);
-    const bool use_bits = hrow != nullptr && hlen > 0 && bits_words > 0;
-    if (use_bits) {
-        for (int w = threadIdx.x; w < bits_words; w += blockDim.x) penal_bits[w] = 0u;
-        __syncthreads();
-        for (int i = threadIdx.x; i < hlen; i += blockDim.x)
-            if (hrow[i] >= 0 && hrow[i] < n_vocab)   // an id outside the vocabulary is never a candidate
-                atomicOr(&penal_bits[hrow[i] >> 5], 1u << (hrow[i] & 31));
-        __syncthreads();
-    }
-    auto hit_count = [&](int v) -> int {
-        if (!use_bits || !(penal_bits[v >> 5] & (1u << (v & 31)))) return 0;
-        return history_count(hrow, hlen, v);
-    };
+    PenaltyBitmap pmap;
+    pmap.init(history, history_len, t, p.penalty_last_n, n_vocab, penal_bits);
+    auto hit_count = [&](int v) -> int { return pmap.count(v); };
 
     const int k = sampled_k(p.top_k, n_vocab);
     __shared__ int sel_ids[kSelMax];

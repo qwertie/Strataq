@@ -878,16 +878,7 @@ bool Model::Impl::layer_chunk(Layer& L0, int mi, int64_t p0, int T, const WinPla
         x3::rows_f16(c.qr, g.q_lora, nullptr, T, g.q_lora, c.qr16, s);
         // the window rows: the ring's (positions p0 - win ..) then the chunk's
         ring_to_ext(l.win, c.ext, p0, g.win, HD, s);
-        Finish fk;
-        fk.w = l.kv_norm;
-        fk.eps = g.eps;
-        fk.rd = g.rd;
-        fk.pos = (int) p0;
-        fk.freqs = freqs;
-        fk.quant = 1;
-        fk.dst = c.ext + (size_t) g.win * HD;
-        fk.dst_stride = HD;
-        finish(c.kvr, T, HD, HD, fk, s);
+        finish_kv_window(l, d, c.kvr, c.ext, p0, T);
         // the states kept on the way (feed_mark): the ring as it was before each row snap_t - the old
         // ring, then the chunk's rows before it
         for (int i = 0; snap && i < wp.snap_n; ++i) {
@@ -934,18 +925,9 @@ bool Model::Impl::layer_chunk(Layer& L0, int mi, int64_t p0, int T, const WinPla
             Src& ks = srcs[(size_t) l.ik_src];
             if (l.owns_k && ng > 0) {
                 x3::rows_f16(latent, HD, nullptr, ng, HD, c.lat16, s);
-                if (!gemm(d, c, l.i_wk, c.lat16, HD, ng, c.ikr, g.ix_hd, 0.0f, err)) return false;
-                Finish fi;
-                fi.w = l.ik_norm;
-                fi.eps = g.eps;
-                fi.rd = g.rd;
-                fi.pos = (int) (g_first * R);
-                fi.pos_step = R;
-                fi.freqs = freqs;
-                fi.quant = 3;
-                fi.pdst = ks.ik[(size_t) l.dev];
-                fi.pdst_row = g_first;
-                finish(c.ikr, ng, g.ix_hd, g.ix_hd, fi, s);
+                if (!gemm(d, c, l.i_wk, c.lat16, HD, ng, c.ikr, g.ix_hd, 0.0f, err))
+                    return false;
+                finish_indexer_keys(l, d, c.ikr, ks.ik[(size_t) l.dev], g_first, ng, R);
             }
             if (clen_max > 0 && !kv_only) {
                 if (!gemm_f16w(c, l.i_wproj, g.ix_heads, D, c.x16, D, T,
@@ -999,15 +981,7 @@ bool Model::Impl::layer_chunk(Layer& L0, int mi, int64_t p0, int T, const WinPla
             }
         }
         if (l.kv_src && ng > 0) {
-            Finish fc;
-            fc.rd = g.rd;
-            fc.pos = (int) (g_first * R);
-            fc.pos_step = R;
-            fc.freqs = freqs;
-            fc.quant = 2;
-            fc.pdst = sr.ckv[(size_t) l.dev];
-            fc.pdst_row = g_first;
-            finish(const_cast<float*>(latent), ng, HD, HD, fc, s);
+            finish_compressed_kv(l, d, const_cast<float*>(latent), sr.ckv[(size_t) l.dev], g_first, ng, R);
             if (mi == 0 && sr.remote) {   // the new rows for the other groups' readers (slot k % 2, once
                 const int slot = wp.k % 2;  // they took the chunk before last's)
                 if (wp.k >= 2)
@@ -1068,10 +1042,7 @@ bool Model::Impl::layer_chunk(Layer& L0, int mi, int64_t p0, int T, const WinPla
     hc_split(c.mix, l.hcf_scale, l.hcf_base, H, g.sinkhorn, g.hc_eps, T, c.f_pre, c.f_post, c.f_comb, s);
     hc_pre_norm(c.h, c.a_pre, l.ffn_norm, D, H, T, g.eps, c.x, s);
     x3::rows_f16(c.x, D, nullptr, T, D, c.x16, s);
-    if (l.gate_w_bf16 != nullptr)
-        gemv_bf16_f32(l.gate_w_bf16, c.x, l.n_exp, D, T, c.glog, 1024, s);
-    else
-        gemv_f32(l.gate_w, c.x, l.n_exp, D, T, c.glog, 1024, s);   // (F32 x: the token path's bits)
+    compute_gate_logits(l, c.x, T, c.glog, s);
     for (int r0 = 0; r0 < T; r0 += kVlRows) {   // (route()'s image bits cover kVlRows rows a call)
         const int nr = std::min(kVlRows, T - r0);
         VlBits vb;
@@ -1274,15 +1245,9 @@ bool Model::Impl::run_dev_layers(int di, const Run& run, std::string& err) {
                 strata::core::count_gpu_traffic(d.id, x.total(), 0);
             }
             if (last_k && g.n_mtp > 0) {   // the drafter's taps: the last chunk's last rows
-                const auto it = std::find(g.d_targets.begin(), g.d_targets.end(), il);
-                if (it != g.d_targets.end()) {
-                    const size_t j = (size_t) (it - g.d_targets.begin()), nt = g.d_targets.size();
-                    const int nr = std::min(T, tap_cap);
-                    hc_mean(c.h + (size_t) (T - nr) * H * D, nr, H, D, d.tap, D, s);
-                    CK(gpu::queue_wait_for_event(s, ev_seed, 0));
-                    CK(gpu::copy_2d_async(h_taps + j * D, nt * D * 4, d.tap, (size_t) D * 4, (size_t) D * 4,
-                                          (size_t) nr, cudaMemcpyDeviceToHost, s));
-                }
+                const int nr = std::min(T, tap_cap);
+                if (!tap_from(d, c.h + (size_t) (T - nr) * H * D, il, nr, err))
+                    return false;
             }
             const bool kvo = run.kv_only(k, il);
             if (!run_layer(L0, 0, p0, T, wp, S, err, run, k, il)) return false;
@@ -1303,16 +1268,16 @@ bool Model::Impl::run_dev_layers(int di, const Run& run, std::string& err) {
                 const size_t base = (size_t) (p0 - run.p0[0]) * g.vocab;
                 for (int r0 = 0; r0 < T; r0 += kWin) {
                     const int nr = std::min(kWin, T - r0);
-                    hc_pre_norm(c.h + (size_t) r0 * H * D, c.pre + (size_t) r0 * 8, d.norm_w, D, H, nr, g.eps, d.x, s);
-                    if (!compute_logits(d, d.x, nr, err)) return false;
+                    if (!head_norm_and_logits(d, c.h + (size_t) r0 * H * D, c.pre + (size_t) r0 * 8, nr, err))
+                        return false;
                     CK(gpu::copy_async(chunk_logits.data() + base + (size_t) r0 * g.vocab, d.logits,
                                        (size_t) nr * g.vocab * 4, cudaMemcpyDeviceToHost, s));
                     CK(gpu::synchronize_stream(s));
                 }
             } else if (last_k && n_logits > 0) {   // (the last rows' logits, into the window path's buffers)
                 const int t0 = T - n_logits;
-                hc_pre_norm(c.h + (size_t) t0 * H * D, c.pre + (size_t) t0 * 8, d.norm_w, D, H, n_logits, g.eps, d.x, s);
-                if (!compute_logits(d, d.x, n_logits, err)) return false;
+                if (!head_norm_and_logits(d, c.h + (size_t) t0 * H * D, c.pre + (size_t) t0 * 8, n_logits, err))
+                    return false;
             }
         }
         lm_layers.store((int) li + 1, std::memory_order_release);

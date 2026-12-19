@@ -23,33 +23,6 @@
 namespace strata::dsv41k {
 namespace {
 
-// Philox 4x32-10, the counter-based generator the phase asks for.  Counter-based matters because it makes the
-// stream a function of (seed, position) rather than of how many draws came before - so a batch can be sampled
-// in any order and a run is reproducible.
-__device__ __forceinline__ uint32_t philox4x32_round(uint32_t& c0, uint32_t& c1, uint32_t& c2, uint32_t& c3,
-                                                     uint32_t k0, uint32_t k1) {
-    const uint32_t hi0 = __umulhi(0x9E3779B9u, c0);
-    const uint32_t hi1 = __umulhi(0xBB67AE85u, c2);
-    const uint32_t lo0 = 0x9E3779B9u * c0;
-    const uint32_t lo1 = 0xBB67AE85u * c2;
-    const uint32_t n0 = hi1 ^ c1 ^ k0;
-    const uint32_t n1 = lo1;
-    const uint32_t n2 = hi0 ^ c3 ^ k1;
-    const uint32_t n3 = lo0;
-    c0 = n0; c1 = n1; c2 = n2; c3 = n3;
-    return 0;
-}
-
-__device__ __forceinline__ float philox_uniform(uint64_t seed, uint64_t counter) {
-    uint32_t c0 = (uint32_t) counter, c1 = (uint32_t) (counter >> 32);
-    uint32_t c2 = (uint32_t) seed, c3 = (uint32_t) (seed >> 32);
-    for (int i = 0; i < 10; ++i) {
-        philox4x32_round(c0, c1, c2, c3, (uint32_t) i, 0u);
-    }
-    // 24 bits of mantissa, so the value is uniform in [0,1) with no rounding to 1.0
-    return (float) (c0 >> 8) * (1.0f / 16777216.0f);
-}
-
 /// **ONE BLOCK PER ROW.**  The selection is the shared sampler's: the top_k list descending by logit, ties to the
 /// lower index; `top_p`'s cut reads that order in double arithmetic, then min_p, temperature and the Philox draw.
 // MODE 1 = speculative sampling's draft (sample_draft: the draw from the draft block's logits, on a Philox stream of
@@ -72,30 +45,10 @@ __global__ void __launch_bounds__(1024) sampler_kernel(const float* __restrict__
     if (t >= n_tokens) return;
     const float* l = logits + (size_t) t * n_vocab;
 
-    // the penalty window (the TAIL of this row's history) and its membership bitmap, as the shared sampler_kernel's
-    // (src/common/kernels/cuda/sampler.cu); only a verify launch with penalties sizes the bitmap
-    const int* hrow = history ? history + (size_t) t * history_len : nullptr;
-    int hlen = 0;
-    if (hrow) {
-        hlen = p.penalty_last_n < history_len ? p.penalty_last_n : history_len;
-        if (hlen < 0) hlen = 0;
-        hrow += history_len - hlen;
-    }
     extern __shared__ unsigned int penal_bits[];
-    const int bits_words = (int) ((n_vocab + 31) / 32);
-    const bool use_bits = hrow != nullptr && hlen > 0 && bits_words > 0;
-    if (use_bits) {
-        for (int w = threadIdx.x; w < bits_words; w += blockDim.x) penal_bits[w] = 0u;
-        __syncthreads();
-        for (int i = threadIdx.x; i < hlen; i += blockDim.x)
-            if (hrow[i] >= 0 && hrow[i] < n_vocab)   // an id outside the vocabulary is never a candidate
-                atomicOr(&penal_bits[hrow[i] >> 5], 1u << (hrow[i] & 31));
-        __syncthreads();
-    }
-    auto hit_count = [&](int v) -> int {
-        if (!use_bits || !(penal_bits[v >> 5] & (1u << (v & 31)))) return 0;
-        return kernels::history_count(hrow, hlen, v);
-    };
+    kernels::PenaltyBitmap pmap;
+    pmap.init(history, history_len, t, p.penalty_last_n, n_vocab, penal_bits);
+    auto hit_count = [&](int v) -> int { return pmap.count(v); };
 
     // Temperature is needed by BOTH stages below, so it is computed here; the chain still APPLIES it after
     // the truncation filters - the survivors are chosen on the raw logits and only then scaled.
@@ -319,11 +272,11 @@ __global__ void __launch_bounds__(1024) sampler_kernel(const float* __restrict__
         SpecList* q = ql + t;
         q->n = n_keep;
         for (int i = 0; i < n_keep; ++i) { q->ids[i] = sel_ids[i]; q->p[i] = w[i]; }
-        out[t] = sel_ids[kernels::draw_index(w, n_keep, philox_uniform(p.seed ^ kSpecDraftKey,
-                                                                     p.counter + (uint64_t) t))];
+        out[t] = sel_ids[kernels::draw_index(w, n_keep, kernels::philox_uniform(p.seed ^ kSpecDraftKey,
+                                                                                p.counter + (uint64_t) t))];
     } else {
         out[t] = verify_row(p, t, sel_ids, w, n_keep, ql[t], draft[t],
-                            [](uint64_t seed, uint64_t counter) { return philox_uniform(seed, counter); });
+                            [](uint64_t seed, uint64_t counter) { return kernels::philox_uniform(seed, counter); });
     }
 }
 

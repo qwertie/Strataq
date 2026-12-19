@@ -1774,10 +1774,12 @@ struct Model::Impl {
 
     // the head's rows (the last n_logits of the window) on head group member di (its h / pre: the group's)
     bool head_rows_dev(int di, int T, std::string& err);
+    bool head_norm_and_logits(Dev& d, const float* h, const float* pre, int rows, std::string& err);
 
     // the DSpark drafter's taps: the streams' mean entering target layer il, on device d (after the last seeding read
     // h_taps)
     bool tap(Dev& d, int il, int T, std::string& err);
+    bool tap_from(Dev& d, const float* h, int il, int nr, std::string& err);
 
     bool forward(const int* tk, int T, int logits_rows, std::string& err, int seed_rows = -1);
 
@@ -1869,6 +1871,15 @@ struct Model::Impl {
     /// Gets the Finish that rotates T rows of layer member l's vectors (vpp a row) by their positions: p0, p0 + 1, ..
     /// or, when rpos is given, rpos[t] each.
     Finish get_rope(const Layer& l, const Dev& d, int vpp, int64_t p0, int T, const int* rpos) const;
+
+    /// Shared Finish / gate-logit helpers used by both ds4_verify.cu and ds4_prefill.cu.
+    void finish_kv_window(const Layer& l, const Dev& d, float* kvr, uint16_t* ext, int64_t p0, int T,
+                          bool graph_pos = false) const;
+    void finish_indexer_keys(const Layer& l, const Dev& d, float* ikr, const KvRows& dst, int64_t g_first, int n_ik,
+                             int R, bool graph_pos = false) const;
+    void finish_compressed_kv(const Layer& l, const Dev& d, float* latent, const KvRows& dst, int64_t g_first,
+                              int n_kv, int R, bool graph_pos = false) const;
+    void compute_gate_logits(const Layer& l, const float* x, int T, float* glog, cudaStream_t s) const;
 
     /// Computes the shared and routed experts for all rows in this layer.
     bool run_moe(Layer& L0, int mi, int64_t p0, int T, const WinPlan& wp, std::string& err);

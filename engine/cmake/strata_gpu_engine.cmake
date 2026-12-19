@@ -321,8 +321,10 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
 
   # plan v0.3 P5: batched prompt processing (tensor-core GEMMs through cuBLAS).
   add_library(strata_prefill STATIC src/common/kernels/prefill/gemm.cu src/models/qwen38/prefill/kernels.cu
+                                    src/models/qwen38/prefill/gdn_kernels.cu
                                     src/models/qwen38/prefill/prefill.cpp src/models/qwen38/prefill/prefill_run.cpp
-                                    src/models/qwen38/prefill/prefill_layer_major.cpp)
+                                    src/models/qwen38/prefill/prefill_layer_major.cpp
+                                    src/models/qwen38/prefill/prefill_stages.cpp)
   if(STRATA_ENABLE_HIP)
     # #313: the RDNA3 WMMA GEMMs include hip_runtime.h: AMD builds only (a CUDA build never sees this file)
     target_sources(strata_prefill PRIVATE src/common/kernels/prefill/wmma_gemm.cu)
@@ -349,8 +351,10 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   add_library(strata_settings_list STATIC src/common/settings_list.cpp)
   target_include_directories(strata_settings_list PRIVATE include)
 
-  # The paged engine (src/common/serve/paged_engine.cpp): conversations in page pools, over any model's PagedModel
-  add_library(strata_paged STATIC src/common/serve/paged_engine.cpp src/common/serve/paged_start.cpp)
+  # The paged engine (src/common/serve/paged_engine*.cpp): conversations in page pools, over any model's PagedModel
+  add_library(strata_paged STATIC src/common/serve/paged_engine.cpp src/common/serve/paged_engine_sessions.cpp
+                                  src/common/serve/paged_engine_experts.cpp src/common/serve/paged_engine_settings.cpp
+                                  src/common/serve/paged_start.cpp)
   target_include_directories(strata_paged PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(strata_paged PUBLIC strata_engine strata_serve strata_spec strata_state strata_split
                         strata_settings_list ${_strata_gpu_runtime_target})

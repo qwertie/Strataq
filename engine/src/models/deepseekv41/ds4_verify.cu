@@ -217,27 +217,37 @@ bool Model::Impl::compute_logits(Dev& d, const float* xn, int rows, std::string&
     return true;
 }
 
+bool Model::Impl::head_norm_and_logits(Dev& d, const float* h, const float* pre, int rows, std::string& err) {
+    hc_pre_norm(h, pre, d.norm_w, g.dim, g.hc, rows, g.eps, d.x, d.st);
+    return compute_logits(d, d.x, rows, err);
+}
+
 bool Model::Impl::head_rows_dev(int di, int T, std::string& err) {
     Dev& d = devs[(size_t) di];
     cudaSetDevice(d.id);
-    const int D = g.dim, H = g.hc;
-    if (n_logits <= 0) return true;
+    if (n_logits <= 0)
+        return true;
     const int t0 = T - n_logits;
-    hc_pre_norm(d.h + (size_t) t0 * H * D, d.pre + (size_t) t0 * 8, d.norm_w, D, H, n_logits, g.eps, d.x, d.st);
-    return compute_logits(d, d.x, n_logits, err);
+    return head_norm_and_logits(d, d.h + (size_t) t0 * g.hc * g.dim, d.pre + (size_t) t0 * 8, n_logits, err);
+}
+
+bool Model::Impl::tap_from(Dev& d, const float* h, int il, int nr, std::string& err) {
+    const auto it = std::find(g.d_targets.begin(), g.d_targets.end(), il);
+    if (g.n_mtp == 0 || it == g.d_targets.end())
+        return true;
+    const size_t j = (size_t) (it - g.d_targets.begin());
+    const size_t nt = g.d_targets.size();
+    const int D = g.dim;
+    cudaSetDevice(d.id);
+    hc_mean(h, nr, g.hc, D, d.tap, D, d.st);
+    CK(gpu::queue_wait_for_event(d.st, ev_seed, 0));
+    CK(gpu::copy_2d_async(h_taps + j * D, nt * D * 4, d.tap, (size_t) D * 4, (size_t) D * 4, (size_t) nr,
+                          cudaMemcpyDeviceToHost, d.st));
+    return true;
 }
 
 bool Model::Impl::tap(Dev& d, int il, int T, std::string& err) {
-    const auto it = std::find(g.d_targets.begin(), g.d_targets.end(), il);
-    if (g.n_mtp == 0 || it == g.d_targets.end()) return true;
-    const size_t j = (size_t) (it - g.d_targets.begin()), nt = g.d_targets.size();
-    const int D = g.dim;
-    cudaSetDevice(d.id);
-    hc_mean(d.h, T, g.hc, D, d.tap, D, d.st);
-    CK(gpu::queue_wait_for_event(d.st, ev_seed, 0));
-    CK(gpu::copy_2d_async(h_taps + j * D, nt * D * 4, d.tap, (size_t) D * 4, (size_t) D * 4, (size_t) T,
-                          cudaMemcpyDeviceToHost, d.st));
-    return true;
+    return tap_from(d, d.h, il, T, err);
 }
 
 bool Model::Impl::forward(const int* tk, int T, int logits_rows, std::string& err, int seed_rows) {
@@ -1057,18 +1067,7 @@ bool Model::Impl::run_attention_state(Layer& L0, int mi, int64_t p0, int T, cons
     // that ring and to the whole block, and leaves the ring as it was
     ring_to_ext(l.win, d.ext, l.mtp ? (int64_t) g.win : p0, g.win, HD, s,
                 graph_capturing && !l.mtp ? d.d_pos : nullptr);   // (a block's ring: its rows as they lie)
-    Finish fk;
-    fk.w = l.kv_norm;
-    fk.eps = g.eps;
-    fk.rd = g.rd;
-    fk.pos = (int) p0;
-    fk.freqs = freqs;
-    fk.quant = 1;
-    fk.dst = d.ext + (size_t) g.win * HD;
-    fk.dst_stride = HD;
-    if (graph_capturing)
-        fk.pos_ptr = d.d_pos;
-    finish(d.kvr, T, HD, HD, fk, s);
+    finish_kv_window(l, d, d.kvr, d.ext, p0, T, graph_capturing);
     if (!l.mtp)
         ext_to_ring(d.ext, l.win, p0, g.win, T, HD, s, spec_win ? l.ring_bak : nullptr,
                     graph_capturing ? d.d_pos : nullptr);
@@ -1124,23 +1123,9 @@ bool Model::Impl::run_attention_state(Layer& L0, int mi, int64_t p0, int T, cons
             Src& ks = srcs[(size_t) l.ik_src];
             if (l.owns_k && (graph_capturing || ng > 0)) {
                 const int n_ik = graph_capturing ? 1 : ng;
-                if (!mv(d, {job(l.i_wk, d.latent, d.ikr, n_ik, HD, g.ix_hd)}, err)) return false;
-                Finish fi;
-                fi.w = l.ik_norm;
-                fi.eps = g.eps;
-                fi.rd = g.rd;
-                fi.pos = (int) (g_first * R);
-                fi.pos_step = R;
-                fi.freqs = freqs;
-                fi.quant = 3;
-                fi.pdst = ks.ik[(size_t) l.dev];
-                fi.pdst_row = g_first;
-                if (graph_capturing) {
-                    fi.pos_ptr = d.d_pos;
-                    fi.pos_div = R;
-                    fi.check_mod = R;
-                }
-                finish(d.ikr, n_ik, g.ix_hd, g.ix_hd, fi, s);
+                if (!mv(d, {job(l.i_wk, d.latent, d.ikr, n_ik, HD, g.ix_hd)}, err))
+                    return false;
+                finish_indexer_keys(l, d, d.ikr, ks.ik[(size_t) l.dev], g_first, n_ik, R, graph_capturing);
                 if (!wp.par && !graph_capturing &&
                     !replicate(ks.ik, ks.h_ik + (size_t) r * ik_rb(), ks.ev_ik, g_first, ng, l.dev, err))
                     return false;
@@ -1217,20 +1202,7 @@ bool Model::Impl::run_attention_state(Layer& L0, int mi, int64_t p0, int T, cons
         }
         if (l.kv_src && (graph_capturing || ng > 0)) {
             const int n_kv = graph_capturing ? 1 : ng;
-            Finish fc;
-            fc.rd = g.rd;
-            fc.pos = (int) (g_first * R);
-            fc.pos_step = R;
-            fc.freqs = freqs;
-            fc.quant = 2;
-            fc.pdst = sr.ckv[(size_t) l.dev];
-            fc.pdst_row = g_first;
-            if (graph_capturing) {
-                fc.pos_ptr = d.d_pos;
-                fc.pos_div = R;
-                fc.check_mod = R;
-            }
-            finish(d.latent, n_kv, HD, HD, fc, s);
+            finish_compressed_kv(l, d, d.latent, sr.ckv[(size_t) l.dev], g_first, n_kv, R, graph_capturing);
             if (!wp.par && !graph_capturing &&
                 !replicate(sr.ckv, sr.h_ckv + (size_t) r * ckv_rb(), sr.ev_ckv, g_first, ng, l.dev, err))
                 return false;
@@ -1303,6 +1275,68 @@ Finish Model::Impl::get_rope(const Layer& l, const Dev& d, int vpp, int64_t p0, 
     return f;
 }
 
+void Model::Impl::finish_kv_window(const Layer& l, const Dev& d, float* kvr, uint16_t* ext, int64_t p0, int T,
+                                   bool graph_pos) const {
+    const int HD = g.hd;
+    Finish fk;
+    fk.w = l.kv_norm;
+    fk.eps = g.eps;
+    fk.rd = g.rd;
+    fk.pos = (int) p0;
+    fk.freqs = l.ratio ? d.freqs_comp : d.freqs_win;
+    fk.quant = 1;
+    fk.dst = ext + (size_t) g.win * HD;
+    fk.dst_stride = HD;
+    if (graph_pos)
+        fk.pos_ptr = d.d_pos;
+    finish(kvr, T, HD, HD, fk, d.st);
+}
+
+void Model::Impl::finish_indexer_keys(const Layer& l, const Dev& d, float* ikr, const KvRows& dst, int64_t g_first,
+                                      int n_ik, int R, bool graph_pos) const {
+    Finish fi;
+    fi.w = l.ik_norm;
+    fi.eps = g.eps;
+    fi.rd = g.rd;
+    fi.pos = (int) (g_first * R);
+    fi.pos_step = R;
+    fi.freqs = l.ratio ? d.freqs_comp : d.freqs_win;
+    fi.quant = 3;
+    fi.pdst = dst;
+    fi.pdst_row = g_first;
+    if (graph_pos) {
+        fi.pos_ptr = d.d_pos;
+        fi.pos_div = R;
+        fi.check_mod = R;
+    }
+    finish(ikr, n_ik, g.ix_hd, g.ix_hd, fi, d.st);
+}
+
+void Model::Impl::finish_compressed_kv(const Layer& l, const Dev& d, float* latent, const KvRows& dst, int64_t g_first,
+                                       int n_kv, int R, bool graph_pos) const {
+    Finish fc;
+    fc.rd = g.rd;
+    fc.pos = (int) (g_first * R);
+    fc.pos_step = R;
+    fc.freqs = l.ratio ? d.freqs_comp : d.freqs_win;
+    fc.quant = 2;
+    fc.pdst = dst;
+    fc.pdst_row = g_first;
+    if (graph_pos) {
+        fc.pos_ptr = d.d_pos;
+        fc.pos_div = R;
+        fc.check_mod = R;
+    }
+    finish(latent, n_kv, g.hd, g.hd, fc, d.st);
+}
+
+void Model::Impl::compute_gate_logits(const Layer& l, const float* x, int T, float* glog, cudaStream_t s) const {
+    if (l.gate_w_bf16 != nullptr)
+        gemv_bf16_f32(l.gate_w_bf16, x, l.n_exp, g.dim, T, glog, 1024, s);
+    else
+        gemv_f32(l.gate_w, x, l.n_exp, g.dim, T, glog, 1024, s);
+}
+
 void Model::Impl::log_route_input(Dev& d, const Layer& l, int kind, const WinPlan& wp, int64_t p0, int T) {
     if (l.mtp || !wp.async || strata::models::get_route_log() == nullptr)
         return;
@@ -1330,10 +1364,7 @@ bool Model::Impl::run_moe(Layer& L0, int mi, int64_t p0, int T, const WinPlan& w
         // the routing goes to the service thread through the mailbox (a group's lead publishes it, the members
         // make the same plan) while the device runs the shared expert and the VRAM experts (from the plan the
         // router made), and waits for the answer only before the experts' sum
-        if (l.gate_w_bf16 != nullptr)
-            gemv_bf16_f32(l.gate_w_bf16, d.x, l.n_exp, D, T, d.glog, 1024, s);
-        else
-            gemv_f32(l.gate_w, d.x, l.n_exp, D, T, d.glog, 1024, s);
+        compute_gate_logits(l, d.x, T, d.glog, s);
         const unsigned sq = wp.seq[l.il];
         const bool lead = mi == 0;
         const strata::models::LaneSlot slot = lead ? lane_box.device(sq) : strata::models::LaneSlot{};
