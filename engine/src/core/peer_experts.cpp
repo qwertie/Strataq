@@ -11,7 +11,6 @@
 #include "strata/common/kernels/elementwise.hpp"
 #include "strata/common/kernels/iq_kernels.hpp"
 #include "strata/common/kernels/quantize_act.hpp"
-#include "strata/common/kernels/expert_scratch.hpp"
 #include "strata/common/kernels/window_limits.hpp"
 
 #include <algorithm>
@@ -241,8 +240,7 @@ bool PeerExperts::open_buffers(int device, std::string& err) {
     int64_t ff = lay.n_ff;
     if (lay.native)
         for (const auto& f : lay.fmt) ff = std::max<int64_t>(ff, f.n_ff);
-    const size_t scratch = std::max<size_t>((size_t) strata::kernels::moe_hit_grouped_scratch_bytes(CAP, H, ff),
-                                            strata::kernels::native_expert_scratch_bytes(CAP, ff));
+    const size_t scratch = strata::kernels::native_expert_scratch_bytes(CAP, ff);
     const bool alloc_ok =
         ck(cudaStreamCreateWithFlags(&stream_, cudaStreamNonBlocking), "stream", err) &&
         ck(cudaStreamCreateWithFlags(&refill_, cudaStreamNonBlocking), "refill stream", err) &&

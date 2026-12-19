@@ -18,7 +18,7 @@
 #include "strata/base/platform/memory.hpp"
 #include "strata/common/kernels/elementwise.hpp"
 #include "strata/common/kernels/quantize_act.hpp"
-#include "strata/models/common/kernels/s2_expert_grouped.hpp"
+#include "strata/models/common/kernels/native_moe.hpp"
 #include "strata/common/kernels/cpu/pool.hpp"
 
 #include <cuda_runtime.h>
@@ -924,130 +924,6 @@ const uint8_t* FileExpertSource::blob(int64_t layer, int64_t expert) {
 
 // ================================ THE ADAPTER ================================
 
-void expert_pool_dispatch(void* user, const float* x_f, const int32_t* ids, const float* weights, int64_t n_embd,
-                          int64_t k, float* out) {
-    (void) weights;   // clause 2: `moe_combine` applies it on the device.  Not an oversight.
-    ExpertDispatch& d = *(ExpertDispatch*) user;
-    if (d.failed) return;   // a previous layer already failed; do not make it worse
-
-    using namespace strata::kernels::cpu;
-    const Q2Sizes z = expert_layout().get_q2_sizes();
-    const int H = z.H;
-    // Clause 3: the blob's internal offsets follow the expert layout's widths, so a mismatched geometry does not
-    // produce a wrong answer - it produces a walk off the end of the blob into the next expert's bytes, which
-    // is finite and plausible.  Refuse, name the number, and let the driver report it.
-    if (n_embd != H) {
-        d.failed = true;
-        d.fail = "the expert layout is for another activation width (embedding_length)";
-        d.fail_layer = d.layers;
-        return;
-    }
-    if (expert_layout().native) {
-        // plan v0.3 P6: a native pack runs its experts in verify windows only (the driver guarantees it)
-        d.failed = true;
-        d.fail = "the single-token expert path does not take a native (IQ) pack";
-        d.fail_layer = d.layers;
-        return;
-    }
-    if (k > (int64_t) d.jobs.size()) d.jobs.resize((size_t) k);
-
-    d.src->begin_layer(d.layers, ids, k);
-
-    // Clause 1: rebuilt from `x_f` on EVERY call.  `x_f` is mapped pinned memory whose address never changes,
-    // so anything cached against it would be layer 0's activation reused 48 times.
-    act_quant_q8_1(x_f, H, d.act);
-
-    // ---- R4.2c: THE POOL'S HALF OF THE SPLIT.  **IT DOES NOT DECIDE ANYTHING - `Launch` ALREADY DID.**
-    //
-    // The decision has to be made on THIS layer's ids, and `Launch` is the only callback that runs before the
-    // pool while the ids are known (the doorbell publishes them when the ring fires).  So `expert_hit_run`
-    // decides, and this consumes `d.is_hit`.  The first version decided here instead, which meant `Launch`
-    // computed the PREVIOUS layer's experts into this layer's rows: C1 went from mean KL 9.69e-02 to 1.03e+00.
-    //
-    // `njobs` indexes the JOB ARRAY and `i` indexes the OUTPUT - they are the same only when nothing is a hit.
-    const bool graph_hits = d.host_res != nullptr;
-    const bool use_hits = graph_hits || (d.hits_ready() && d.decided);
-    int64_t njobs = 0;
-
-    if (d.remote_count > 0) {
-        int32_t kind[32];
-        if (k > 32) {
-            d.failed = true; d.fail = "remote experts: routing width exceeds 32"; return;
-        }
-        for (int64_t i = 0; i < k; ++i)
-            kind[i] = use_hits && ids[i] >= 0 && ids[i] < d.n_expert && (graph_hits
-                ? d.host_res[(size_t) d.layers * (size_t) d.n_expert + (size_t) ids[i]] >= 0
-                : d.is_hit[(size_t) i] != 0) ? 0 : -1;
-        static thread_local std::string remote_error;
-        for (int r = 0; r < d.remote_count; ++r)
-            if (!d.remote[r]->begin(d.layers, x_f, ids, 1, k, kind, d.host_res, remote_error)) {
-                d.failed = true; d.fail = remote_error.c_str(); d.fail_layer = d.layers; return;
-            }
-    }
-
-    for (int64_t i = 0; i < k; ++i) {
-        const int64_t e = ids[i];
-        if (e < 0 || e >= d.n_expert) {
-            d.failed = true;
-            d.fail = "a routed expert id is out of range";
-            d.fail_layer = d.layers;
-            d.fail_expert = e;
-            return;
-        }
-        const uint8_t* b = d.src->blob(d.layers, e);
-        if (b == nullptr) {
-            // The one failure the loop cannot see.  Leaving `out` at its previous contents would feed the NEXT
-            // layer a stale expert vector, which `moe_combine` would weight and add - the token would still be
-            // finite and would still be wrong, 48 layers deep.
-            d.failed = true;
-            d.fail = "the expert source could not produce a blob";
-            d.fail_layer = d.layers;
-            d.fail_expert = e;
-            ++d.missing;
-            return;
-        }
-        // A hit's row was zeroed by `Launch` and belongs to the GPU; the pool must not touch it.
-        if (use_hits && (graph_hits ? d.host_res[(size_t) d.layers * (size_t) d.n_expert + (size_t) e] >= 0
-                                    : d.is_hit[(size_t) i] != 0)) {
-            if (graph_hits) ++d.cache_hits;
-            // The GPU owns this row and `hit_out` is zeroed, so the CPU's contribution is zero - but
-            // `y_miss` is a REUSED pinned buffer, so the row must be written, not merely skipped.
-            std::memset(out + (size_t) i * (size_t) n_embd, 0, (size_t) n_embd * sizeof(float));
-            continue;
-        }
-        if (graph_hits) ++d.cache_refused;   // token graph: a miss (nothing is admitted during a token)
-
-        bool remote_owns = false;
-        for (int r = 0; r < d.remote_count; ++r) remote_owns |= d.remote[r]->owns(i);
-        if (remote_owns) {
-            std::memset(out + (size_t) i * (size_t) n_embd, 0, (size_t) n_embd * sizeof(float));
-            continue;
-        }
-
-        // `njobs` indexes the JOB ARRAY and `i` indexes the OUTPUT - they are the same only when nothing is a
-        // hit, and using one for the other is how a hit's row would get two experts summed into it.
-        ExpertJob& j = d.jobs[(size_t) njobs++];
-        j.blob = b;
-        j.act = &d.act;             // SHARED across the batch: one conversion serves all ten experts
-        j.out = out + (size_t) i * (size_t) n_embd;
-        j.weight = 1.0f;            // clause 2: a diagnostic field, NOT the router weight
-        j.slot = (int) i;
-    }
-
-    // Plan v0.3 P4: rows of every expert across all threads (bitwise the same as `run`).
-    if (d.split_rows) d.pool->run_split(z, d.jobs.data(), (int) njobs);
-    else d.pool->run(z, d.jobs.data(), (int) njobs);
-    if (d.remote_count > 0) {
-        static thread_local std::string remote_error;
-        for (int r = 0; r < d.remote_count; ++r)
-            if (!d.remote[r]->finish(out, remote_error)) {
-                d.failed = true; d.fail = remote_error.c_str(); d.fail_layer = d.layers; return;
-            }
-    }
-    ++d.layers;
-    d.experts += k;
-}
-
 namespace {
 // the verify window's per-entry tables in `expert_pool_dispatch_multi` (`kind`, `distinct`, `first_of`)
 // are fixed arrays of this many entries: a window's rows (kWindowMaxT) of the model's 10 routed experts must fit, and a
@@ -1391,10 +1267,8 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
     if (tl != nullptr)
         tl->jobs = c3;
     pt("run", njobs);
-    if (njobs > 0) {
-        if (native) d.pool->run_split_multi_native(lay.fmt[(size_t) d.layers], d.jobs_multi.data(), njobs, arithmetic);
-        else d.pool->run_split_multi(lay.get_q2_sizes(), d.jobs_multi.data(), njobs);
-    }
+    if (njobs > 0)
+        d.pool->run_split_multi_native(lay.fmt[(size_t) d.layers], d.jobs_multi.data(), njobs, arithmetic);
     if (d.remote_count > 0) {
         static thread_local std::string remote_error;
         for (int r = 0; r < d.remote_count; ++r)
@@ -1442,122 +1316,6 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
     d.multi_misses += njobs;
     ++d.layers;
     d.experts += n_tok * k;
-}
-
-void expert_hit_run(void* user, void* stream, HitPhase phase, const int32_t* ids, int64_t k) {
-    ExpertDispatch& d = *(ExpertDispatch*) user;
-    if (d.failed) return;
-    cudaStream_t cs = (cudaStream_t) stream;
-
-    if (phase == HitPhase::Launch) {
-        d.decided = false;
-        d.hit_pending = false;
-        if (!d.hits_ready() || ids == nullptr || k <= 0) return;
-        if ((int64_t) d.is_hit.size() < k) d.is_hit.resize((size_t) k);
-        // STRATA_EXPERT_NIBBLE=1: this split computes a resident expert with the GGUF-block kernels and admits + fills
-        // a missed one with its GGUF blob - neither may meet a layer whose slots hold 4-bit codes (a native pack's
-        // experts run in the verify windows, so this is the backstop, never the path)
-#if STRATA_EXPERT_NIBBLE_BUILT   // compiled out of every other build: nothing is added to the hit split there
-        if (strata::core::nibble::layer(d.layers).on)
-            strata::core::nibble::fatal(d.layers, "the expert source's hit split (expert_hit_run)",
-                                        "it computes resident experts as GGUF blocks and fills slots with GGUF blobs");
-#endif
-
-        // ================================ THE DECISION, ONCE, ON THIS LAYER'S IDS ================================
-        //
-        // Every routed expert is asked of the cache.  Resident -> the GPU computes it.  Not resident -> it is
-        // admitted and filled if there is room (which makes it a hit on THIS call, because the fill and the
-        // kernel are on one stream in that order), and otherwise it stays a miss for the CPU.
-        d.n_hits = 0;
-        for (int64_t i = 0; i < k; ++i) {
-            const int64_t e = ids[i];
-            d.is_hit[(size_t) i] = 0;
-            if (e < 0 || e >= d.n_expert) continue;   // out of range: the pool refuses it, with a message
-            int32_t slot = d.cache->slot_of(d.layers, e);
-            if (slot == kNotResident) {
-                const int32_t cand = d.cache->admit(d.layers, e);
-                if (cand == kNotResident) {
-                    ++d.cache_refused;
-                    continue;
-                }
-                // `blob` is asked ONLY for an expert about to be filled, so the source's read counter stays a
-                // count of distinct experts moved rather than of looks.
-                const uint8_t* b = d.src->blob(d.layers, e);
-                std::string ferr;
-                if (b == nullptr || !d.cache->fill_slot(cand, b, cs, ferr, (int64_t) strata::kernels::cpu::expert_layout().blob_bytes(d.layers))) {
-                    d.failed = true;
-                    d.fail = "the expert cache could not fill a slot";
-                    d.fail_layer = d.layers;
-                    d.fail_expert = e;
-                    return;
-                }
-                d.src->note_async_read(b, cs);   // #1237: a page-locked stage buffer is not recycled under the queued copy
-                ++d.cache_admitted;
-                slot = cand;
-            } else {
-                ++d.cache_hits;
-            }
-            d.is_hit[(size_t) i] = 1;
-            d.h_slot[(size_t) d.n_hits] = slot;
-            d.h_dst[(size_t) d.n_hits] = (int32_t) i;
-            ++d.n_hits;
-        }
-        d.decided = true;
-        if (d.n_hits <= 0) return;   // nothing resident yet: no GPU work, and nothing for `Combine` to add
-
-        const size_t list_bytes = (size_t) d.n_hits * sizeof(int32_t);
-        // `hit_out` is ZEROED rather than overwritten: the kernel writes only the rows this layer's hits own,
-        // so a row that was a hit last layer and a miss this one would still hold last layer's expert and
-        // `add_inplace` would sum it in.  Finite, plausible, wrong.
-        if (cudaMemsetAsync(d.hit_out, 0, (size_t) d.parts_elems * sizeof(float), cs) != cudaSuccess ||
-            cudaMemcpyAsync(d.d_slot, d.h_slot.data(), list_bytes, cudaMemcpyHostToDevice, cs) != cudaSuccess ||
-            cudaMemcpyAsync(d.d_dst, d.h_dst.data(), list_bytes, cudaMemcpyHostToDevice, cs) != cudaSuccess) {
-            d.hit_fail = "the hit list could not be staged";
-            d.failed = true;
-            d.fail = d.hit_fail;
-            return;
-        }
-        // The activation is quantized HERE rather than reused from `s.moe.x_q8_0`, which `post[l-1]` wrote from
-        // the PREVIOUS layer's `mixed`.  `pre[l]` has since overwritten `mixed`, so that buffer is a layer stale
-        // - and a stale activation produces a perfectly finite expert for the wrong input.
-        // **R4.2h: THE SCALED QUANTIZER, SO A HIT REPRODUCES A MISS.**  The CPU pool quantizes this same
-        // activation with `act_quant_q8_1` and multiplies by the fp32 `ActQ::scale`; `quantize_q8_0` writes
-        // an fp16 `d` instead, and `bench/micro/act_quant_parity.cu` measured **80 of 80 chunks differing by
-        // up to 4.761e-04 relative**.  `quantize_q8_0_scaled` adopts the CPU's rule and scale, and the kernel
-        // takes the fp32 array.  Falling back to the old path would silently reintroduce the divergence, so
-        // the scales are required here rather than optional.
-        if (d.x_q8_0_hit_scale == nullptr) {
-            d.failed = true;
-            d.fail = "the hit path has no fp32 activation scales (R4.2h)";
-            return;
-        }
-        const strata::kernels::cpu::ExpertLayout& lay = strata::kernels::cpu::expert_layout();
-        strata::kernels::quantize_q8_0_scaled(d.mixed, d.x_q8_0_hit, d.x_q8_0_hit_scale, lay.n_embd, cs);
-        if (d.hit_cpu_order)
-            strata::kernels::moe_hit_grouped_s2_cpu_order(d.cache_base, d.d_slot, d.d_dst, d.n_hits,
-                d.cache_blob, d.x_q8_0_hit, lay.n_embd, lay.n_ff, d.hit_scratch, d.hit_out, cs, d.x_q8_0_hit_scale);
-        else
-            strata::kernels::moe_hit_grouped_s2(d.cache_base, d.d_slot, d.d_dst, d.n_hits, d.cache_blob,
-                d.x_q8_0_hit, lay.n_embd, lay.n_ff, d.hit_scratch, d.hit_out, cs, d.x_q8_0_hit_scale);
-        d.hit_pending = true;
-        if (d.hit_done != nullptr) cudaEventRecord((cudaEvent_t) d.hit_done, cs);
-        // The A/B arm: ONE driver entry here, and nothing else changes.  If the work was waiting for the host
-        // to enter the driver, this is what lets it start while the pool runs.
-        if (d.hit_poke && d.hit_done != nullptr) (void) cudaEventQuery((cudaEvent_t) d.hit_done);
-        return;
-    }
-
-    // Combine: `parts += hit_out`, stream-ordered after the misses were copied into `parts`.
-    if (!d.hit_pending) return;
-    d.hit_pending = false;
-    // Did the GPU get the hit work done while the CPU was in the pool?  This query is itself a driver entry,
-    // so it is the LAST chance to observe a late start: a NOT-READY here means the work had not finished by the
-    // time the pool returned, and with no poke in front of it that can only be because it began after.
-    if (d.hit_done != nullptr) {
-        if (cudaEventQuery((cudaEvent_t) d.hit_done) == cudaSuccess) ++d.hit_ready;
-        else ++d.hit_late;
-    }
-    strata::kernels::add_inplace(d.parts_out, d.hit_out, d.parts_elems, cs);
 }
 
 namespace {

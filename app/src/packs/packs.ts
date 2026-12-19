@@ -12,7 +12,7 @@ import { describePreparing } from '../base/load-steps.ts';
 import { getArg } from '../base/model-configs.ts';
 import { ProblemError } from '../base/problems.ts';
 import { STRATAQ_FOLDER } from '../engine/builds.ts';
-import { findDrafterFile, getDrafterFolders } from './companions.ts';
+import { findCompanion, findDrafterFile, getDrafterFolders } from './companions.ts';
 import { buildDeepSeekPack, findDeepSeekFiles } from './deepseek-pack.ts';
 import { findDrafterTensors, makeDrafterGguf } from './drafter-gguf.ts';
 import { buildDrafter, buildInFileDrafter, DRAFTER_ARCH, hasInFileDrafter } from './drafter-pack.ts';
@@ -37,7 +37,7 @@ export interface PreparedModel {
 
 /** Pack format version of each model architecture Strataq runs. Raising one makes every pack of that architecture
  *  made before be made again. */
-const PACK_VERSIONS: Readonly<Record<string, number>> = { qwen4exp: 1, deepseek41: 1, qwen35moe: 2 };
+const PACK_VERSIONS: Readonly<Record<string, number>> = { qwen4exp: 2, deepseek41: 1, qwen35moe: 2 };
 
 /** The file in a pack that records what it was made from; written last, so a pack without it is unfinished. */
 const SOURCE_FILE = 'strataq-source.json';
@@ -235,6 +235,41 @@ async function findExpertProfile(pack: string, metadata: Record<string, GgufValu
     return undefined;
 }
 
+/** Upgrades an explicit `--mtp` drafter folder `mtpDir` if it uses the retired legacy S2 format (has `experts.bin`
+ *  and `dense.bin`, lacks `experts.txt`). Searches nearby folders (and the model's companion folders if `modelFile` is
+ *  given) for `mtp-q2_0.gguf` or the full-precision drafter `.safetensors`, rebuilds into a cached sibling
+ *  `${mtpDir}-native` folder, and returns its path. Returns `mtpDir` unchanged if it is not a legacy S2 folder.
+ *  Throws an actionable error if it is legacy S2 and no source drafter can be found. */
+export async function upgradeLegacyDrafter(mtpDir: string, modelFile: string | undefined,
+    log: (line: string) => void): Promise<string> {
+    const hasFile = (name: string) => stat(path.join(mtpDir, name)).then(s => s.isFile(), () => false);
+    if (!await hasFile('experts.bin') || !await hasFile('dense.bin') || await hasFile('experts.txt'))
+        return mtpDir;
+    const folders = await getLegacyDrafterSearchFolders(mtpDir, modelFile);
+    const found = await findDrafterInFolders(folders);
+    if (!found) {
+        throw new RangeError(`The drafter folder "${mtpDir}" uses the retired legacy S2 format (no experts.txt) `
+            + 'and cannot be loaded by this engine. Strataq looked for a Qwen3.8 drafter source (mtp-q2_0.gguf or '
+            + `full-precision .safetensors) in: ${folders.join(', ')}. Re-download the Qwen3.8 Drafter add-on on the `
+            + 'Models tab, put mtp-q2_0.gguf or the drafter .safetensors files in one of those folders, or disable '
+            + 'drafting with --drafter off.');
+    }
+    const target = `${mtpDir}-native`;
+    const vocab = path.join(STRATAQ_FOLDER, 'data', 'draft_vocab.bin');
+    const source = JSON.stringify({ version: PACK_VERSIONS.qwen4exp,
+        files: await Promise.all([...found.files, vocab].map(describeFile)) });
+    if (await isPackCurrent(target, source))
+        return target;
+    log(`Upgrading legacy drafter "${mtpDir}" to native format in "${target}".`);
+    await rm(target, { recursive: true, force: true });
+    await found.build(target, log);
+    const outputs = (await readdir(target, { withFileTypes: true }))
+        .filter(e => e.isFile()).map(e => path.join(target, e.name));
+    await writeFile(path.join(target, SOURCE_FILE), JSON.stringify({ source,
+        outputs: await Promise.all(outputs.map(describeFile)) }));
+    return target;
+}
+
 /** Finds what the drafter of a model of architecture `arch` can be made from: the model's own GGUF if it holds its
  *  MTP block (Qwen4-35B-A3B, Qwen3.6-35B-A3B), else, for `qwen4exp`, in its drafter folders (the model's own first),
  *  Qwen3.8's drafter GGUF file, else safetensors files that hold the drafter's tensors (Qwen's full-precision
@@ -256,16 +291,7 @@ export async function findDrafterSource(file: string, arch: string)
     for (const folder of await getDrafterFolders(path.dirname(file))) {
         tensors ??= await findDrafterTensors(folder);
     }
-    return tensors && { files: [...new Set(tensors.map(t => t.file))], build: async (out, log) => {
-        log('Converting the full-precision drafter (this takes a few minutes).');
-        const converted = path.join(path.dirname(out), 'mtp-q2_0.gguf');
-        try {
-            await makeDrafterGguf(tensors, converted, log);
-            await buildDrafter(converted, out);
-        } finally {
-            await rm(converted, { force: true });
-        }
-    } };
+    return tensors && makeSafetensorsDrafterSource(tensors);
 }
 
 /** Checks the source fingerprint and generated file sizes, so an incomplete folder is rebuilt. */
@@ -296,4 +322,60 @@ function getDeepSeekProfile(file: string): string {
 async function describeFile(file: string) {
     const info = await stat(file);
     return { file, size: info.size, modified: info.mtimeMs };
+}
+
+/** Collects deduplicated candidate folders where upstream Strata or Strataq may have left a Qwen3.8 drafter GGUF or
+ *  full-precision `.safetensors` files for `mtpDir` (and optional `modelFile`). */
+async function getLegacyDrafterSearchFolders(mtpDir: string, modelFile: string | undefined): Promise<string[]> {
+    const parent = path.dirname(mtpDir), grand = path.dirname(parent);
+    const siblings = (await readdir(parent, { withFileTypes: true }).catch(() => []))
+        .filter(e => e.isDirectory() && path.join(parent, e.name) !== mtpDir && !e.name.endsWith('-native'))
+        .map(e => path.join(parent, e.name)).sort();
+    const grandKids = (await readdir(grand, { withFileTypes: true }).catch(() => []))
+        .filter(e => e.isDirectory() && (/^mtp/i.test(e.name) || e.name.endsWith('-shared')))
+        .map(e => path.join(grand, e.name)).sort();
+    const modelFolders = modelFile ? await getDrafterFolders(path.dirname(modelFile)) : [];
+    const seen = new Set<string>(), out: string[] = [];
+    for (const folder of [mtpDir, parent, ...siblings, grand, ...grandKids, ...modelFolders]) {
+        const key = process.platform === 'win32' ? folder.toLowerCase() : folder;
+        if (!seen.has(key)) {
+            seen.add(key);
+            out.push(folder);
+        }
+    }
+    return out;
+}
+
+/** Finds a Qwen3.8 drafter GGUF or full-precision `.safetensors` drafter across `folders`. */
+async function findDrafterInFolders(folders: string[])
+    : Promise<{ files: string[]; build(out: string, log: (line: string) => void): Promise<void> } | undefined> {
+    const drafterFile = await findCompanion(folders,
+        n => /\.gguf$/i.test(n) && !/-\d{5}-of-\d{5}\.gguf$/i.test(n),
+        g => g.metadata['general.architecture'] === DRAFTER_ARCH);
+    if (drafterFile)
+        return { files: [drafterFile], build: out => buildDrafter(drafterFile, out) };
+    for (const folder of folders) {
+        const tensors = await findDrafterTensors(folder).catch(() => undefined);
+        if (tensors)
+            return makeSafetensorsDrafterSource(tensors);
+    }
+    return undefined;
+}
+
+/** Wraps full-precision drafter `tensors` as a source that converts them to Q2_0 GGUF then builds the drafter
+ *  folder. */
+function makeSafetensorsDrafterSource(tensors: NonNullable<Awaited<ReturnType<typeof findDrafterTensors>>>) {
+    return {
+        files: [...new Set(tensors.map(t => t.file))],
+        build: async (out: string, log: (line: string) => void) => {
+            log('Converting the full-precision drafter (this takes a few minutes).');
+            const converted = path.join(path.dirname(out), 'mtp-q2_0.gguf');
+            try {
+                await makeDrafterGguf(tensors, converted, log);
+                await buildDrafter(converted, out);
+            } finally {
+                await rm(converted, { force: true });
+            }
+        },
+    };
 }

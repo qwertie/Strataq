@@ -20,7 +20,7 @@ import {
     type GgufFile,
 } from '../src/packs/gguf.ts';
 import { formatPythonFloat, formatPythonJson } from '../src/packs/python-format.ts';
-import { findModelFile, getModelArgs, getPackFolder, preparePack } from '../src/packs/packs.ts';
+import { findModelFile, getModelArgs, getPackFolder, preparePack, upgradeLegacyDrafter } from '../src/packs/packs.ts';
 import { PREPARING_MODEL } from '../src/base/load-steps.ts';
 import { buildQwen38Pack, checkTensorTypes } from '../src/packs/qwen38-pack.ts';
 
@@ -268,6 +268,28 @@ describe('model configurations', () => {
                 data: Buffer.alloc(0) },
         ]));
         await expect(buildDrafter(file, path.join(scratch, 'wrong-drafter-pack'))).rejects.toThrow(/shape/);
+    });
+
+    it('detects legacy S2 drafter folders, searches nearby for a source, and gives an actionable error', async () => {
+        const root = path.join(scratch, 'legacy-s2');
+        const rt = path.join(root, 'mtp', 'rt');
+        await mkdir(rt, { recursive: true });
+        await writeFile(path.join(rt, 'experts.bin'), Buffer.alloc(16));
+        await writeFile(path.join(rt, 'dense.bin'), Buffer.alloc(16));
+        // Without a source nearby, gives an actionable error listing search folders
+        await expect(upgradeLegacyDrafter(rt, undefined, () => {})).rejects.toThrow(/retired legacy S2 format/);
+        // prepareModel ignores a legacy --mtp folder when drafting is disabled
+        const cfgFile = path.join(root, 'cfg.json');
+        const off = await prepareModel({ name: 'off', file: cfgFile,
+            config: { mtp: false, args: ['--mtp', rt] } });
+        expect(off.config.args).toEqual(['--mtp', rt]);
+        // Placing a drafter GGUF in the parent folder (where upstream Strata left mtp-q2_0.gguf) is discovered
+        await writeFile(path.join(root, 'mtp', 'mtp-q2_0.gguf'),
+            makeGguf([['general.architecture', 'qwen4exp-mtp']], []));
+        await expect(upgradeLegacyDrafter(rt, undefined, () => {})).rejects.toThrow(/mtp-q2_0\.gguf.*not Q2_0/);
+        // A native drafter folder (with experts.txt) is returned unchanged
+        await writeFile(path.join(rt, 'experts.txt'), 'format native\n');
+        expect(await upgradeLegacyDrafter(rt, undefined, () => {})).toBe(rt);
     });
 
     it("find the full-precision drafter's tensors in safetensors files, and name the missing ones", async () => {

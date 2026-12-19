@@ -32,15 +32,6 @@ public:
     bool read_prompt(const int64_t* ids, int64_t n, int64_t pos0, std::string& err) {
         return sp.run(ids, n, pos0, err);
     }
-    /// Runs one verify window: `tokens[0..T)` at positions `pos0`.., `out[t]` the pick after token t.  The caller then
-    /// commits the tokens it keeps (`ver.commit`).  Fails also when the CPU expert pool failed during the window.
-    /// `invariant`: the CPU experts' window-invariant arithmetic, which a probabilistic (STRATA_SPEC_PROB) decode needs
-    /// so that a row's target distribution does not depend on its window (drive_pool_multi_invariant).
-    bool run_window(int T, const int32_t* tokens, int64_t pos0, int32_t* out, std::string& err, bool invariant = false);
-    /// Decodes `tok` at `pos` and keeps it: `next` gets the token that follows it.
-    bool decode(int32_t tok, int64_t pos, int32_t& next, std::string& err) {
-        return run_window(1, &tok, pos, &next, err) && ver.commit(1, err);
-    }
     /// Runs one window whose rows belong to the sessions given to `ver.init_slots`: row t is `tokens[t]` at `pos[t]` of
     /// session `sessions[t]` (Verifier::run_slot_rows), `out[t]` the pick after it.  The caller then commits
     /// (`ver.commit_slots`, `ver.commit_slot_prefixes`).  For strata-qwen4's step over several conversations.

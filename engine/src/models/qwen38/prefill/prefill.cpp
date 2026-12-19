@@ -21,7 +21,6 @@ void Context::run(const Product&, void*) {}
 void gather_native(const void*, const void*, size_t, const void*, size_t, void*, void*, void*, const void*, void*, size_t) {}
 bool gather_native_group(const GatherGroup&, size_t, size_t, size_t, size_t, void*, size_t, void*, size_t, void*, size_t,
                          void*, size_t) { return false; }
-void gather_strata_q2(const uint8_t*, int64_t, int64_t, void*, void*, void*) {}
 void swiglu(const float*, float*, int64_t, int64_t, bool, void*) {}
 bool swiglu_quant_ok(int) { return false; }
 void swiglu_quant(const float*, void*, int64_t, bool, void*) {}
@@ -43,14 +42,11 @@ namespace strata::prefill::fused {
 bool built() { return false; }
 bool gfx12_iq2s_default() { return false; }   // AMD-Q: a HIP build without the fused kernels (STRATA_PREFILL_MMQ off) still links prefill.cpp's share-limit call
 bool available(int64_t, int64_t) { return false; }
-bool enabled(int64_t, int64_t) { return false; }
 bool requested(int64_t, int64_t) { return false; }
 size_t act_bytes(int64_t, int64_t) { return 0; }
 size_t group_bytes(int64_t, int) { return 0; }
 void quantize_act(const float*, int64_t, int64_t, void*, void*) {}
 void group(const int32_t*, int64_t, int, int, void*, int32_t*, int32_t*, void*) {}
-void experts(const Batch&, int64_t, int64_t, int, int64_t, const void*, const void*, const int32_t*, void*, float*,
-             void*) {}
 bool native_supported(int, int, int64_t, int64_t) { return false; }
 void quantize_act_native(const float*, int64_t, int64_t, void*, void*) {}
 void experts_native(const Batch&, const NativeGeom&, int, int64_t, const void*, const void*, const int32_t*, void*,

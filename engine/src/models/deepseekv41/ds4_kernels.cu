@@ -7,6 +7,7 @@
 // angles, the softmaxes and the roundings follow the reference's F32 arithmetic.  A window's token is blockIdx.y.
 #include "ds4_launch.h"   // strata_ds4_launch
 #include "ds4_kernels.cuh"
+#include "strata/models/deepseekv41/exl3.hpp"
 #include "strata/models/common/kernels/cpu_lane_kernels.hpp"
 #include "ds4_numerics.cuh"
 #include "ds4_q6k.cuh"
@@ -2488,3 +2489,26 @@ void set_flag(unsigned* flag, unsigned v, cudaStream_t s) {
 }
 
 }  // namespace strata::ds4
+
+namespace strata::dsv41k::exl3 {
+namespace {
+
+__global__ void rows_f16_kernel(const float* __restrict__ x, int ldx, const int* __restrict__ idx, int ncols,
+                                uint16_t* __restrict__ out) {
+    const int r = blockIdx.y;
+    const float* src = x + (size_t) (idx != nullptr ? idx[r] : r) * ldx;
+    uint16_t* dst = out + (size_t) r * ncols;
+    for (int c = blockIdx.x * blockDim.x + threadIdx.x; c < ncols; c += gridDim.x * blockDim.x)
+        dst[c] = __half_as_ushort(__float2half_rn(src[c]));
+}
+
+}  // namespace
+
+void rows_f16(const float* x, int ldx, const int* idx, int nrows, int ncols, uint16_t* out, cudaStream_t s) {
+    if (nrows <= 0)
+        return;
+    strata_ds4_launch(rows_f16_kernel, dim3((unsigned) std::min(8, (ncols + 255) / 256), (unsigned) nrows), 256, 0, s,
+                      x, ldx, idx, ncols, out);
+}
+
+}  // namespace strata::dsv41k::exl3

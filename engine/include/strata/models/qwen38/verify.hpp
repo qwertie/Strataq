@@ -112,14 +112,7 @@ public:
     bool init(const WeightTable& wt, const ModelGeometry& g, SessionState& ss, const VerifyHits& hits,
               const NativeHead* head, int max_t, std::string& err);
 
-    /// One window: `tokens[0..T)` at positions pos0.., the pool served per layer; `out[t]` = argmax after token t.
-    /// The PLE rows are gathered here from `ss.ple_prev` and the tokens.  Captures the T-token graph on first use.
-    bool run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool, void* user, int32_t* out, std::string& err);
-    /// --lookup-max-t: capture the T-token window graph now instead of on first use.  false with `no_vram` set: the
-    /// graph found no VRAM - nothing else changed, and a smaller window can run instead.  A layer split's stages
-    /// keep the capture on first use (true, nothing done).
-    bool prepare(int T, bool& no_vram, std::string& err);
-    /// Diagnostics: row `t` of the last window's head logits (n_vocab floats) to the host. Valid after run().
+    /// Diagnostics: row `t` of the last window's head logits (n_vocab floats) to the host.
     bool copy_logits(int t, float* host) const;
     int64_t vocab() const { return next_ ? next_->vocab() : n_vocab_; }
     /// #879 GUARD: the first row of the last finished window (run, run_slot_rows, batch_poll, pl_finish) whose head
@@ -216,9 +209,6 @@ public:
         return residual_floats(g) + g.n_embd + residual_streams(g);
     }
 
-    /// Keep the first `n_keep` (1..T) tokens of the last window; advances `ss.ple_prev` by them.
-    bool commit(int n_keep, std::string& err);
-
     // ================================ SEVERAL SEQUENCES IN ONE WINDOW ================================
     //
     // A batch window holds S INDEPENDENT sequences, one token each: row s is slot s, at slot s's own position,
@@ -287,17 +277,6 @@ public:
     /// their sampling to finish_slot_rows, after every stage drains.
     int batch_poll(std::string& err);
     // ---- STRATA_PIPED_MTP: the pipelined groups with --batch-mtp's drafts.  A group's window holds its slot's token
-    // and its drafts, so how many rows to keep is known only once the LAST stage has picked - and by then this stage
-    // runs another group's window, which reuses the scratch the commit replays from.  So right behind the window a
-    // save graph copies those rows (each GDN layer's conv and recurrence inputs, each QSA layer's raw indexer keys, the
-    // PLE history snapshot) to the group's own rows [hbase, hbase + S) of the saved buffers, and the commit, queued
-    // after the verdict, replays from there.  Everything else the commit reads is per slot already.
-    /// The saved buffers for `rows` hand-off rows (after init_slots).
-    bool init_deferred_commit(int rows, std::string& err);
-    /// The window over the slots `rows` (a slot's rows contiguous) at hand-off rows [hbase, hbase + S), its save right
-    /// behind it, and no commit (batch_commit_rows, after the verdict).  The PLE history advances at the commit.
-    bool batch_launch_rows(const int* rows, int S, int hbase, const int32_t* tokens, const int64_t* pos,
-                           std::string& err);
     /// Counts the layers of this stage's window the CPU-expert lane answered, with no CUDA call: 1 once every layer is
     /// answered (or the window raises no host doorbells), 0 while one is still to ring. batch_poll calls it, unless
     /// set_external_serve(true) moved it to a thread of its own
@@ -352,13 +331,6 @@ public:
 
     cudaStream_t stream() const { return cs_; }
     int device() const { return device_; }
-    /// Capture every window size and the commit graph now (a capture syncs the stream: never with a window in flight).
-    bool capture_all(std::string& err);
-    /// 1: every layer served; 0: the GPU has not reached the next layer yet; -1: an error (`err`).
-    int service(std::string& err);
-    bool in_flight() const { return fl_active_; }
-    /// The window's graph (and its profile copy) completed; false while it runs.  An error sets `err`.
-    bool done(std::string& err);
 
     const float* final_R_all() const { return next_ ? next_->final_R_all() : R_; }
 
@@ -418,7 +390,6 @@ private:
     std::vector<const int32_t*> slot_image_tables_; ///< Coordinates used by each slot's pooled indexer keys.
     /// Gets whether the route prior biases a window's picks, so the router's own go to uids_ for the use counts.
     bool are_picks_biased() const;
-    bool capture(int T, std::string& err);
     // batch windows (see init_slots)
     std::vector<SessionState*> slots_;
     bool batch_rec_ = false;               ///< record_window is capturing a batch window
@@ -614,27 +585,11 @@ private:
     bool compact_residuals(bool& moved, std::string& err);
     /// Fails (`err`) when a gate gave up waiting: its window then ran on inputs meant for another.
     bool check_gates(std::string& err) const;
-    // STRATA_PIPED_MTP (init_deferred_commit): the saved rows, laid out as the window scratch (global layer index) with
-    // dc_rows_ rows per layer instead of max_t_; the slots' accepted prefixes (mapped and device, 2 + max_t_ per slot)
-    int dc_rows_ = 0;
-    bool staging_deferred_ = false;   ///< stage_batch for batch_launch_rows: no capture_commit_batch
-    float *dc_qkv_ = nullptr, *dc_h_ = nullptr, *dc_gate_ = nullptr, *dc_beta_ = nullptr, *dc_idx_ = nullptr;
-    float* dc_hist_ = nullptr;
-    void* dc_arena_ = nullptr;
-    int32_t *h_commitd_ = nullptr, *m_commitd_ = nullptr, *commitd_ = nullptr;
-    std::map<std::vector<int>, cudaGraphExec_t> save_bm_, dcommit_bm_;
-    bool capture_deferred(const int* rows, int S, int hbase, std::string& err);
     /// Free the graph pair of the least recently used batch layout other than `keep` (`evicted`: there was one).
     bool evict_batch_graph(const std::vector<int>& keep, bool& evicted, std::string& err);
-    /// cudaGraphInstantiate; out of VRAM, batch layouts other than `key` are evicted (LRU) until it fits, and then (a
-    /// single-request window, `keep_t` > 0) the graphs of the other window sizes, largest first (#3702): a window size
-    /// whose graph does not fit used to end the engine ("verify: instantiate: out of memory"); a freed size is captured
-    /// again when it is next used.
+    /// cudaGraphInstantiate; out of VRAM, batch layouts other than `key` are evicted (LRU) until it fits.
     bool instantiate_evicting(cudaGraphExec_t& ex, cudaGraph_t graph, const std::vector<int>& key, const char* what,
                               std::string& err, int keep_t = -1, unsigned long long flags = 0);
-    /// Free the graph of the largest window size other than `keep_t` (and the prelaunched one); `evicted`: there was one.
-    bool evict_window_graph(int keep_t, bool& evicted, std::string& err);
-    bool no_window_eviction_ = false;   ///< capture_all wants every size at once: it must not free one to capture another
     // STRATA_GRAPH_PRIO (record_window / capture): the captured tails of the priority streams at their joins and the
     // main stream's tails at their forks, so that a capture that dropped the stream priorities can be repaired per
     // node (apply_node_priorities walks each tail back to its fork)
@@ -652,13 +607,8 @@ private:
     cudaStream_t ext_stream_ = nullptr;   ///< set_stream: the stage's shared stream (not destroyed here)
     bool always_publish_ = false;
     cudaEvent_t ev_done_ = nullptr, ev_commit_ = nullptr;
-    unsigned long long* prof_pin_ = nullptr;   ///< pinned host copy of the stamps (pipelined windows)
-    bool fl_active_ = false, fl_prof_ = false, fl_ple_ = false, commit_live_ = false, pl_prestaged_ = false;
-    int fl_T_ = 0;
-    int64_t fl_k_ = 0, fl_total_ = 0;
-    double fl_since_ms_ = 0, fl_flush_ms_ = 0, fl_launch_ms_ = 0;
-    int32_t pl_prev_[2] = {-1, -1};
-    std::vector<uint32_t> pl_ple_rows_;   ///< the window's PLE rows (T x PLE_N_HEADS), gathered when layer 0 is served
+    unsigned long long* prof_pin_ = nullptr;   ///< pinned host copy of the stamps
+    bool commit_live_ = false;
     bool capture_commit_batch(const int* rows, int S, int hbase, std::string& err);
     /// Writes a batch window's inputs for the GPU (tokens, positions, the used rows `live` as stage_row_inputs, PLE
     /// rows, the slots' prefixes) and readies the expert lane and the host flags; touches nothing a window's
@@ -723,18 +673,12 @@ private:
     uint32_t* hdrop_h_ = nullptr;        ///< STRATA_TEST_HANDOFF_DROP: the writing stage withholds its flag (mapped)
     uint32_t* hdrop_d_ = nullptr;
     bool handoff_failed(std::string& err) const;   ///< the bounded hand-off wait timed out in the last window
-    int prelaunched_ = 0;                ///< prelaunch ran for a window of this size: run skips staging + launch
-    /// The overlapped split: stage this window's inputs and launch its graph now (the graph waits on the hand-off
-    /// flag); `run` then only serves the host side.  Called on a helper thread while the previous stage runs.
-    bool prelaunch(int T, const int32_t* tokens, int64_t pos0, std::string& err);
     bool chain_overlap() const;          ///< this stage hands off through a flag to a next stage that waits on it
     Verifier* next_ = nullptr;
     void* next_user_ = nullptr;
     bool ple_stage() const { return lb_ <= 1 && 1 < le_; }   ///< holds layer 1, where the PLE block runs
-    void stage_inputs(int T, const int32_t* tokens, int64_t pos0);
     bool staged_ = false;
     bool copy_used_ = false;
-    bool capture_commit(std::string& err);
     /// Records completion for deferred state writes, or drains the stream before returning.
     bool finish_commit_launch(bool async, std::string& err);
     /// Restores and appends one conversation's indexer tails across this stage.
@@ -784,12 +728,6 @@ private:
     cudaStream_t df_side_[2] = {};
     cudaEvent_t df_fork_ = nullptr;
     cudaEvent_t df_join_[2] = {};
-    // [sel_long_][T]: 1 is the long-context QSA select (STRATA_SELECT_LONG=1: multi-CTA top-k, shuffle-free decode
-    // scores; see run()); without it only [0] is ever captured
-    // (per window size T = 1..kVerifyMaxT: a solo window is at most 8 rows, but a merge window of a wide batch is not)
-    cudaGraphExec_t exec_[2][strata::kernels::kVerifyMaxT + 1] = {};
-    cudaGraphExec_t exec_nr_[2][strata::kernels::kVerifyMaxT + 1] = {};   // #871: the doorbell variant of a stage that is all-resident otherwise
-    bool launched_[2][strata::kernels::kVerifyMaxT + 1] = {}, launched_nr_[2][strata::kernels::kVerifyMaxT + 1] = {};   ///< this graph has been launched once (early_ple_flag: a cold first launch raises the PLE flag first)
     int sel_long_ = 0;
     // fork 34a35db (STRATA_SIDE_MIXER=1): the GDN gates and the QSA indexer on a branch of the window's graph beside the
     // mixer's projections, joined before the recurrence / the attention
@@ -798,8 +736,7 @@ private:
     // fork b063c13 (STRATA_SIDE_MIXER=2): a second branch for the GDN gate projection and the QSA queries' chain
     cudaStream_t side2_ = nullptr;
     cudaEvent_t pfork_ = nullptr, pjoin_ = nullptr;
-    bool capture_oom_ = false;          // the last capture's instantiate found no VRAM (prepare)
-    cudaGraphExec_t commit_exec_ = nullptr;
+    bool capture_oom_ = false;
 
     // mapped staging (host pointer, device alias)
     int32_t* h_tok_ = nullptr;   int32_t* m_tok_ = nullptr;     // T

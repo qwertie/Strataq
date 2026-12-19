@@ -40,24 +40,6 @@ cudaEvent_t Model::Impl::ek_ev() {
 }
 
 void Model::Impl::prof_mark(const Dev& d, int stage) {
-    if (ds4_dbg("ds4-tlog")) {   // the host's own phase times (what the GPU meters do not see)
-        static double t_last = 0, acc[5] = {0, 0, 0, 0, 0}; static long n = 0; static bool reg = false;
-        if (!reg) {
-            reg = true;
-            std::atexit([] {
-                std::fprintf(stderr,
-                             "tlog: %ld layers | host ms: attn %.0f  moe_pre %.0f  gate_up %.0f  cpu_wait %.0f  down+post %.0f\n",
-                             n, acc[0], acc[1], acc[2], acc[3], acc[4]);
-            });
-        }
-        const double t = now_ms();
-        if (t_last > 0) {
-            const int b = stage == 0 ? 4 : stage - 1;
-            acc[b >= 0 && b < 5 ? b : 4] += t - t_last;
-        }
-        t_last = t;
-        if (stage == 3) ++n;
-    }
     if (!prof_window && !prof_chunk) return;
     if (prof_window && !prof_chunk && prof_sync_on) {   // decode: the stream drained at each mark, host clock (events hang the driver on gfx1151 Windows)
         std::lock_guard<std::mutex> lk(prof_mu);

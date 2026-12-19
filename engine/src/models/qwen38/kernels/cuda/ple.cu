@@ -19,8 +19,6 @@
 #include "strata/common/kernels/bf16_gemv.hpp"
 #include "strata/common/kernels/f16_bits.hpp"
 #include "strata/models/qwen38/kernels/ngram.hpp"
-#include "strata/common/kernels/quantize_act.hpp"
-#include "strata/common/kernels/s2_gemv_q8.hpp"
 #include "strata/common/kernels/native_mmvq.hpp"
 #include "strata/models/qwen38/kernels/native_ple_postops.hpp"
 
@@ -321,8 +319,7 @@ void ple_block(const float* emb, const float* hidden, const float* hist_rows, co
         native_mmvq(w.key_native_type, w.key_native_data, w.key_native_q8_1,
                     d_key, n_embd, hc_dim, 1, stream);
     } else {
-        quantize_q8_0(emb, d_act, n_embd, st);
-        s2_gemv_q8(d_act, w.key_codes, w.key_scales, d_key, n_embd, hc_dim, 8, st);
+        throw std::invalid_argument("ple_block: missing native or BF16 ple_key weight");
     }
     if (!native_postops) {
         gnorm_kernel<<<hc, THREADS, 0, st>>>(d_key, w.norm_key, d_key, n_embd, NG_RMS_EPS);

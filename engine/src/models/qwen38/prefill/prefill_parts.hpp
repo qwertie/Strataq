@@ -65,7 +65,6 @@
 #include "strata/base/gpu/sm120_series.hpp"
 #include "strata/core/defaults_026.hpp"
 #include "strata/models/qwen38/prefill/kernels.hpp"
-#include "strata/models/qwen38/prefill/kva.hpp"   // STRATA_KVA: the optional approximate-prefill plan (research, off by default)
 
 #include <cuda_runtime.h>
 
@@ -244,9 +243,7 @@ inline bool fused_ring() {
     if (strata::prefill::pf_fused_override().load(std::memory_order_relaxed) == 0) return false;   // the small-card prompt path decided on MMQ's layout
     if (core::peer_portable()) return false;   // multi-GPU: --peer-device keeps the MMQ path and its buffer sizes
     const strata::kernels::cpu::ExpertLayout& lay = strata::kernels::cpu::expert_layout();
-    // the Q2_0 pack: fused::enabled().  A native pack: native_supported() alone - it implies enabled() wherever the Q2_0
-    // kernels exist, and on gfx12 (the native kernels only) enabled() is false while the native layers do run fused.
-    if (!lay.native) return fused::enabled(lay.n_embd, lay.n_ff);
+    if (!lay.native) return false;
     // EVERY layer: fused_layout() shrinks the MoE buffers to the fused path's needs, so a layer the native kernels do
     // not cover (Unsloth UD-IQ4_XS's Q8_0 down projections) would run MMQ in them at the full chunk and overflow them
     // (garbage, an illegal memory access or a hung prompt on gfx1151).  A pack with such a layer keeps MMQ's buffers;

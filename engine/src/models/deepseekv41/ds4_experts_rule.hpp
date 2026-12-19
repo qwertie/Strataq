@@ -95,25 +95,6 @@ inline int prefill_chunk_default(bool own_default, double gpu_share, bool gguf_c
     return file_experts ? big : 2048;
 }
 
-// --mmap-experts auto copies all the CPU lane's experts into RAM at load (no demand store) only when they fit: lane_bytes of experts,
-// ram_avail the RAM this process can still get (~0: unknown -> no), ram_margin left to the rest, commit_room what Windows still lets it
-// commit beside its margin (1e300: no such limit, Linux).  All or none: a lane that does not fit both leaves the demand store as it was.
-// Measured 1 x R9700 + 251 GB, 2.00 pack: decode +10-25% (the copies sit on huge pages, the store's page-locked arena does not).
-inline bool copy_all_fits(double lane_bytes, uint64_t ram_avail, double ram_margin, double commit_room) {
-    if (!(lane_bytes > 0.0) || ram_avail == ~uint64_t{0}) return false;
-    return lane_bytes + ram_margin <= (double) ram_avail && lane_bytes <= commit_room;
-}
-
-// Whether the GPU's allocations come out of the same RAM the auto store would use (Strix Halo, DGX Spark's GB10): only a device the driver reports as
-// integrated, AND the free RAM fell by `uma_drop_gb` or more between the first store estimate (before the weights went to the GPU) and now.
-// A discrete card (2 x RTX 3090, 2 x A6000) never counts, however much RAM the pinned staging buffers, the page cache and the other programs took
-// meanwhile: v0.2.5..0.2.7 read every drop of 4 GB as unified memory and shrank a 256K context's store by 27 GB (issue #4147, 48 -> 17.8 GB).
-// avail_before / avail_now: free RAM in bytes (~0: unknown -> no).
-inline bool store_gpu_shares_ram(bool any_integrated_device, uint64_t avail_before, uint64_t avail_now, double uma_drop_gb = 4.0) {
-    if (!any_integrated_device || avail_before == ~uint64_t{0} || avail_now == ~uint64_t{0}) return false;
-    return avail_before > avail_now && (double) (avail_before - avail_now) / 1e9 >= uma_drop_gb;
-}
-
 // The chunked prompt's attention slab (rows a pass: the dense projections q_b / wo_a / wo_b are dequantized and multiplied once a slab, so
 // a 256-row slab dequantizes them 32 times for an 8K prompt).  `base`: the 0.2.6 rule (8 MB of rows / heads width, 256 on this model).
 // STRATA_DS4_ATTN_SLAB=N (`env` >= 0): 0 gives the 0.2.6 rule back, N > 0 asks for that many rows (64..chunk, a multiple of 64).  Unset (`env` < 0):
@@ -183,21 +164,6 @@ inline size_t attn_slab_base_mb(bool unified, size_t env_mb, bool v026 = false) 
     return !v026 && unified ? 32 : 8;
 }
 
-// DS4_COPY_PIN (pin the CPU lane's RAM copy so the prompt DMAs it in place): env -1 unset, else 0 / 1.  Explicit wins; 0.2.6: opt-in, so unset = off;
-// 0.2.7: on when the whole arena is on explicit huge pages OR (RDNA4 and the cards hold at least half the experts).
-inline bool copy_pin_default(int env, bool arena_all_huge, bool rdna4, double share, bool have_chunks, bool v026 = false) {
-    if (env >= 0) return env != 0;
-    if (v026) return false;
-    return (arena_all_huge || (rdna4 && share >= 0.5)) && have_chunks;
-}
-
-// DS4_COPY_HUGETLB (the copy arena on explicit 2 MB pages): env -1 unset, else 0 / 1; 0.2.6: opt-in; 0.2.7: on when the reserved pool already holds the whole copy.
-inline bool copy_hugetlb_default(int env, double pool_free_bytes, double copy_bytes, bool v026 = false) {
-    if (env >= 0) return env != 0;
-    if (v026) return false;
-    return pool_free_bytes > 0.0 && pool_free_bytes >= copy_bytes;
-}
-
 // STRATA_DS4_FAST_ATTN (the chunked prompt's attention on the matrix cores): env -1 unset, else 0 / 1; 0.2.6: opt-in; 0.2.7: on for
 // gfx1200 / gfx1201, and (this change) on for gfx1151 on Windows, where it measured +43.6% on a 32K prompt (101.6 -> 70.8 s,
 // sparse attention 38.3 -> 7.0 s), the same greedy first token and a first-token KL far under the 0.0228 bar.
@@ -211,18 +177,6 @@ inline float dspark_cum_value(bool has_env, float env_value, bool gfx12, bool v0
     if (has_env) return env_value;
     return !v026 && gfx12 ? 0.5f : 0.0f;
 }
-
-// DS4_STORE_SPARE (the RAM store takes the spare slots) and DS4_STORE_PUT (an expert the VRAM cache gives back is put into the store from memory):
-// env -1 unset, else 0 / 1; 0.2.6: neither existed (off); 0.2.7: on.
-inline bool store_feature_default(int env, bool v026 = false) {
-    if (env >= 0) return env != 0;
-    return !v026;
-}
-
-// The RAM store's post-prompt preload: 0.2.6 ran it (1), 0.2.7 does not (0: it cost a 4K prompt 4.7 s).
-inline float settle_store_default(bool v026 = false) { return v026 ? 1.0f : 0.0f; }
-// The preload skips the experts the CPU lane already holds as a RAM copy (0.2.7); 0.2.6 did not.
-inline bool settle_skips_copy_experts(bool v026 = false) { return !v026; }
 
 // The chunked prompt's dense dequantizer: the row-per-lane dq_rows_kernel (0.2.6's values, bit for bit) or dq_rows_kernel2 (the coalesced transpose).
 // STRATA_DS4_DQ_OLD (-1 unset, else 0 / 1) wins; 0.2.6: the old one; 0.2.7: the old one on gfx11 only.

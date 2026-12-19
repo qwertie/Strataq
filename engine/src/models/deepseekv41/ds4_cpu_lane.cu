@@ -51,7 +51,6 @@ void Model::Impl::cpu_experts_mx(const Layer& l, const float* x, const std::vect
     const size_t xa = gg::mx_act_bytes(E), ha = gg::mx_act_bytes(FF);
     const bool band_q = FFh % 32 == 0;   // (each job's rows whole blocks of h)
     const float lim = g.lim;
-    static_assert(kc::kExl3CpuMaxN <= gg::kMxCpuMaxN, "a CPU-lane entry's tokens in one call");
     // the int8 inputs in c_xh's bytes: token t's (t < kWin) at t xa, then the slots' h at (kWin + slot) ha; a token
     // index past the window (none on the decode or chunk paths) gets a row of its own after them
     uint8_t* xq = (uint8_t*) c_xh.data();
@@ -136,13 +135,9 @@ void Model::Impl::cpu_experts_iq(const Layer& l, const float* x, const std::vect
         std::fflush(stderr);
         std::abort();
     }
-    static double t_pre = 0, t_q1 = 0, t_r1 = 0, t_q2 = 0, t_r2 = 0; static long n_calls = 0; static bool reg = false;
-    if (ds4_dbg("ds4-cpu-log") && !reg) { reg = true; std::atexit([] { std::fprintf(stderr, "cpu_experts_iq phases (ms over %ld calls): prefetch %.1f, quant1 %.1f, gate_up %.1f, quant2 %.1f, down %.1f\n", n_calls, t_pre, t_q1, t_r1, t_q2, t_r2); }); }
-    const bool cpulog = ds4_dbg("ds4-cpu-log");
-    if (cpulog) ++n_calls;
-    double tp0 = now_ms();
+    const double tp0 = now_ms();
     const float lim = g.lim;
-    double tp1 = now_ms(); if (cpulog) t_pre += tp1 - tp0;
+    const double tp1 = tp0;
     // the activations in c_xh's bytes, E 4 apart: token t's (t < kWin) at row t - quantized once, whatever number of
     // entries take it - then a row a slot (kWin + slot): a token past the window's input (none on the decode or
     // chunk paths), then (x no longer needed) the slot's h
@@ -161,7 +156,7 @@ void Model::Impl::cpu_experts_iq(const Layer& l, const float* x, const std::vect
                 gg::iq_cpu_quant(fm.gu_act, x + (size_t) t * ldx, E, x_act(en, i));
             }
     }
-    double tq1 = now_ms(); if (cpulog) t_q1 += tq1 - tp1;
+    const double tq1 = now_ms();
     std::function<void(int)> f[4];
     for (int X = 0; X < NH; ++X)
         f[X] = [&, X](int j) {
@@ -179,12 +174,12 @@ void Model::Impl::cpu_experts_iq(const Layer& l, const float* x, const std::vect
                                r0 - X * FFh, r1 - X * FFh, lim);
         };
     run_nodes(ne * GB, f);
-    double tr1 = now_ms(); if (cpulog) t_r1 += tr1 - tq1;
+    const double tr1 = now_ms();
     for (const Ent& en : ents)
         for (int i = 0; i < en.n; ++i)
             gg::iq_cpu_quant(fm.d_act, c_xhd.data() + (size_t) (en.slot0 + i) * FF, FF,
                              aq + (size_t) (kWin + en.slot0 + i) * E * 4);
-    double tq2 = now_ms(); if (cpulog) t_q2 += tq2 - tr1;
+    const double tq2 = now_ms();
     for (int X = 0; X < NH; ++X)
         f[X] = [&, X](int j) {
             const Ent& en = ents[(size_t) (ord != nullptr ? ord[j / DB] : j / DB)];
@@ -198,7 +193,6 @@ void Model::Impl::cpu_experts_iq(const Layer& l, const float* x, const std::vect
             gg::iq_cpu_down(fm, mx_part_ptr(l, en.e, 2, X), hp, en.n, yp, r0 - X * Eh, r1 - X * Eh);
         };
     run_nodes(ne * DB, f);
-    if (cpulog) t_r2 += now_ms() - tq2;
     if (lane_prof) {
         st.lane_quant_ms += (tq1 - tp1) + (tq2 - tr1);
         st.lane_gate_up_ms += tr1 - tq1;
@@ -322,10 +316,7 @@ int64_t Model::Impl::cpu_experts_paged(const Layer& l, const float* x, const std
         const auto is_lost = [&](const Ent& en) { return held[(size_t) en.e] == nullptr; };
         std::copy_if(group.begin(), group.end(), std::back_inserter(lost), is_lost);
         group.erase(std::remove_if(group.begin(), group.end(), is_lost), group.end());
-        if (l.lay.fmt == gg::kFmtMXFP4)
-            cpu_experts_mx(l, x, group, ldx, nullptr);
-        else
-            cpu_experts_exl3(l, x, group, ldx);
+        cpu_experts_mx(l, x, group, ldx, nullptr);
         for (const Ent& en : lost) {
             static std::atomic<bool> said{false};
             if (!said.exchange(true))
@@ -340,117 +331,6 @@ int64_t Model::Impl::cpu_experts_paged(const Layer& l, const float* x, const std
 void Model::Impl::cpu_experts(const Layer& l, const float* x, const std::vector<Ent>& ents, size_t ldx) {
     if (ldx == 0) ldx = (size_t) g.dim;
     cpu_expert_count += cpu_experts_paged(l, x, ents, ldx);
-}
-
-void Model::Impl::cpu_experts_exl3(const Layer& l, const float* x, const std::vector<Ent>& ents, size_t ldx) {
-    const int E = g.dim, FF = g.ff, FFh = FF / NH, Eh = E / NH, GQ = E / 256, DQ = FF / 128;
-    const int GB = FFh / 128, DB = Eh / 128, EB = E / 128, FB = FF / 128;
-    const int ne = (int) ents.size();
-    const float lim = g.lim;
-    auto part = [&](int e, int r) {   // (every part X of an expert: its whole blob, NH 1)
-        const uint8_t* b = held[(size_t) e];
-        kc::Exl3Part p;
-        p.trellis = (const uint32_t*) (b + l.hl.trellis[r]);
-        p.suh = (const uint16_t*) (b + l.hl.suh[r]);
-        p.svh = (const uint16_t*) (b + l.hl.svh[r]);
-        p.k = l.hl.k[r];
-        p.n = l.hl.n[r];
-        p.K = l.lay.K[r];
-        return p;
-    };
-    auto xh = [&](int X, int sl, int r) { return c_xh.data() + ((size_t) (X * kSlots + sl) * 2 + r) * E; };
-    auto xsb = [&](int X, int sl, int r) { return c_xsb.data() + ((size_t) (X * kSlots + sl) * 2 + r) * EB; };
-    auto acc = [&](int X, int sl, int r, int q) {
-        return c_acc.data() + (((size_t) (X * kSlots + sl) * 2 + r) * GQ + q) * FFh;
-    };
-    auto xhd = [&](int sl) { return c_xhd.data() + (size_t) sl * FF; };
-    auto xsd = [&](int sl) { return c_xsd.data() + (size_t) sl * FB; };
-    auto accd = [&](int X, int sl, int q) { return c_accd.data() + ((size_t) (X * kSlots + sl) * DQ + q) * Eh; };
-    std::function<void(int)> f[4];
-    for (int X = 0; X < NH; ++X)
-        f[X] = [&, X](int j) {
-            const Ent& en = ents[(size_t) (j / (2 * GQ))];
-            const int r = (j / GQ) % 2, q = j % GQ;
-            const kc::Exl3Part p = part(en.e, r);
-            const float* xp[kc::kExl3CpuMaxN];
-            float* ap[kc::kExl3CpuMaxN];
-            for (int i = 0; i < en.n; ++i) {
-                const int sl = en.slot0 + i;
-                const float* xt = x + (size_t) en.tok[i] * ldx;
-                for (int b = 2 * q; b < 2 * q + 2; ++b)
-                    xsb(X, sl, r)[b] = kc::exl3_cpu_prepare_block(p.suh + b * 128, xt + b * 128, xh(X, sl, r) + b * 128);
-                xp[i] = xh(X, sl, r);
-                ap[i] = acc(X, sl, r, q);
-            }
-            if (en.n == 1) kc::exl3_cpu_rows_acc(p, xp[0], q * 16, (q + 1) * 16, ap[0]);
-            else kc::exl3_cpu_rows_acc_n(p, xp, en.n, q * 16, (q + 1) * 16, ap);
-        };
-    run_nodes(ne * 2 * GQ, f);
-    for (int X = 0; X < NH; ++X)
-        f[X] = [&, X](int j) {
-            const Ent& en = ents[(size_t) (j / GB)];
-            const int b = j % GB;
-            const kc::Exl3Part pg = part(en.e, 0), pu = part(en.e, 1), pd = part(en.e, 2);
-            for (int i = 0; i < en.n; ++i) {
-                const int sl = en.slot0 + i;
-                float y[2][128], a[128], hb[128];
-                for (int r = 0; r < 2; ++r) {
-                    for (int c = 0; c < 128; ++c) a[c] = 0.0f;
-                    for (int q = 0; q < GQ; ++q) {
-                        const float* aq = acc(X, sl, r, q) + b * 128;
-                        for (int c = 0; c < 128; ++c) a[c] += aq[c];
-                    }
-                    double xs = 0.0;
-                    for (int k = 0; k < EB; ++k) xs += xsb(X, sl, r)[k];
-                    kc::exl3_cpu_band_out(r == 0 ? pg : pu, a, (float) xs, b * 128, y[r]);
-                }
-                for (int c = 0; c < 128; ++c) {
-                    float gv = y[0][c], uv = y[1][c];
-                    if (lim > 0.0f) {
-                        gv = std::min(gv, lim);
-                        uv = std::min(std::max(uv, -lim), lim);
-                    }
-                    hb[c] = gv / (1.0f + std::exp(-gv)) * uv;
-                }
-                const int gb = X * GB + b;
-                xsd(sl)[gb] = kc::exl3_cpu_prepare_block(pd.suh + gb * 128, hb, xhd(sl) + gb * 128);
-            }
-        };
-    run_nodes(ne * GB, f);
-    for (int X = 0; X < NH; ++X)
-        f[X] = [&, X](int j) {
-            const Ent& en = ents[(size_t) (j / DQ)];
-            const int q = j % DQ;
-            const kc::Exl3Part p = part(en.e, 2);
-            const float* xp[kc::kExl3CpuMaxN];
-            float* ap[kc::kExl3CpuMaxN];
-            for (int i = 0; i < en.n; ++i) {
-                xp[i] = xhd(en.slot0 + i);
-                ap[i] = accd(X, en.slot0 + i, q);
-            }
-            if (en.n == 1) kc::exl3_cpu_rows_acc(p, xp[0], q * 8, (q + 1) * 8, ap[0]);
-            else kc::exl3_cpu_rows_acc_n(p, xp, en.n, q * 8, (q + 1) * 8, ap);
-        };
-    run_nodes(ne * DQ, f);
-    for (int X = 0; X < NH; ++X)
-        f[X] = [&, X](int j) {
-            const Ent& en = ents[(size_t) (j / DB)];
-            const int b = j % DB;
-            const kc::Exl3Part pd = part(en.e, 2);
-            for (int i = 0; i < en.n; ++i) {
-                const int sl = en.slot0 + i;
-                float a[128];
-                for (int c = 0; c < 128; ++c) a[c] = 0.0f;
-                for (int q = 0; q < DQ; ++q) {
-                    const float* aq = accd(X, sl, q) + b * 128;
-                    for (int c = 0; c < 128; ++c) a[c] += aq[c];
-                }
-                double xs = 0.0;
-                for (int k = 0; k < FB; ++k) xs += xsd(sl)[k];
-                kc::exl3_cpu_band_out(pd, a, (float) xs, b * 128, c_yd.data() + (size_t) sl * E + (size_t) X * Eh + b * 128);
-            }
-        };
-    run_nodes(ne * DB, f);
 }
 
 void Model::Impl::serve_request(const strata::models::LaneRequest& r, strata::models::LaneAnswer& answer) {

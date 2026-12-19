@@ -411,24 +411,6 @@ int bench(bool quick, const std::string& only) {
     for (int type : {145, 146, 144}) add_tq(type);
     add_q2(false);
     add_q2(true);
-    // the Q2_0 pack's own AVX-512 kernel (the repacked 1,382,400-byte blob that setup makes on AVX-512 CPUs)
-    vars.push_back({"strata Q2_0 avx512 pack", 42,
-                    [](const BenchExpert& e, int nt) {
-                        thread_local ActQ a1, a2;
-                        thread_local bool init = false;
-                        if (!init) {
-                            const auto x = make_x(H, 3), h = make_x(FF, 4);
-                            act_quant_q8_1(x.data(), H, a1);
-                            act_quant_q8_1(h.data(), FF, a2);
-                            init = true;
-                        }
-                        thread_local float ff[FF], out[H];
-                        for (int t = 0; t < nt; ++t) {   // its multi-token kernels are the same per token
-                            s2_expert_gu_rows(Q2Sizes(H, FF), e.gu.data(), a1, ff, 0, FF);
-                            s2_expert_down_rows(Q2Sizes(H, FF), e.gu.data(), a2, out, 0, H);
-                        }
-                    },
-                    cpu_avx512_ok()});
 
     auto make_experts = [&](int type, int count) {
         const Q2Sizes q2(H, FF);

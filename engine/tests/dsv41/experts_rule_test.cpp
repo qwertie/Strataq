@@ -8,10 +8,8 @@
 
 using strata::ds4::experts_per_word;
 using strata::ds4::experts_test_override;
-using strata::ds4::copy_all_fits;
 using strata::ds4::attn_slab_rows;
 using strata::ds4::staging_ring_mb;
-using strata::ds4::store_gpu_shares_ram;
 using strata::ds4::profile_size_fits;
 
 static int fails = 0;
@@ -208,24 +206,6 @@ int main() {
     CHECK_EQ(prefill_chunk_default(false, 0.30, false, false, false, 24 * GiB), 2048);
     // the rule takes no --max-context: a 128K session on a 12 GB card gets the same chunk, because the chunk's buffers and the KV are
     // allocated whole at load for that context and a chunk that does not fit there is halved before the first prompt (4096 -> 2048 -> 1024 ...)
-    // copy_all_fits: the 251 GB R9700 box (108 GB lane) copies; a 64 GB PC, a 125 GB box with the 2.25 pack's lane, an unknown RAM do not
-    {
-        const double GB = 1e9, margin = 8.0 * (1ull << 30);
-        CHECK_EQ(copy_all_fits(108 * GB, (uint64_t) (236 * GB), margin, 1e300), 1);
-        CHECK_EQ(copy_all_fits(108 * GB, (uint64_t) (110 * GB), margin, 1e300), 0);   // inside the margin
-        CHECK_EQ(copy_all_fits(108 * GB, (uint64_t) (116 * GB), margin, 1e300), 0);   // 108 + 8.6 > 116
-        CHECK_EQ(copy_all_fits(108 * GB, (uint64_t) (118 * GB), margin, 1e300), 1);
-        CHECK_EQ(copy_all_fits(108 * GB, (uint64_t) (101 * GB), margin, 1e300), 0);   // the 125 GB box, free RAM 101 GB
-        CHECK_EQ(copy_all_fits(92 * GB, ~uint64_t{0}, margin, 1e300), 0);             // RAM not known
-        CHECK_EQ(copy_all_fits(0, (uint64_t) (236 * GB), margin, 1e300), 0);          // nothing on the CPU lane
-        // Windows: the commit room (RAM + page file beside its margin) must hold the lane too, whatever the free RAM says
-        CHECK_EQ(copy_all_fits(108 * GB, (uint64_t) (236 * GB), margin, 90 * GB), 0);
-        CHECK_EQ(copy_all_fits(108 * GB, (uint64_t) (236 * GB), margin, 108 * GB), 1);
-        // the owner-PC class: 64 GB RAM, a 12 GB card (a lane of ~120 GB), 40 GB free, a 90 GB commit limit
-        CHECK_EQ(copy_all_fits(120 * GB, (uint64_t) (40 * GB), margin, 60 * GB), 0);
-        // a 192 GB Windows PC with a 4 GB page file: 150 GB free RAM but only 100 GB of commit room: no
-        CHECK_EQ(copy_all_fits(108 * GB, (uint64_t) (150 * GB), margin, 100 * GB), 0);
-    }
     // ---- STRATA_DEFAULTS=026 (its tokens: src/core/arch_defaults_test.cpp): every rule gives v0.2.6's answer (the last argument v026 = true); an explicit variable / flag still wins; the six old
     // DS4_*=0 switches keep working with v026 = false
     {
@@ -260,20 +240,6 @@ int main() {
         CHECK_EQ(staging_ring_mb(0.06, 10 * GB, 1, false, false, true), 400);
         CHECK_EQ(staging_ring_mb(0.30, 18.75 * GB, 1, true, false, true), 400);        // Strix Halo: not 1200
         CHECK_EQ(staging_ring_mb(0.0, 0.0, 0, false, false, true), 400);
-        // the pinned copy and the huge-page arena: opt-in again; =1 / =0 win
-        CHECK_EQ(copy_pin_default(-1, true, true, 0.8, true, true), 0);
-        CHECK_EQ(copy_pin_default(-1, true, true, 0.8, true, false), 1);
-        CHECK_EQ(copy_pin_default(1, false, false, 0.0, false, true), 1);
-        CHECK_EQ(copy_pin_default(0, true, true, 0.8, true, false), 0);               // the old DS4_COPY_PIN=0
-        CHECK_EQ(copy_pin_default(-1, false, true, 0.5, true, false), 1);
-        CHECK_EQ(copy_pin_default(-1, false, true, 0.49, true, false), 0);
-        CHECK_EQ(copy_pin_default(-1, false, false, 0.9, true, false), 0);
-        CHECK_EQ(copy_pin_default(-1, true, false, 0.0, false, false), 0);            // nothing to pin
-        CHECK_EQ(copy_hugetlb_default(-1, 120 * GB, 100 * GB, true), 0);
-        CHECK_EQ(copy_hugetlb_default(-1, 120 * GB, 100 * GB, false), 1);
-        CHECK_EQ(copy_hugetlb_default(-1, 90 * GB, 100 * GB, false), 0);
-        CHECK_EQ(copy_hugetlb_default(1, 0.0, 100 * GB, true), 1);
-        CHECK_EQ(copy_hugetlb_default(0, 120 * GB, 100 * GB, false), 0);              // the old DS4_COPY_HUGETLB=0
         // the matrix-core attention: opt-in again, except on gfx12 and (since 2026-10-28) on gfx1151 on Windows
         CHECK_EQ(fast_attn_default(-1, true, false, true), 0);
         CHECK_EQ(fast_attn_default(-1, true, false, false), 1);
@@ -288,15 +254,6 @@ int main() {
         CHECK_EQ((int) (dspark_cum_value(false, 0.0f, false, false) * 100), 0);
         CHECK_EQ((int) (dspark_cum_value(true, 0.7f, true, true) * 100), 70);
         CHECK_EQ((int) (dspark_cum_value(true, 0.0f, true, false) * 100), 0);
-        // the store: spare slots and put off, the post-prompt settle back on (and without the copy-mode skip); the old =0 switches keep working
-        CHECK_EQ(store_feature_default(-1, true), 0);
-        CHECK_EQ(store_feature_default(-1, false), 1);
-        CHECK_EQ(store_feature_default(1, true), 1);
-        CHECK_EQ(store_feature_default(0, false), 0);                                  // the old DS4_STORE_SPARE=0 / DS4_STORE_PUT=0
-        CHECK_EQ((int) settle_store_default(true), 1);
-        CHECK_EQ((int) settle_store_default(false), 0);
-        CHECK_EQ(settle_skips_copy_experts(true), 0);
-        CHECK_EQ(settle_skips_copy_experts(false), 1);
         // the dense dequantizer, the head, the drafter's markov head, the F16 operand, the RDNA3 GEMM
         CHECK_EQ(dq_old_default(-1, false, true), 1);
         CHECK_EQ(dq_old_default(-1, false, false), 0);
@@ -312,19 +269,6 @@ int main() {
         CHECK_EQ(dense_pfgemm_default(-1, false), 1);
         CHECK_EQ(dense_pfgemm_default(1, true), 1);
         CHECK_EQ(dense_pfgemm_default(0, false), 0);
-    }
-    // #4147: the auto store's "the GPU shares the RAM" decision.  A discrete 2 x RTX 3090 whose pinned buffers took 7.5 GB of the free RAM is NOT
-    // unified memory (the 256K store stayed 48 GB); a Strix Halo / GB10 (integrated) whose weights took RAM is, as before.
-    {
-        const uint64_t G = 1000000000ull;
-        CHECK_EQ(store_gpu_shares_ram(false, 62 * G, 54 * G), 0);          // discrete, free RAM fell 8 GB: no
-        CHECK_EQ(store_gpu_shares_ram(false, 62 * G, 20 * G), 0);          // discrete, even a 42 GB drop: no
-        CHECK_EQ(store_gpu_shares_ram(true, 62 * G, 54 * G), 1);           // integrated, 8 GB drop: yes (unchanged)
-        CHECK_EQ(store_gpu_shares_ram(true, 62 * G, 58 * G), 1);           // exactly the 4 GB threshold
-        CHECK_EQ(store_gpu_shares_ram(true, 62 * G, 58 * G + 1), 0);       // just under it
-        CHECK_EQ(store_gpu_shares_ram(true, 54 * G, 62 * G), 0);           // RAM grew: no
-        CHECK_EQ(store_gpu_shares_ram(true, ~uint64_t{0}, 40 * G), 0);     // the first estimate unknown
-        CHECK_EQ(store_gpu_shares_ram(true, 62 * G, ~uint64_t{0}), 0);
     }
     if (fails == 0) std::printf("experts rule: all checks passed\n");
     return fails == 0 ? 0 : 1;

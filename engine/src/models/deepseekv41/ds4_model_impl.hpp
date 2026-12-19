@@ -42,7 +42,6 @@
 #include "strata/models/common/kernels/cpu_lane_kernels.hpp"
 #include "ds4_pool.hpp"
 #include "ds4_vision.cuh"
-#include "strata/models/deepseekv41/exl3_cpu.hpp"
 #include "strata/models/deepseekv41/exl3.hpp"
 #include "strata/common/experts/expert_swaps.hpp"
 #include "strata/common/experts/expert_skips.hpp"
@@ -84,7 +83,6 @@
 
 namespace strata::ds4 {
 namespace x3 = strata::dsv41k::exl3;
-namespace kc = strata::dsv41k::cpu;
 namespace gf = strata::dsv41k::glmf;
 namespace gg = strata::ds4::gguf;
 using strata::core::kMarksMax;
@@ -408,12 +406,6 @@ struct Chunk {
     size_t stage_stride = 0;
     std::unique_ptr<Pool> readers;
     cublasHandle_t blas = nullptr;
-    // the busy experts' path (run_set, STRATA_DS4_FAT_ROWS): one expert's weights as FP16 (gate and up, then down), the rows
-    // gathered for its GEMM, the GEMM's gate | up output - fat_r rows a piece; allocated at the first use
-    uint16_t *fat_w = nullptr, *fat_x = nullptr;
-    float* fat_gu = nullptr;
-    int fat_r = 0;
-    bool fat_off = false;
     // host-mapped: a chunk's hand-off to the next group (h | pre | topk | cand), two in flight (slot = chunk % 2), each
     // with its flag, and the next group's members' acknowledgements [slot][member] (32 apart)
     uint8_t* hand[2] = {nullptr, nullptr};
@@ -531,12 +523,6 @@ struct Layer {
     int n_vram = 0;
     bool cpu_only = false;   // a role's type has no device kernel: every expert of this layer is the CPU lane's
     std::vector<int> slot;                      // expert -> VRAM slot or -1
-    // the CPU lane keeps an expert as NH column parts, part X on NUMA node X: gate / up columns [X n_ff / NH, ..),
-    // down columns [X dim / NH, ..), each a standalone EXL3 matrix (its own trellis, the full suh, its part of svh)
-    struct Half {
-        size_t trellis[3], suh[3], svh[3], bytes;
-        int k[3], n[3];
-    } hl;
     // the VRAM slots: n_slots; pv_n: those a run of chunks reads as VRAM ones (all of them), the virtual slots past it
     // the CPU lane's experts it streams in
     int n_slots = 0, pv_n = 0;
@@ -553,12 +539,7 @@ struct Layer {
     std::vector<int> by_heat;
     unsigned long long* slot_tab = nullptr;
     std::vector<unsigned long long> page_at;
-    std::vector<std::array<x3::Mat, 3>> vm;     // expert -> its gate, up, down as EXL3 views of its VRAM blob
-    std::vector<uint64_t> region_off;           // expert -> file region (offset, bytes, file)
-    std::vector<uint64_t> region_bytes;
-    std::vector<int> region_file;
-    size_t piece_src[3][3];                     // part (gate, up, down) x (trellis, suh, svh): offset in the region
-    size_t piece_bytes[3][3];
+    std::vector<std::array<x3::Mat, 3>> vm;     // expert -> its gate, up, down as views of its VRAM blob
     size_t dense_bytes = 0;
     // a GGUF's MXFP4 experts (lay.fmt == gg::kFmtMXFP4): matrix r (gate, up, down) of expert e lies at mx_off[r] +
     // e mx_stride[r] in file mx_file[r] - loaded from there, and read in place (the file's mapping) by the CPU lane
@@ -835,9 +816,6 @@ struct Model::Impl {
     // lane's code still loops over the parts)
     static constexpr int NH = 1;
     static constexpr uint64_t kRamMargin = 8ull << 30;   // RAM left to the rest (the system, the page cache's churn)
-    uint8_t* file_part(const Layer& l, int e) const {
-        return pk.maps[(size_t) l.region_file[(size_t) e]].first + l.region_off[(size_t) e];
-    }
     // host side of the CPU lane, a window's rows
     float *h_x = nullptr, *h_w = nullptr, *h_part = nullptr;
     int* h_idx = nullptr;
@@ -859,7 +837,7 @@ struct Model::Impl {
     size_t eg_token_bytes() const { return (size_t) ((pk.eg_ngram - 1) * pk.eg_heads) * eg_slot(); }
     std::atomic<int64_t> eg_rows_n{0}, eg_hits_n{0}, eg_reads_n{0}, eg_wait_ns{0}, eg_io_ns{0};
     uint16_t* h_emb = nullptr;        // the window's embedding rows
-    std::vector<float> c_xh, c_xsb, c_acc, c_xhd, c_xsd, c_accd, c_yd;
+    std::vector<float> c_xh, c_xhd, c_yd;
     // the state
     int64_t pos = 0;
     std::vector<int32_t> toks, ctoks;
@@ -1356,20 +1334,6 @@ struct Model::Impl {
     // hipBLAS for an A/B.
     bool gemm(Dev& d, Chunk& c, const x3::Mat& m, const uint16_t* x16, int ldx, int rows, float* y, int ldy, float beta,
               std::string& err);
-    // ---- the busy experts (run_set): an expert of many rows as FP16 GEMMs.  The tiles decode its weights again for
-    // every 64 of its rows (a prompt's chunk gives a popular expert hundreds); decoded once, to the FP16 values the tiles
-    // multiply (iq::f16_rows), the library's GEMM takes them at its own speed.  STRATA_DS4_FAT_ROWS=N (default 0, off; N:
-    // the experts of N rows or more) takes the experts of N rows or more; the same products, only the sums' order differ
-    // (3x V100, Maya-XS: 64 rows +6-8% on 8K / 32K prompts; KL vs the reference 0.276, the stock path 0.285 - the same;
-    //  RTX 5090, ISTA-DAS 2.25 bpw: a 13K-token prompt 1,400 -> 1,625 tok/s at 64 rows, decode unchanged)
-    static int fat_rows();
-    bool fat_ready(Dev& d, Chunk& c, int D, int FF);
-    // h16[lr0 + r] = FP16 clamped SwiGLU of the expert's gate and up over x16[row_tok[row + r]], r < n
-    bool fat_gate_up(Chunk& c, const x3::SetArgs& sa, const uint8_t* blob, int row, int n, int a, int D, int FF,
-                     cudaStream_t s, std::string& err);
-    // y[lr0 + r] = down(h16[lr0 + r]), r < n
-    bool fat_down(Chunk& c, const x3::SetArgs& sa, const uint8_t* blob, int lr0, int n, int D, int FF, cudaStream_t s,
-                  std::string& err);
     // y[r][c] = alpha x16[r] . W[c] for F16 weights W [n][k] (the indexer's weights_proj)
     bool gemm_f16w(Chunk& c, const uint16_t* W, int n, int k, const uint16_t* x16, int ldx, int rows, float alpha,
                    float* y, int ldy, std::string& err);
@@ -1628,15 +1592,16 @@ struct Model::Impl {
     // in four rounds (the gate / up split-K pieces, each preparing its two input blocks of every token; each band's
     // sums / codebook / Hadamard / swiglu and that block of the down input, which both nodes then read whole; the down
     // pieces; the down bands).  yd[slot] gets each row's expert output.
-    static constexpr int kEntMax = kWin > kc::kExl3CpuMaxN ? kWin : kc::kExl3CpuMaxN;
+    static constexpr int kMxCpuMaxN = 8;
+    static constexpr int kEntMax = kWin > kMxCpuMaxN ? kWin : kMxCpuMaxN;
     struct Ent {
         int e = 0, n = 0, slot0 = 0;
         int tok[kEntMax] = {};
     };
     // tokens an entry holds: the i-quant GGUF experts take a whole window's tokens of an expert in one call (the CPU
-    // lane's exact multi-token rows, 7+ tokens an expert: decoded once for all), the others (MXFP4, EXL3) up to 8
+    // lane's exact multi-token rows, 7+ tokens an expert: decoded once for all), MXFP4 up to 8
     static int ent_cap(const Layer& l) {
-        return l.lay.fmt == gg::kFmtMXFP4 && !gg::mx_experts(l.lay) ? kEntMax : kc::kExl3CpuMaxN;
+        return l.lay.fmt == gg::kFmtMXFP4 && !gg::mx_experts(l.lay) ? kEntMax : kMxCpuMaxN;
     }
     void run_nodes(int n, const std::function<void(int)>* f) {
         for (int X = 0; X < NH; ++X) pools[(size_t) X]->start(n, f[X]);
@@ -1668,8 +1633,6 @@ struct Model::Impl {
     int64_t cpu_experts_paged(const Layer& l, const float* x, const std::vector<Ent>& ents, size_t ldx);
     // the CPU lane's entries of layer l (cpu_experts_paged) for the rows of x, ldx floats apart (0: g.dim)
     void cpu_experts(const Layer& l, const float* x, const std::vector<Ent>& ents, size_t ldx = 0);
-    /// Computes EXL3 experts held by the caller's RAM pool.
-    void cpu_experts_exl3(const Layer& l, const float* x, const std::vector<Ent>& ents, size_t ldx);
 
     // a device's router that had no pick to make (every score NaN: the gate's input went non-finite) since the last call: the
     // kernels took a stand-in expert so nothing read out of bounds, and this is how the request hears of it (the caller
@@ -1693,11 +1656,9 @@ struct Model::Impl {
     void log_route_picks(const Layer& l, const strata::models::LaneRequest& r, int T, const int* ids,
                          const bool* tail) const;
 
-    // a GGUF's matrices (BF16 / MXFP4) to its own kernels, EXL3 ones to x3's
+    // GGUF matrices (BF16 / MXFP4 / low-bit) to their kernels
     static bool mv_any(const x3::MvJob* j, int n, cudaStream_t s, bool save_xq = false) {
-        bool g = false;
-        for (int i = 0; i < n; ++i) g = g || j[i].m->fmt != 0;
-        return g ? gg::mv(j, n, s, save_xq) : x3::mv(j, n, s);
+        return gg::mv(j, n, s, save_xq);
     }
     bool mv(Dev& d, std::initializer_list<x3::MvJob> jobs, std::string& err, bool save_xq = false) {
         x3::MvJob j[x3::kMaxMvJobs];
@@ -1960,8 +1921,6 @@ struct Model::Impl {
                                   const int* window_counts = nullptr);
 
     // one thread: the layers device after device, the hand-offs through pinned memory and events
-    void dbg_nf(const char* tag, int il, const float* dev, size_t n);   // DBG: non-finite count of a device buffer
-    void dbg_h(const char* tag, Dev& d, int T);   // DBG: max |h| of the window's residual stream, after the queue drains
     void clear_decode_graph();
     bool can_use_decode_graph(int T, const WinPlan& wp) const;
     bool run_decode_graph(int64_t p0, std::string& err);

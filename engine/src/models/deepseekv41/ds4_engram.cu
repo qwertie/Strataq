@@ -95,18 +95,6 @@ void Model::Impl::eg_finish(EgBatch& b) {
             std::memcpy(d.second.first, r.dst, (size_t) row);
             std::memcpy(d.second.second, r.scales, (size_t) hd / 32);
         }
-        if (ds4_dbg("ds4-dbg-eg") && pk.eg_hd >= 32) {   // DBG: a row whose IQ4_NL block scale is not finite
-            for (size_t i = 0; i < b.reads.size(); ++i) {
-                const EgRead& r = b.reads[i];
-                for (int k = 0; k < hd / 32; ++k) {
-                    uint16_t hb;
-                    std::memcpy(&hb, r.dst + (size_t) k * 18, 2);
-                    if ((hb & 0x7c00) == 0x7c00)
-                        std::fprintf(stderr, "DBG eg bad scale: read %zu/%zu file=%d off=%llu n=%u block=%d half=%04x ok=%d\n", i, b.reads.size(),
-                                     r.file, (unsigned long long) r.off, r.n, k, hb, (int) b.ok[i]);
-                }
-            }
-        }
         {
             std::lock_guard<std::mutex> lk(eg_cache_mu);
             for (size_t i = 0; i < b.reads.size(); ++i) {

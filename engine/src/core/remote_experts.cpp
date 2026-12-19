@@ -7,7 +7,7 @@
 #include "strata/common/kernels/cpu/hadamard.hpp"
 #include "strata/common/kernels/iq_kernels.hpp"
 #include "strata/common/kernels/quantize_act.hpp"
-#include "strata/models/common/kernels/s2_expert_grouped.hpp"
+#include "strata/models/common/kernels/native_moe.hpp"
 #include "strata/common/kernels/window_limits.hpp"
 
 #include <algorithm>
@@ -204,9 +204,7 @@ bool RemoteExperts::open(int device, int slots, int64_t layers, int64_t experts,
         close(); return false;
     }
 
-    const size_t scratch = std::max<size_t>(
-        (size_t) strata::kernels::moe_hit_grouped_scratch_bytes(CAP, H, FF),
-        strata::kernels::native_expert_scratch_bytes(CAP, FF));
+    const size_t scratch = strata::kernels::native_expert_scratch_bytes(CAP, FF);
     const size_t meta_bytes = sizeof(RemoteMeta);
     const bool allocated =
         check(cudaStreamCreateWithFlags(&stream_, cudaStreamNonBlocking), "stream", err, device) &&
@@ -338,24 +336,17 @@ bool RemoteExperts::begin(int64_t layer, const float* x, const int32_t* ids, int
                               cudaMemcpyHostToDevice, s), "copy group metadata", err, device_);
     if (!staged) return false;
     const auto& lay = strata::kernels::cpu::expert_layout();
-    if (lay.native) {
-        const auto& fmt = lay.fmt[(size_t) layer];
-        const float* xe = zero_copy_ ? z_x_ : d_x_;
-        if (fmt.had_gu) {   // APR: Hadamard-folded gate/up take H (s * x)
-            strata::kernels::hadamard_rows(xe, d_xr_, n_tok, H, fmt.had_block, d_sx_, s);
-            xe = d_xr_;
-        }
-        strata::kernels::quantize_q8_1_rows(xe, n_tok, H, d_q8_, s);
-        auto L = strata::kernels::native_expert_layout(fmt.gu_type, fmt.d_type, fmt.n_embd, fmt.n_ff);
-        if (fmt.had_d) { L.had_block = fmt.had_block; L.d_signs = d_sh_; }
-        strata::kernels::native_expert_grouped(L, d_ptr_, d_start_, d_count_, d_dst_, d_tok_,
-                                               groups_, (int64_t) dst_.size(), d_q8_, d_scratch_, zero_copy_ ? z_out_ : d_out_, s);
-    } else {
-        strata::kernels::quantize_q8_0_scaled(zero_copy_ ? z_x_ : d_x_, d_q8_, d_scales_, n_tok * H, s);
-        strata::kernels::moe_grouped_s2_window(d_ptr_, d_start_, d_count_, d_dst_, d_tok_,
-                                               groups_, (int64_t) dst_.size(), d_q8_, d_scales_, H, lay.n_ff,
-                                               d_scratch_, zero_copy_ ? z_out_ : d_out_, s, (int) n_tok);
+    const auto& fmt = lay.fmt[(size_t) layer];
+    const float* xe = zero_copy_ ? z_x_ : d_x_;
+    if (fmt.had_gu) {   // APR: Hadamard-folded gate/up take H (s * x)
+        strata::kernels::hadamard_rows(xe, d_xr_, n_tok, H, fmt.had_block, d_sx_, s);
+        xe = d_xr_;
     }
+    strata::kernels::quantize_q8_1_rows(xe, n_tok, H, d_q8_, s);
+    auto L = strata::kernels::native_expert_layout(fmt.gu_type, fmt.d_type, fmt.n_embd, fmt.n_ff);
+    if (fmt.had_d) { L.had_block = fmt.had_block; L.d_signs = d_sh_; }
+    strata::kernels::native_expert_grouped(L, d_ptr_, d_start_, d_count_, d_dst_, d_tok_,
+                                           groups_, (int64_t) dst_.size(), d_q8_, d_scratch_, zero_copy_ ? z_out_ : d_out_, s);
     const uint64_t compact_bytes = (uint64_t) dst_.size() * H * sizeof(float);
     if (!zero_copy_ && !check(cudaMemcpyAsync(h_out_, d_out_, (size_t) compact_bytes, cudaMemcpyDeviceToHost, s),
                "copy results", err, device_)) return false;

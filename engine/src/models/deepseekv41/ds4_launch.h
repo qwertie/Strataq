@@ -21,14 +21,4 @@ inline void strata_ds4_launch_at(const char* file, int line, void (*kernel)(KA..
     }
 }
 #define strata_ds4_launch(...) strata_ds4_launch_at(__FILE__, __LINE__, __VA_ARGS__)
-
-// Gets the host address of device memory: `p` itself, so only the ds4_dbg dumps in ds4_model.cu (compiled out) call it.
-namespace strata::gpu {
-inline void* host_view(const void* p) { return const_cast<void*>(p); }
-}
 #endif
-
-// ds4_dbg("NAME"): diagnostics written for a unified-memory GPU (ds4-dbg-*, ds4-cpu-log, ds4-tlog, ...): the constant false, so
-// the CUDA and HIP engines compile them out.  Several read device memory from the host (strata::gpu::host_view), which a
-// discrete card does not allow, so they must not be switched on as they are.  TODO: delete them, or port them to copies.
-constexpr bool ds4_dbg(const char*) { return false; }

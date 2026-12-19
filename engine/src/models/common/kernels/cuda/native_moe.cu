@@ -144,6 +144,84 @@ __global__ void combine_topk_vec4_hits(const float4* __restrict__ parts4, const 
     sum.w += sh.w;
     output4[c4] = sum;
 }
+__global__ void add_hits_kernel(float* __restrict__ parts, const float* __restrict__ hit_out,
+                                const int32_t* __restrict__ dst, const int32_t* __restrict__ count, int n_embd) {
+    const int h = blockIdx.y;
+    if (h >= *count) return;
+    const size_t row = (size_t) dst[h] * (size_t) n_embd;
+    for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < n_embd; i += gridDim.x * blockDim.x)
+        parts[row + i] += hit_out[row + i];
+}
+__global__ void group_resident_kernel(const int32_t* __restrict__ ids, int n, int k_per_tok, const uint8_t* base,
+                                      long long blob, unsigned long long* __restrict__ grp_ptr,
+                                      int32_t* __restrict__ grp_start, int32_t* __restrict__ counts,
+                                      int32_t* __restrict__ ent_dst, int32_t* __restrict__ ent_tok,
+                                      PoolGroupArgs pool, bool pooled) {
+    __shared__ int e_s[128], first_s[128], size_s[128], gidx_s[128], gstart_s[129];
+    __shared__ int lacking_s;
+    const int i = threadIdx.x;
+    int e = i < n ? ids[i] : -1;
+    if (i == 0)
+        lacking_s = 0;
+    __syncthreads();
+    if (pooled && e >= 0) {
+        const int step = pool.chain[1];
+        if (step < pool.chain[3])
+            pool.routed[step * n + i] = pool.unbiased != nullptr ? pool.unbiased[i] : e;
+        if (pool.res[e] < 0) {
+            pool.weights[i] = 0.0f;
+            for (int64_t c = 0; c < pool.n_embd; ++c)
+                pool.parts[(int64_t) i * pool.n_embd + c] = 0.0f;
+            if (i % k_per_tok < k_per_tok - pool.chain[0])
+                atomicExch(&lacking_s, 1);
+            e = -1;
+        }
+    }
+    e_s[i] = e;
+    __syncthreads();
+    if (pooled && i == 0) {
+        const int step = pool.chain[1]++;
+        if (lacking_s && pool.chain[2] > step)
+            pool.chain[2] = step;
+    }
+    const bool live = i < n && e >= 0;
+    int first = i, rank = 0, size = 0;
+    if (live) {
+        for (int j = 0; j < i; ++j)
+            if (e_s[j] == e) {
+                if (first == i) first = j;
+                ++rank;
+            }
+        if (first == i)
+            for (int j = i; j < n; ++j)
+                size += e_s[j] == e;
+    }
+    first_s[i] = live ? first : -1;
+    size_s[i] = (live && first == i) ? size : 0;
+    __syncthreads();
+    if (i == 0) {
+        int gi = 0, acc = 0;
+        for (int j = 0; j < n; ++j)
+            if (first_s[j] == j) {
+                gidx_s[j] = gi;
+                gstart_s[gi] = acc;
+                const int at = pooled ? pool.res[e_s[j]] : e_s[j];
+                grp_ptr[gi] = (unsigned long long) (base + (size_t) at * (size_t) blob);
+                grp_start[gi] = acc;
+                acc += size_s[j];
+                ++gi;
+            }
+        grp_start[gi] = acc;
+        counts[0] = gi;
+        counts[1] = acc;
+    }
+    __syncthreads();
+    if (live) {
+        const int at = gstart_s[gidx_s[first]] + rank;
+        ent_dst[at] = i;
+        ent_tok[at] = i / k_per_tok;
+    }
+}
 bool valid_span(const void* p, size_t bytes) {
     const auto address = reinterpret_cast<uintptr_t>(p);
     return p && address % alignof(float) == 0 && bytes <= UINTPTR_MAX - address;
@@ -239,6 +317,26 @@ void native_moe_combine_multi_hits(const float* hits, const float* weights, cons
         throw std::invalid_argument("native MoE combine (hits) requires a stream, width, 1..15 experts, tokens");
     combine<true><<<dim3(unsigned((n_embd + 255) / 256), (unsigned) n_tok), 256, 0, static_cast<cudaStream_t>(stream)>>>(
         hits, weights, shared, output, n_embd, int(k));
+    const auto error = cudaGetLastError();
+    if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
+}
+void moe_hit_add(float* parts, const float* hit_out, const int32_t* dst, const int32_t* count, int64_t cap,
+                 int64_t n_embd, void* stream) {
+    if (cap <= 0) return;
+    const unsigned bx = (unsigned) ((n_embd + 255) / 256 < 8 ? (n_embd + 255) / 256 : 8);
+    add_hits_kernel<<<dim3(bx, (unsigned) cap), 256, 0, static_cast<cudaStream_t>(stream)>>>(
+        parts, hit_out, dst, count, (int) n_embd);
+    const auto error = cudaGetLastError();
+    if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
+}
+void moe_group_resident(const int32_t* ids, int n, int k_per_tok, const uint8_t* base, int64_t blob,
+                        unsigned long long* grp_ptr, int32_t* grp_start, int32_t* counts, int32_t* ent_dst,
+                        int32_t* ent_tok, void* stream, const PoolGroupArgs* pool) {
+    if (n < 1 || n > 128)
+        throw std::invalid_argument("moe_group_resident: n must be 1..128");
+    group_resident_kernel<<<1, 128, 0, static_cast<cudaStream_t>(stream)>>>(
+        ids, n, k_per_tok, base, (long long) blob, grp_ptr, grp_start, counts, ent_dst, ent_tok,
+        pool != nullptr ? *pool : PoolGroupArgs{}, pool != nullptr);
     const auto error = cudaGetLastError();
     if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
 }

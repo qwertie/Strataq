@@ -109,8 +109,6 @@ int64_t Prefill::lm_prepare(int64_t n, std::string& why, int64_t cap) {
         return 0;
     }
     if (embd_rows != nullptr) { why = "an image prompt"; return 0; }
-    // features of run_impl this walk does not carry: KVA's approximate late layers (a prompt that wants them takes the chunk-major path, which has it).
-    if (kva_config().on) { why = "STRATA_KVA is on"; return 0; }
     if (stop_at_chunk) { why = "a batch read that yields at chunk boundaries"; return 0; }
     if (force_chunk_ > 0) { why = "a --prefill-pipe plan sets the chunks of this read"; return 0; }   // (left set for run_impl)
 #if STRATA_EXPERT_NIBBLE_BUILT   // the 4-bit expert slots (STRATA_EXPERT_NIBBLE) are gathered for MMQ only by run_impl
@@ -684,15 +682,11 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
             if (fp16_l) {
                 if (j == 0 || ents[j - 1].e != e) {   // the expert's FP16 matrices, once (run_impl's dequant)
                     dq = (dq + 1) % DQ;
-                    if (lay.native) {
-                        const auto& f = lay.fmt[(size_t) l];
-                        strata::kernels::iq_dequant_gu_f16(f.gu_type, blob_dev, blob_dev + f.up_off, f.n_ff, f.n_embd,
-                                                           m.dq_gu[dq], cs, nullptr);
-                        strata::kernels::iq_dequant_f16(f.d_type, blob_dev + f.down_off, f.n_embd * f.n_ff, m.dq_d[dq], cs,
-                                                        nullptr);
-                    } else {
-                        blob_dequant_f16(blob_dev, m.dq_gu[dq], m.dq_d[dq], cs);
-                    }
+                    const auto& f = lay.fmt[(size_t) l];
+                    strata::kernels::iq_dequant_gu_f16(f.gu_type, blob_dev, blob_dev + f.up_off, f.n_ff, f.n_embd,
+                                                       m.dq_gu[dq], cs, nullptr);
+                    strata::kernels::iq_dequant_f16(f.d_type, blob_dev + f.down_off, f.n_embd * f.n_ff, m.dq_d[dq], cs,
+                                                    nullptr);
                     if (stage_of[u] >= 0) {   // the blob is read by the dequant: its ring slot is free
                         gpu::record_event(m.used[stage_of[u]], cs);
                         m.used_of[stage_of[u]] = stage_of[u];
@@ -716,13 +710,9 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
                 core::progress_beat();
                 continue;
             }
-            if (lay.native) {
-                const auto& f = lay.fmt[(size_t) l];
-                mmq::gather_native(blob_dev, blob_dev + f.up_off, mmq_gub / 2, blob_dev + f.down_off, mmq_db,
-                                   m.grp_gu + q * mmq_gub, m.grp_d + q * mmq_db, cs);
-            } else {
-                mmq::gather_strata_q2(blob_dev, N, kFF, m.grp_gu + q * mmq_gub, m.grp_d + q * mmq_db, cs);
-            }
+            const auto& f = lay.fmt[(size_t) l];
+            mmq::gather_native(blob_dev, blob_dev + f.up_off, mmq_gub / 2, blob_dev + f.down_off, mmq_db,
+                               m.grp_gu + q * mmq_gub, m.grp_d + q * mmq_db, cs);
             if (j == last_ent[u] && stage_of[u] >= 0) {   // the blob is read: its ring slot is free
                 gpu::record_event(m.used[stage_of[u]], cs);
                 m.used_of[stage_of[u]] = stage_of[u];

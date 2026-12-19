@@ -389,8 +389,7 @@ bool Model::Impl::gemm(Dev& d, Chunk& c, const x3::Mat& m, const uint16_t* x16, 
     const int cols = std::max(128, (int) std::min<size_t>((size_t) m.n, c.w16_elems / (size_t) m.k) / 128 * 128);
     for (int c0 = 0; c0 < m.n; c0 += cols) {
         const int nc = std::min(cols, m.n - c0);
-        if (m.fmt != 0) gg::rows(nc == m.n ? m : gg::view(m, c0, nc), c.w16, false, d.st);   // (a GGUF's)
-        else x3::reconstruct_rows(nc == m.n ? m : x3::view(m, c0, nc), c.w16, false, d.st);
+        gg::rows(nc == m.n ? m : gg::view(m, c0, nc), c.w16, false, d.st);
 #if defined(STRATA_USE_HIP)
         if (pf && rows >= 64 && ((uintptr_t) x16 & 15u) == 0 &&
             strata_pf_gemm_f16_ld(x16, ldx, c.w16, m.k, y + c0, rows, nc, m.k, ldy, beta, d.st))
@@ -404,78 +403,6 @@ bool Model::Impl::gemm(Dev& d, Chunk& c, const x3::Mat& m, const uint16_t* x16, 
             err = "cublasGemmEx: status " + std::to_string((int) st);
             return false;
         }
-    }
-    return true;
-}
-
-// ---- the busy experts (run_set)
-int Model::Impl::fat_rows() {
-    static const int n = [] {
-        const int v = std::max(0, strata::settings().int_or("ds4-fat-rows", 0));
-        return v > 0 ? std::max(v, 17) : 0;   // (the light kernels take the experts of 16 rows or fewer)
-    }();
-    return n;
-}
-
-bool Model::Impl::fat_ready(Dev& d, Chunk& c, int D, int FF) {
-#if defined(STRATA_USE_HIP)   // (CUDA only: HIP is unmeasured)
-    (void) d, (void) c, (void) D, (void) FF;
-    return false;
-#else
-    if (fat_rows() <= 0 || c.fat_off) return false;
-    if (c.fat_w != nullptr) return true;
-    static const int R = std::max(64, strata::settings().int_or("ds4-fat-piece", 1024));
-    if (cudaSetDevice(d.id) != cudaSuccess || cudaMalloc(&c.fat_w, (size_t) 2 * FF * D * 2) != cudaSuccess ||
-        cudaMalloc(&c.fat_x, (size_t) R * D * 2) != cudaSuccess ||
-        cudaMalloc(&c.fat_gu, (size_t) R * 2 * FF * 4) != cudaSuccess) {
-        cudaGetLastError();
-        std::fprintf(stderr, "ds4: CUDA%d: no VRAM for the busy experts' path (%.0f MB): the tiles take them\n", d.id,
-                     ((double) 2 * FF * D * 2 + (double) R * D * 2 + (double) R * 2 * FF * 4) / 1e6);
-        c.fat_off = true;
-        return false;
-    }
-    c.fat_r = R;
-    std::fprintf(stderr, "ds4: CUDA%d busy experts (%d rows or more) as FP16 GEMMs, %d rows a piece (%.0f MB)\n", d.id,
-                 fat_rows(), R, ((double) 2 * FF * D * 2 + (double) R * D * 2 + (double) R * 2 * FF * 4) / 1e6);
-    return true;
-#endif
-}
-
-bool Model::Impl::fat_gate_up(Chunk& c, const x3::SetArgs& sa, const uint8_t* blob, int row, int n, int a, int D,
-                              int FF, cudaStream_t s, std::string& err) {
-    const int tg = gg::expert_type(sa.lay, 0);
-    if (!gg::iq::f16_rows(tg, blob + sa.lay.trellis[0], D, FF, c.fat_w, D, s) ||
-        !gg::iq::f16_rows(tg, blob + sa.lay.trellis[1], D, FF, c.fat_w + (size_t) FF * D, D, s)) {
-        err = "the busy experts' path: gate / up not decoded";
-        return false;
-    }
-    const float one = 1.0f, zero = 0.0f;
-    for (int p0 = 0; p0 < n; p0 += c.fat_r) {
-        const int np = std::min(c.fat_r, n - p0);
-        gg::iq::gather_f16(c.x16, D, c.row_tok + row + p0, np, D, c.fat_x, s);
-        if (cublasGemmEx(c.blas, CUBLAS_OP_T, CUBLAS_OP_N, 2 * FF, np, D, &one, c.fat_w, CUDA_R_16F, D, c.fat_x,
-                         CUDA_R_16F, D, &zero, c.fat_gu, CUDA_R_32F, 2 * FF, CUBLAS_COMPUTE_32F,
-                         CUBLAS_GEMM_DEFAULT_TENSOR_OP) != CUBLAS_STATUS_SUCCESS) {
-            err = "the busy experts' path: cublasGemmEx (gate / up) failed";
-            return false;
-        }
-        gg::iq::swiglu_f16(c.fat_gu, 2 * FF, np, FF, sa.limit, c.h16 + (size_t) (row - a + p0) * FF, FF, s);
-    }
-    return true;
-}
-
-bool Model::Impl::fat_down(Chunk& c, const x3::SetArgs& sa, const uint8_t* blob, int lr0, int n, int D, int FF,
-                           cudaStream_t s, std::string& err) {
-    if (!gg::iq::f16_rows(gg::expert_type(sa.lay, 2), blob + sa.lay.trellis[2], FF, D, c.fat_w, FF, s)) {
-        err = "the busy experts' path: down not decoded";
-        return false;
-    }
-    const float one = 1.0f, zero = 0.0f;
-    if (cublasGemmEx(c.blas, CUBLAS_OP_T, CUBLAS_OP_N, D, n, FF, &one, c.fat_w, CUDA_R_16F, FF,
-                     c.h16 + (size_t) lr0 * FF, CUDA_R_16F, FF, &zero, c.y + (size_t) lr0 * D, CUDA_R_32F, D,
-                     CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP) != CUBLAS_STATUS_SUCCESS) {
-        err = "the busy experts' path: cublasGemmEx (down) failed";
-        return false;
     }
     return true;
 }
@@ -512,19 +439,11 @@ bool Model::Impl::stream_expert(const Layer& l, int m, int e, uint8_t* dst, cuda
         return gpu::copy_async(d0, s0, n, cudaMemcpyHostToDevice, cs) == cudaSuccess;
     };
     bool ok = true;
-    if (l.lay.fmt == gg::kFmtMXFP4) {   // the blob
-        if (src != nullptr)
-            ok = cp(dst, src, l.blob);
-        else
-            for (int r = 0; r < 3; ++r)
-                ok = ok && cp(dst + l.lay.trellis[r], mx_mat(l, e, r), mx_part_bytes(l, r));
-    } else {   // the whole expert in exllamav3's layout, its pieces at piece_src's offsets
-        const uint8_t* p = src != nullptr ? src : file_part(l, e);
+    if (src != nullptr)
+        ok = cp(dst, src, l.blob);
+    else
         for (int r = 0; r < 3; ++r)
-            ok = ok && cp(dst + l.lay.trellis[r], p + l.piece_src[r][0], l.piece_bytes[r][0]) &&
-                 cp(dst + l.lay.suh[r], p + l.piece_src[r][1], (size_t) l.hl.k[r] * 2) &&
-                 cp(dst + l.lay.svh[r], p + l.piece_src[r][2], (size_t) l.hl.n[r] * 2);
-    }
+            ok = ok && cp(dst + l.lay.trellis[r], mx_mat(l, e, r), mx_part_bytes(l, r));
     if (ok)
         strata::core::count_gpu_traffic(devs[(size_t) member(l, m).dev].id, unit(member(l, m)),
                                         0, m == 0 ? 1 : 0);
@@ -564,14 +483,9 @@ void Model::Impl::read_ahead(const Streamer& S, int di, const std::atomic<bool>&
         if (l0.dev == di)
             for (int i = 0; i < bt.n; ++i) {
                 const int e = l0.host_list[(size_t) (bt.j0 + i)];
-                if (l0.lay.fmt == gg::kFmtMXFP4) {
-                    for (int r = 0; r < 3; ++r)
-                        platform::advise(pk.fds[(size_t) l0.mx_file[r]], (l0.mx_off[r] + (uint64_t) e * l0.mx_stride[r]), mx_part_bytes(l0, r), true);
-                    nb += (double) l0.blob;
-                    continue;
-                }
-                platform::advise(pk.fds[(size_t) l0.region_file[(size_t) e]], l0.region_off[(size_t) e], l0.region_bytes[(size_t) e], true);
-                nb += (double) l0.region_bytes[(size_t) e];
+                for (int r = 0; r < 3; ++r)
+                    platform::advise(pk.fds[(size_t) l0.mx_file[r]], (l0.mx_off[r] + (uint64_t) e * l0.mx_stride[r]), mx_part_bytes(l0, r), true);
+                nb += (double) l0.blob;
             }
         issued.push_back({q++, nb});
         ahead += nb;
@@ -607,10 +521,7 @@ bool Model::Impl::copy_ahead(Chunk& c, Streamer& S, int di, std::string& err) {
             c.readers->run(bt.n, [&](int i) {
                 if (!picked(i)) return;   // (an expert no row of the chunk routed to)
                 const int e = l0.host_list[(size_t) (bt.j0 + i)];
-                if (l0.lay.fmt == gg::kFmtMXFP4 ? !read_mx_file(l0, e, sb + (size_t) i * c.stage_stride)
-                                                : !pk.read_at(l0.region_file[(size_t) e], l0.region_off[(size_t) e],
-                                                              l0.region_bytes[(size_t) e],
-                                                              sb + (size_t) i * c.stage_stride))
+                if (!read_mx_file(l0, e, sb + (size_t) i * c.stage_stride))
                     bad.store(true);
             });
             c.dbg_stage_ms += now_ms() - t_st;
@@ -959,24 +870,6 @@ bool Model::Impl::run_set(Dev& d, Chunk& c, const Layer& l, const uint8_t* wbase
             // gate / up read the layer's F16 copy of the activations (the same rounding the tiles make for their
             // shared tile): with 18-36 column blocks an expert the F32 rows were read that many times
             sa.x16 = strata::ds4::gate_up_x16_default(defaults_026()) ? c.x16 : nullptr;
-            // the busy experts (STRATA_DS4_FAT_ROWS=N: those of N rows or more): their weights decoded to FP16 once and
-            // multiplied by the library's GEMM - the tiles decode an expert's weights again for every 64 of its rows
-            std::vector<int> fat;
-            if (sa.lay.fmt == gg::kFmtMXFP4 && !gg::mx_experts(sa.lay) && D % 256 == 0 && FF % 256 == 0 &&
-                gg::expert_type(sa.lay, 1) == gg::expert_type(sa.lay, 0) &&
-                gg::iq::f16_rows_ok(gg::expert_type(sa.lay, 0)) && gg::iq::f16_rows_ok(gg::expert_type(sa.lay, 2)) &&
-                fat_ready(d, c, D, FF)) {
-                int rest = 0;
-                for (int i = i0; i < j; ++i) {
-                    const int r = b[i + 1] - b[i];
-                    if (r >= fat_rows()) fat.push_back(i);
-                    else rest = std::max(rest, r);
-                }
-                if (!fat.empty()) {
-                    sa.skip_ge = fat_rows();
-                    sa.max_rows = rest;
-                }
-            }
             EkMark ek{};
             const bool ekp = prof_chunk;
             if (ekp) {
@@ -993,23 +886,9 @@ bool Model::Impl::run_set(Dev& d, Chunk& c, const Layer& l, const uint8_t* wbase
                 cudaGetDevice(&ek.dev);
                 gpu::record_event(ek.e0, d.st);
             }
-            if (sa.lay.fmt == gg::kFmtMXFP4) {
-                gg::set_gate_up(sa, c.x, D, c.row_tok + a, c.h16, FF, d.st);
-                for (const int i : fat)
-                    if (!fat_gate_up(c, sa, sa.wbase + (size_t) (i - i0) * stride, b[i], b[i + 1] - b[i], a, D, FF,
-                                     d.st, err))
-                        return false;
-                if (ekp) gpu::record_event(ek.e1, d.st);
-                gg::set_down(sa, c.h16, FF, c.y, D, d.st);
-                for (const int i : fat)
-                    if (!fat_down(c, sa, sa.wbase + (size_t) (i - i0) * stride, b[i] - a, b[i + 1] - b[i], D, FF,
-                                  d.st, err))
-                        return false;
-            } else {
-                x3::set_gate_up(sa, c.x, D, c.row_tok + a, c.h16, FF, d.st);
-                if (ekp) gpu::record_event(ek.e1, d.st);
-                x3::set_down(sa, c.h16, FF, c.y, D, d.st);
-            }
+            gg::set_gate_up(sa, c.x, D, c.row_tok + a, c.h16, FF, d.st);
+            if (ekp) gpu::record_event(ek.e1, d.st);
+            gg::set_down(sa, c.h16, FF, c.y, D, d.st);
             if (ekp) {
                 gpu::record_event(ek.e2, d.st);
                 std::lock_guard<std::mutex> lk(prof_mu);
@@ -1569,12 +1448,6 @@ bool Model::Impl::run_dev_layers(int di, const Run& run, std::string& err) {
                 CK(gpu::copy_async(c.emb, c.emb_host[slot], (size_t) T * D * 2, cudaMemcpyHostToDevice, s));
                 CK(gpu::record_event(c.emb_ev[slot], s));
                 embed(c.emb, T, c.h, D, H, s);
-                if (ds4_dbg("ds4-dbg-emb")) {
-                    float *hp = c.h;
-                    float hh[4] = {0,0,0,0};
-                    gpu::copy(hh, hp, sizeof(hh), cudaMemcpyDeviceToHost);
-                    std::fprintf(stderr, "DBG at embed site %d: h[0..3] = %g %g %g %g\n", __LINE__, hh[0], hh[1], hh[2], hh[3]);
-                }
                 init_pre(c.pre, T, s);
             } else {   // or its state after the layer before
                 const Xfer x = chunk_xfer(c.lm_state + (size_t) k * hb, c, T, false);
@@ -1766,12 +1639,6 @@ bool Model::Impl::run_dev_chunks(int di, const Run& run, std::string& err) {
                     CK(gpu::copy_async(c.emb, c.emb_host[slot], (size_t) T * D * 2, cudaMemcpyHostToDevice, s));
                     CK(gpu::record_event(c.emb_ev[slot], s));
                     embed(c.emb, T, c.h, D, H, s);
-                    if (ds4_dbg("ds4-dbg-emb")) {
-                        float *hp = c.h;
-                        float hh[4] = {0,0,0,0};
-                        gpu::copy(hh, hp, sizeof(hh), cudaMemcpyDeviceToHost);
-                        std::fprintf(stderr, "DBG at embed site %d: h[0..3] = %g %g %g %g\n", __LINE__, hh[0], hh[1], hh[2], hh[3]);
-                    }
                     init_pre(c.pre, T, s);
                 } else {
                     Chunk& a = *chunks[(size_t) L[(size_t) il - 1].dev];
@@ -2257,7 +2124,6 @@ bool Model::feed(const int* tokens, int n, int logits_rows, std::string& err, in
     Impl& p = *p_;
     p.halted = false;
     p.fed_n = n;
-    if (ds4_dbg("ds4-dbg-chunk")) std::fprintf(stderr, "feed n %d chunk %d chunk_min %d\n", n, p.chunk, p.chunk_min);
     return p.can_chunk(n, logits_rows) ? p.forward_chunks(tokens, n, logits_rows, err, -1, after)
                                        : p.feed_windows(tokens, n, logits_rows, err);
 }

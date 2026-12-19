@@ -53,8 +53,6 @@ bool ple_native_postops_enabled();
 ///   norm_key/query/conv      F32 [hc_dim], NO (1+w) folding - `ref/gdn.py` records the same for `ssm_norm`
 ///   conv1d_f16               `ple_conv1d.weight` F16, GGML-NATIVE `kW[k + kern*c]`
 struct PleWeights {
-    const uint8_t* key_codes = nullptr;    // hc_dim * (n_embd/4) bytes
-    const float* key_scales = nullptr;     // hc_dim * (n_embd/64) floats
     const uint16_t* value_bf16 = nullptr;  // n_embd * n_embd
     const float* norm_key = nullptr;       // hc_dim
     const float* norm_query = nullptr;     // hc_dim

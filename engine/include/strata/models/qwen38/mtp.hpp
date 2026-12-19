@@ -56,12 +56,10 @@ public:
     /// Call before the VRAM expert tier is sized: this takes ~0.9 GB.
     bool load(const std::string& rt_dir, const ModelGeometry& g, SessionState& ss, int max_t, std::string& err,
               int64_t window = 32768, const MtpDrafter* shared = nullptr);
-    /// How a drafter folder stores each routed expert in its experts.bin: as a blob of Strata's Q2_0 form (Flash-Next's
-    /// drafter), or, when the folder's experts.txt says `format native`, as the GGUF's own gate, up and down rows
-    /// (the app's drafter of a model whose GGUF holds its MTP block, such as Qwen4-35B-A3B).
+    /// How a drafter folder stores each routed expert in its experts.bin: native GGUF gate, up and down rows
+    /// described by experts.txt (`format native`).
     struct ExpertForm {
-        bool native = false;
-        strata::kernels::NativeExpertLayout layout;   ///< the blob's formats and offsets (native only)
+        strata::kernels::NativeExpertLayout layout;   ///< the blob's formats and offsets
         uint64_t blob_bytes = 0;                       ///< one expert's bytes in experts.bin
     };
     /// Reads how the drafter folder `rt_dir` stores its experts, for a model of geometry `g`.  False (with `err`) when
@@ -171,17 +169,12 @@ public:
     /// block reads the normed hidden state).  Null with hyper-connections.
     const float* model_norm() const { return model_norm_; }
     QsaState& kv_state_rw() { return st_; }
-    /// The first cell whose K/V the draft layer can still read: the window's start for this prompt, and never below
-    /// the KVA floor (cells built from approximated rows are not read, so they are not built either).
+    /// The first cell whose K/V the draft layer can still read: the window's start for this prompt.
     int64_t first_needed() const {
-        const int64_t w = (window_ > 0 && prompt_len_ > 0) ? prompt_len_ - window_ - 64 : 0;
-        return std::max<int64_t>(w, cell_floor_);
+        return (window_ > 0 && prompt_len_ > 0) ? std::max<int64_t>(0, prompt_len_ - window_ - 64) : 0;
     }
     /// The cells the draft layer attends to (0 = every cell), as load() settled it.
     int64_t window() const { return window_; }
-    /// KVA: call before load().  The draft layer's attention then reads its cell range through a floor, which stays 0
-    /// (the plain window, cell for cell) until set_cell_floor() raises it.  Off (the default): the code is 0.2.6's.
-    void enable_cell_floor(bool on) { floor_on_ = on; }
     int device() const { return device_; }
     bool idle(std::string& err) {
         if (cs_ && gpu::synchronize_stream(cs_) != cudaSuccess) { err = "mtp: its stream failed"; return false; }
@@ -323,9 +316,6 @@ private:
     int64_t n_dvocab_ = 0;
     std::string rt_dir_;
     int64_t window_ = 0;        // attention over the last window_ cells (0 = every cell)
-    int64_t cell_floor_ = 0;    // KVA: no draft cell below this one is read or built (set_cell_floor)
-    bool floor_on_ = false;     // enable_cell_floor: the attention goes through window_ids_floor
-    int32_t *h_floor_ = nullptr, *m_floor_ = nullptr;   // the floor, mapped: the kernel reads it when it runs
     int64_t prompt_len_ = 0;
     const int32_t* rr_res_ = nullptr;
     float rr_margin_ = 0.0f;
@@ -350,7 +340,6 @@ private:
     uint8_t* hit_xq_ = nullptr;
     unsigned long long* grp_ptr_ = nullptr;
     int32_t *grp_start_ = nullptr, *grp_counts_ = nullptr;
-    float* hit_xs_ = nullptr;
     void* hit_scratch_ = nullptr;
     float* sh_scratch_ = nullptr;
     uint16_t* x_bf16_ = nullptr;

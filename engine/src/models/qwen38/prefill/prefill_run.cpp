@@ -57,123 +57,6 @@ inline int64_t hc_upmix_min_t() {
 }
 // one MMQ product range: experts [a, b) of the layer's order, and its relative bounds' offset in the bounds table
 struct MoeRange { int32_t a, b, rel; };
-
-// ---- KVA (STRATA_KVA, research): the capture and oracle taps of the late layers' block inputs ---------------
-//
-// A capture run writes, for every layer at or after the split and every chunk, the chunk's multi-stream residual
-// R [T, hc*n_embd] as it ENTERS the layer - exactly the vector a projector would have to produce.  One file per
-// layer (`L<layer>.bin`), rows in position order, bf16 (fp32 with STRATA_KVA_CAPTURE_FP32, for parity runs): a
-// reader seeks straight to a position.  The oracle mode replays such a file in place of a projector, which is how
-// the state-only path is checked against the full one before any weights are fitted.
-struct KvaTap {
-    std::string dir;
-    bool fp32 = false;
-    std::vector<std::FILE*> f;      // one per layer, opened on first use
-    std::vector<int64_t> next_pos;  // where the next record must start (0: nothing written yet)
-    std::vector<float> host;        // one chunk's rows, fp32
-    std::vector<uint16_t> bf;       // their bf16 image
-    std::string err;
-
-    bool open(const std::string& d, bool is_fp32) {
-        dir = d;
-        fp32 = is_fp32;
-        f.assign(128, nullptr);
-        next_pos.assign(128, 0);
-        return true;
-    }
-    void close() {
-        for (std::FILE*& p : f) { if (p != nullptr) std::fclose(p); p = nullptr; }
-    }
-    /// A new cold read starts: a capture file holds one prompt's rows, so every layer starts over.
-    void begin_prompt() {
-        close();
-        if (next_pos.empty()) next_pos.assign(f.size(), 0);
-        for (int64_t& p : next_pos) p = 0;
-    }
-    std::string path(int64_t layer) const { return dir + "/L" + std::to_string((long long) layer) + ".bin"; }
-
-    /// The chunk's rows of `layer` from the device residual `R` - a capture.
-    bool write(int64_t layer, const float* R, int64_t T, int64_t p0, int64_t D, cudaStream_t cs) {
-        if (layer < 0 || layer >= (int64_t) f.size()) { err = "kva capture: layer out of range"; return false; }
-        if (next_pos[(size_t) layer] != p0) {
-            err = "kva capture: layer " + std::to_string((long long) layer) + " expects position " +
-                  std::to_string((long long) next_pos[(size_t) layer]) + ", got " + std::to_string((long long) p0) +
-                  " (a capture needs one cold, in-order read)";
-            return false;
-        }
-        host.resize((size_t) T * D);
-        if (gpu::copy_async(host.data(), R, (size_t) T * D * 4, cudaMemcpyDeviceToHost, cs) != cudaSuccess ||
-            gpu::synchronize_stream(cs) != cudaSuccess) {
-            err = "kva capture: the residual copy failed";
-            return false;
-        }
-        std::FILE*& p = f[(size_t) layer];
-        if (p == nullptr) {
-            p = std::fopen(path(layer).c_str(), "wb");
-            if (p == nullptr) { err = "kva capture: cannot write " + path(layer); return false; }
-        }
-        if (fp32) {
-            std::fwrite(host.data(), 4, (size_t) T * D, p);
-        } else {
-            bf.resize((size_t) T * D);
-            for (size_t i = 0; i < bf.size(); ++i) {   // round to nearest even, as STRATA_PREFILL_DUMP_R_ALL does
-                uint32_t u;
-                std::memcpy(&u, &host[i], 4);
-                u += 0x7fffu + ((u >> 16) & 1u);
-                bf[i] = (uint16_t) (u >> 16);
-            }
-            std::fwrite(bf.data(), 2, bf.size(), p);
-        }
-        std::fflush(p);
-        next_pos[(size_t) layer] = p0 + T;
-        return true;
-    }
-
-    /// The chunk's rows of `layer` into the device residual `R` - an oracle replay.
-    bool read(int64_t layer, float* R, int64_t T, int64_t p0, int64_t D, cudaStream_t cs) {
-        if (layer < 0 || layer >= (int64_t) f.size()) { err = "kva oracle: layer out of range"; return false; }
-        std::FILE*& p = f[(size_t) layer];
-        if (p == nullptr) {
-            p = std::fopen(path(layer).c_str(), "rb");
-            if (p == nullptr) { err = "kva oracle: cannot read " + path(layer); return false; }
-        }
-        const int64_t n = T * D;
-        const int64_t esz = fp32 ? 4 : 2;
-        const long long off = (long long) ((int64_t) p0 * D * esz);
-#if defined(_WIN32)
-        const bool seek_ok = _fseeki64(p, off, SEEK_SET) == 0;
-#else
-        const bool seek_ok = fseeko(p, (off_t) off, SEEK_SET) == 0;
-#endif
-        if (!seek_ok) { err = "kva oracle: cannot seek " + path(layer); return false; }
-        host.resize((size_t) n);
-        if (fp32) {
-            const size_t got = std::fread(host.data(), 4, (size_t) n, p);
-            if (got != (size_t) n) {
-                err = "kva oracle: short read of " + path(layer) + " at position " + std::to_string((long long) p0) +
-                      ": wanted " + std::to_string((long long) n) + " values, got " + std::to_string((long long) got);
-                return false;
-            }
-        } else {
-            bf.resize((size_t) n);
-            const size_t got = std::fread(bf.data(), 2, (size_t) n, p);
-            if (got != (size_t) n) {
-                err = "kva oracle: short read of " + path(layer) + " at position " + std::to_string((long long) p0) +
-                      ": wanted " + std::to_string((long long) n) + " values, got " + std::to_string((long long) got);
-                return false;
-            }
-            for (size_t i = 0; i < bf.size(); ++i) {   // bf16 -> fp32: the top half, exactly
-                const uint32_t u = (uint32_t) bf[i] << 16;
-                std::memcpy(&host[i], &u, 4);
-            }
-        }
-        if (gpu::copy_async(R, host.data(), (size_t) n * 4, cudaMemcpyHostToDevice, cs) != cudaSuccess) {
-            err = "kva oracle: the upload failed";
-            return false;
-        }
-        return true;
-    }
-};
 }  // namespace
 
 bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::string& err) {
@@ -191,34 +74,6 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
     core::SessionState& ss = *m.ss;
     const auto t_start = Clock::now();
     const int64_t LB = stage_lb_, LE = stage_le_;
-    // STRATA_KVA: the approximate-prefix plan of this run, if it qualifies (a cold read of one long prompt, one
-    // stage, no capture).  Positions [0, kva_frontier) are approximated in the layers at and after the split.
-    const KvaConfig& kva = kva_config();
-    const KvaEngine& kva_eng = kva_engine();
-    const int64_t kva_suffix = kva.effective_suffix();
-    bool kva_routine = false;
-    const char* kva_why_not = kva.decline(kva_eng, pos0, n, LB, LE < 0 ? -1 : LE, (int64_t) g.n_layers,
-                                          embd_rows != nullptr, &kva_routine,
-                                          g.n_layers != 48 || g.n_expert != 512);
-    if (kva_why_not == nullptr && (g.n_layers != 48 || g.n_expert != 512)) {
-        // STRATA_KVA_ANY_MODEL=1 (research): allowed on a shape KVA was not measured on, with a warning once
-        static std::atomic<bool> warned{false};
-        if (!warned.exchange(true))
-            std::fprintf(stderr, "strata prefill: WARNING: STRATA_KVA_ANY_MODEL=1: KVA was only measured on Qwen3.8-Flash-Next "
-                                 "(48 layers, 512 experts); this model has %lld layers and %lld experts\n",
-                         (long long) g.n_layers, (long long) g.n_expert);
-    }
-    const bool kva_run = kva_why_not == nullptr;
-    const int64_t kva_split = std::min<int64_t>(std::max<int64_t>(kva.split, 1), g.n_layers);
-    const int64_t kva_frontier = std::max<int64_t>(0, n - kva_suffix);
-    static KvaTap kva_capture;   // process-wide: one cold read at a time, so the per-layer position is enough
-    static KvaTap kva_oracle;
-    int64_t kva_positions = 0, kva_chunks = 0;   // what actually took the approximate path (diagnostics)
-    kva_floor_ = 0;   // this run's: raised below as chunks are approximated
-    if (kva.capture && kva_capture.f.empty()) kva_capture.open(kva.capture_dir, kva.capture_fp32);
-    if (kva.capture && pos0 == 0 && hand_in_ == nullptr) kva_capture.begin_prompt();   // one prompt per capture
-    if (kva_run && kva.mode == KvaConfig::Mode::Oracle && kva_oracle.f.empty())
-        kva_oracle.open(kva.oracle_dir, kva.oracle_fp32);
     // The direct successor's future lives on the Prefill object. Intermediate
     // stages therefore do not drain the complete remaining GPU chain here.
     double host_sync_ms = 0, host_chunk_ms = 0, host_setup_ms = 0;   // STRATA_PREFILL_TIMING: the host's share
@@ -320,14 +175,6 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
             std::fflush(stderr);
         }
         const int64_t T = std::min(C, n - c0), p0 = pos0 + c0;
-        // STRATA_KVA: this chunk is approximated in the layers at and after the split when its last position is
-        // before the request's full-computation suffix; a chunk in the suffix runs the ordinary path everywhere.
-        const bool kva_approx = kva_run && (p0 + T <= kva_frontier);
-        if (kva_approx) {
-            kva_positions += T;
-            ++kva_chunks;
-            kva_floor_ = p0 + T;   // the chunks are a prefix of the run: this is the first position with real rows
-        }
         core::progress_at("reading the prompt (batched): preparing the chunk from token", p0);   // #251
         ++stats_.chunks;
         pt.mark(kPfStart, cs);
@@ -573,17 +420,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
         if (stream_all) {
             seq_start.assign((size_t) g.n_layers + 1, 0);
             std::vector<Stager::Job> js;
-            // STRATA_KVA: a layer that will not run its MoE half must not queue expert transfers either - the
-            // transfer plan is where the avoidable cost lives (the research handoff's "expert transfers must be
-            // skipped too").  `kva_skips_layer` is the one place the two conditions meet.
-            auto kva_skips_layer = [&](int64_t l) {
-                return kva_approx && l >= kva_split &&
-                       (kva.only == KvaConfig::Only::All ||
-                        (kva.only == KvaConfig::Only::Gdn) == !core::is_qsa_layer(g, l));
-            };
             for (int64_t l = LB; l < LE; ++l) {
                 seq_start[(size_t) l] = seq.size();
-                if (kva_skips_layer(l)) continue;   // no transfer for a layer whose MoE half is skipped
                 for (int32_t e = 0; e < m.g->n_expert; ++e) {
                     if (holds(l, e))
                         continue;
@@ -818,17 +656,6 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
             if (l > LB) pf_step("reading the prompt (batched, step sync): the experts and the rest of layer", l - 1);
             core::progress_at("reading the prompt (batched): layer", l, p0);   // #251: a stall names layer and chunk
             const core::LayerView v(*m.wt, l);
-            // STRATA_KVA: `kva_layer` means this layer's output has no consumer left for this chunk, so only its
-            // state advances; `kva_subst` means the block input itself is replayed from a capture (oracle mode).
-            const bool kva_layer = kva_approx && l >= kva_split &&
-                                   (kva.only == KvaConfig::Only::All ||
-                                    (kva.only == KvaConfig::Only::Gdn) == !core::is_qsa_layer(g, l));
-            // STRATA_KVA_SKIP=moe: the layer's attention half (GDN or QSA, outputs included) runs in full and only the MoE
-            // half is skipped; `kva_state_only` is the default form, where only the state advances
-            const bool kva_moe_only = kva_layer && kva.skip == KvaConfig::Skip::Moe;
-            const bool kva_state_only = kva_layer && !kva_moe_only;
-            const bool kva_subst = kva_layer && kva.mode == KvaConfig::Mode::Oracle;
-            const bool kva_cap_layer = kva.capture && LB == 0 && (LE < 0 || LE == g.n_layers) && l >= kva_split;
             if (l == std::max<int64_t>(LB, 1)) {   // the PLE rows, read from layer 1 on (a wait for the SSD read of the first chunk lands on "ple")
                 pt.mark(kPfPle, cs);
                 if (!ple_land()) return false;
@@ -888,23 +715,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                 }
                 stats_.ms_ple += ms_since(tp);
             }
-            // STRATA_KVA: the capture and the oracle hook the residual ENTERING the layer - the vector a projector
-            // has to produce for it.  A capture run is an ordinary full read; the oracle replaces the input.
-            if (kva_cap_layer && !kva_capture.write(l, m.R, T, p0, D, cs)) { err = kva_capture.err; return false; }
-            if (kva_subst) {
-                if (!kva_oracle.read(l, m.R, T, p0, D, cs)) { err = kva_oracle.err; return false; }
-                normed = false;   // the previous half's norm of R is stale once the input is replaced
-            }
             for (int half = 0; half < 2; ++half) {
-                if (kva_moe_only && half == 1) {
-                    // KVA moe-skip: the attention half wrote its output into R; this layer's MoE half has no consumer
-                    // left for an approximated chunk, so it (and its expert transfers) is skipped.  R is not normed for
-                    // it (the write after the attention half normed it with this layer's FFN weights).
-                    normed = false;
-                    consumed = std::max(consumed, seq_start[(size_t) l + 1]);
-                    give_back(consumed);
-                    break;
-                }
                 // ---- the residual read of this half
                 // the xn16 token stride of this chunk (the writers of both halves and of the fused write-backs use it)
                 const int64_t ldx = hc_pad() && T >= std::max<int64_t>(pf_switch_min_t(), 64) && !gr_unfused() &&
@@ -1009,11 +820,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     float* state = ss.gdn_state + (size_t) (gdn_index - ss.gdn_ord0) * gdn_floats;
                     float* conv = state + (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size;
                     if (!native_proj(m.gemm, wqkv, m.mixed_h, m.qkv, T, v.name("attn_qkv.weight"), err)) return false;
-                    // KVA: the gate projection feeds only the output normalization, which a state-only layer skips
-                    // (STRATA_KVA_GDN_NORM=1 keeps the full recurrence as the A/B control for the state-only one)
-                    static const bool kva_gdn_norm = strata::settings().is_on("kva-gdn-norm", false);
-                    if ((!kva_state_only || kva_gdn_norm) &&
-                        !native_proj(m.gemm, wg, m.mixed_h, m.z, T, v.name("attn_gate.weight"), err)) return false;
+                    if (!native_proj(m.gemm, wg, m.mixed_h, m.z, T, v.name("attn_gate.weight"), err)) return false;
                     if (!bf16_proj(m.gemm, wa, m.mixed_bf, m.ab, T, v.name("ssm_alpha.weight"), err, 2 * HV, m.mixed_bf_lo)) return false;
                     if (!bf16_proj(m.gemm, wb, m.mixed_bf, m.ab + HV, T, v.name("ssm_beta.weight"), err, 2 * HV, m.mixed_bf_lo)) return false;
                     pt.mark(kPfGdnConv, cs);   // "gdn" is the projections in; the rest on their own lines
@@ -1022,30 +829,19 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     bool fused_gdn = false;
 #if defined(STRATA_USE_HIP)
                     // gfx12, STRATA_GDN_CHUNKED=1: conv and recurrence together, the conv output as FP16 (their time then shows in "gdn conv+gates")
-                    if (!kva_state_only)
-                        fused_gdn = gdn_conv_recurrence_fused(conv, m.qkv, (const float*) wc->data, m.hbuf, state, m.gate, m.beta, m.z,
-                                                              (const float*) wnm->data, EPS, EPS, g.gdn_out_gate(), m.y,
-                                                              m.y_h, T, m.cs, ld_y);
+                    fused_gdn = gdn_conv_recurrence_fused(conv, m.qkv, (const float*) wc->data, m.hbuf, state, m.gate, m.beta, m.z,
+                                                          (const float*) wnm->data, EPS, EPS, g.gdn_out_gate(), m.y,
+                                                          m.y_h, T, m.cs, ld_y);
 #endif
-                    if (!fused_gdn) gdn_conv(conv, m.qkv, (const float*) wc->data, m.hbuf, T, EPS, m.cs);
+                    if (!fused_gdn)
+                        gdn_conv(conv, m.qkv, (const float*) wc->data, m.hbuf, T, EPS, m.cs);
                     pt.mark(kPfGdnRec, cs);
-                    if (fused_gdn) {
-                    } else if (kva_state_only && !kva_gdn_norm)   // KVA: the recurrence without the output normalization
-                        gdn_recurrence_state_only(state, m.hbuf, m.gate, m.beta, m.y, T, m.cs);
-                    else
+                    if (!fused_gdn)
                         gdn_recurrence(state, m.hbuf, m.gate, m.beta, m.z, (const float*) wnm->data, EPS,
                                        g.gdn_out_gate(), m.y, m.y_h, T, m.cs, ld_y);
                     pt.mark(kPfGdnOut, cs);
-                    if (!kva_state_only)   // KVA: the out projection feeds only the residual write and the MoE half
-                        if (!native_proj(m.gemm, wo, m.y_h, m.bo, T, v.name("ssm_out.weight"), err, 0, ld_y)) return false;
+                    if (!native_proj(m.gemm, wo, m.y_h, m.bo, T, v.name("ssm_out.weight"), err, 0, ld_y)) return false;
                     ++gdn_index;
-                    if (kva_state_only) {
-                        // the layer consumed no expert: its stream entries must still be released, or the issuer
-                        // thread fills the ring and the next fully computed layer waits for a copy that never comes
-                        consumed = std::max(consumed, seq_start[(size_t) l + 1]);
-                        give_back(consumed);
-                        break;   // state advanced: no gated residual write, no MoE half of this layer
-                    }
                 } else if (half == 0) {
                     // ======================= QSA =======================
                     const core::QsaState& st = ss.qsa_states[qsa_index];
@@ -1062,11 +858,10 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     pt.mark(kPfQsa, cs);
                     if (!native_proj(m.gemm, wk, m.mixed_h, m.Kc, T, v.name("attn_k.weight"), err)) return false;
                     if (!native_proj(m.gemm, wv, m.mixed_h, m.Vc, T, v.name("attn_v.weight"), err)) return false;
-                    // KVA: the query projections have no consumer when only the KV/indexer state advances
-                    if (!kva_state_only && !native_proj(m.gemm, wq, m.mixed_h, m.Qf, T, v.name("attn_q.weight"), err)) return false;
+                    if (!native_proj(m.gemm, wq, m.mixed_h, m.Qf, T, v.name("attn_q.weight"), err)) return false;
                     pt.mark(kPfQsaIdxG, cs);   // STRATA_PREFILL_TIMING: "qsa proj" is the k, v and q projections
                     if (ix && !bf16_proj(m.gemm, wik, m.mixed_bf, m.idx_raw, T, v.name("indexer.k_proj.weight"), err, 0, m.mixed_bf_lo)) return false;
-                    if (ix && !kva_state_only && !bf16_proj(m.gemm, wiq, m.mixed_bf, m.q_idx, T, v.name("indexer.q_proj.weight"), err, 0, m.mixed_bf_lo)) return false;
+                    if (ix && !bf16_proj(m.gemm, wiq, m.mixed_bf, m.q_idx, T, v.name("indexer.q_proj.weight"), err, 0, m.mixed_bf_lo)) return false;
                     pt.mark(kPfQsaPrep, cs);
                     if (qsa_fuse_nr()) {
                         rms_rope_rows(m.Kc, kKvW, kHeadDim, m.Kc, kKvW, (const float*) wkn->data, T, kNKv, kHeadDim, EPS, p0, strata::kernels::rope_scaling(), m.cs);
@@ -1169,17 +964,6 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                                                        strata::kernels::rope_scaling(), m.cs);
                         }
                     } catch (const std::exception& e) { err = std::string("prefill indexer: ") + e.what(); return false; }
-                    // KVA: the KV pages and the indexer's keys/pool are complete for this chunk.  Nothing that
-                    // reads them (query side, selection, attention, output projection, the MoE half) has a
-                    // consumer left, so the layer ends here.
-                    if (kva_state_only) {
-                        ++qsa_index;
-                        if (!kv_prefetch_after(l + 1, qsa_index)) return false;
-                        // no expert is consumed here: release the stream entries so the issuer cannot stall
-                        consumed = std::max(consumed, seq_start[(size_t) l + 1]);
-                        give_back(consumed);
-                        break;
-                    }
                     pt.mark(kPfQsaSel, cs);
                     // the indexer's top-k cells in m.sel_ids; null without an indexer (attention reads all cells)
                     bool sel_ok = true;
@@ -1527,10 +1311,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     // --peer-device: MMQ only, as fused_ring() sized the ring and the buffers for it
                     const bool no_peer = !core::peer_portable();
                     const bool fused_only = mmq_plan().any && mmq_plan().fo[(size_t) l];
-                    const bool fused_nat = (use_mmq || fused_only) && stream_all && no_peer && lay.native && !had_gu && !had_d &&
-                                           fused::native_supported(mmq_gt, mmq_dt, N, kFF);
-                    const bool fused_l = (use_mmq && stream_all && no_peer && !lay.native && fused::enabled(N, kFF)) ||
-                                         fused_nat;
+                    const bool fused_l = (use_mmq || fused_only) && stream_all && no_peer && lay.native && !had_gu && !had_d &&
+                                         fused::native_supported(mmq_gt, mmq_dt, N, kFF);
                     bool dm16_used = false;   // STRATA_PF_DM16: this layer's down rows are FP16 (fused::dm_f16_used() after the experts)
                     if (m.group_cap > 0 && (fused_l || !use_mmq)) {   // GU / H / Hq are one group's size
                         err = "prefill: STRATA_PF_GROUP_SCRATCH needs MMQ on every layer (a layer took the fused or FP16 path)";
@@ -1593,8 +1375,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         }
                         pt.mark(kPfGather, cs);
                         // the layer's input to int8 once per token; the rows of each expert from the router's ids
-                        if (fused_nat) fused::quantize_act_native(m.mixed, T, N, m.Xq, m.cs);
-                        else fused::quantize_act(m.mixed, T, N, m.Xq, m.cs);
+                        fused::quantize_act_native(m.mixed, T, N, m.Xq, m.cs);
                         fused::group(m.ids, T * K, (int) K, (int) m.g->n_expert, m.GU, m.slot_dev, m.src_dev, m.cs);
                         // launches over the experts in id order, each at most kMaxBatch experts (STRATA_PF_BATCH: below)
                         // of which at most a third of the ring streamed: the next batch's blobs arrive while one computes.
@@ -1610,7 +1391,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             const int n = strata::settings().int_or("pf-batch", 0);
                             return n > 0 ? std::min(n, fused::kBatchRoom) : fused::kMaxBatch;
                         }();
-                        const bool wide = fused_nat && pf_batch > fused::kMaxBatch && fused::native_wide(N, kFF);
+                        const bool wide = pf_batch > fused::kMaxBatch && fused::native_wide(N, kFF);
                         const int per_launch = wide ? pf_batch : std::min(pf_batch, fused::kMaxBatch);
                         for (int32_t e = 0; e < m.g->n_expert;) {
                             fused::Batch b;
@@ -1644,25 +1425,20 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                     wait_copied(last - 1, (last - 1) % (size_t) m.ring);
                             }
                             pt.mark(kPfGemmGU, cs);
-                            if (fused_nat) {
-                                fused::want_dm_f16(pf_dm16() && rows_cpu == 0 && ((reinterpret_cast<uintptr_t>(m.shared) | reinterpret_cast<uintptr_t>(m.bo)) & 15) == 0);
-                                const auto& f = lay.fmt[(size_t) l];
-                                const fused::NativeGeom ng{f.gu_type, f.d_type, f.gu_row, f.d_row, f.up_off, f.down_off,
-                                                           f.n_embd, f.n_ff};
-                                if (wb) {
-                                    wb->e0 = b.e0;
-                                    wb->e1 = b.e1;
-                                    fused::experts_native(*wb, ng, (int) m.g->n_expert, T * K, m.GU, m.Xq, m.src_dev,
-                                                          m.H, m.Dm, m.cs);
-                                } else {
-                                    fused::experts_native(b, ng, (int) m.g->n_expert, T * K, m.GU, m.Xq, m.src_dev, m.H,
-                                                          m.Dm, m.cs);
-                                }
-                                dm16_used = fused::dm_f16_used();
+                            fused::want_dm_f16(pf_dm16() && rows_cpu == 0 && ((reinterpret_cast<uintptr_t>(m.shared) | reinterpret_cast<uintptr_t>(m.bo)) & 15) == 0);
+                            const auto& f = lay.fmt[(size_t) l];
+                            const fused::NativeGeom ng{f.gu_type, f.d_type, f.gu_row, f.d_row, f.up_off, f.down_off,
+                                                       f.n_embd, f.n_ff};
+                            if (wb) {
+                                wb->e0 = b.e0;
+                                wb->e1 = b.e1;
+                                fused::experts_native(*wb, ng, (int) m.g->n_expert, T * K, m.GU, m.Xq, m.src_dev,
+                                                      m.H, m.Dm, m.cs);
                             } else {
-                                fused::experts(b, N, kFF, (int) m.g->n_expert, T * K, m.GU, m.Xq, m.src_dev, m.H, m.Dm,
-                                               m.cs);
+                                fused::experts_native(b, ng, (int) m.g->n_expert, T * K, m.GU, m.Xq, m.src_dev, m.H,
+                                                      m.Dm, m.cs);
                             }
+                            dm16_used = fused::dm_f16_used();
                             for (size_t kk = k0; kk < k; ++kk) {
                                 gpu::record_event(m.used[kk % (size_t) m.ring], m.cs);
                                 m.used_of[kk % (size_t) m.ring] = (int) (kk % (size_t) m.ring);
@@ -2347,7 +2123,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                     if (!last_of_group) return true;
                                     flush(MMQ_TAIL);
                                     gg = mmq::GatherGroup{};
-                                } else if (lay.native) {
+                                } else {
                                     const auto& f = lay.fmt[(size_t) l];
 #if STRATA_EXPERT_NIBBLE_BUILT
                                     if (nib_l.on) {   // as the group gather (flush), one expert at its group position q
@@ -2364,13 +2140,6 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                                        mmq_db, m.grp_gu + q * mmq_gub, m.grp_d + q * mmq_db, m.cs,
                                                        f.tail_off ? blob_dev + f.tail_off : nullptr,
                                                        f.tail_off ? m.grp_tail + q * 4 : nullptr, last_of_group ? MMQ_TAIL : 0);
-                                } else {
-                                    mmq::gather_strata_q2(blob_dev, N, kFF, m.grp_gu + q * mmq_gub, m.grp_d + q * mmq_db,
-                                                          m.cs);
-                                    if (last_of_group) {
-                                        gpu::set_bytes_async(m.grp_gu + (size_t) (q + 1) * mmq_gub, 0, MMQ_TAIL, m.cs);
-                                        gpu::set_bytes_async(m.grp_d + (size_t) (q + 1) * mmq_db, 0, MMQ_TAIL, m.cs);
-                                    }
                                 }
                                 if (slot >= 0 && !gg_now) { gpu::record_event(m.used[slot], m.cs); m.used_of[slot] = slot; }
                                 if (q + 1 < MMQ_GROUP && j + 1 < order.size()) return true;
@@ -2486,7 +2255,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                 return true;
                             }
                             const int q = (int) (j % DQ);
-                            if (lay.native) {
+                            {
                                 // plan v0.3 P6: a native pack's layer, dequantized by llama.cpp's own formulas
                                 const auto& f = lay.fmt[(size_t) l];
                                 strata::kernels::iq_dequant_gu_f16(f.gu_type, blob_dev, blob_dev + f.up_off, f.n_ff, f.n_embd,
@@ -2494,8 +2263,6 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                                                    f.tail_off ? (const float*) (blob_dev + f.tail_off) : nullptr);
                                 strata::kernels::iq_dequant_f16(f.d_type, blob_dev + f.down_off, f.n_embd * f.n_ff, m.dq_d[q], m.cs,
                                                                 f.tail_off ? (const float*) (blob_dev + f.tail_off) + 2 : nullptr);
-                            } else {
-                                blob_dequant_f16(blob_dev, m.dq_gu[q], m.dq_d[q], m.cs);
                             }
                             if (slot >= 0) { gpu::record_event(m.used[slot], m.cs); m.used_of[slot] = slot; }
                             const int64_t o0 = m.off[(size_t) e], ne = m.cnt[(size_t) e];
@@ -2912,44 +2679,6 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
         std::fprintf(stderr, "strata prefill timing: host: chunk setup (PLE rows, the expert stream plan) %.0f ms, "
                              "waiting for each chunk %.0f ms, after each chunk (the draft layer, progress) %.0f ms, "
                              "PLE %.0f ms\n", host_setup_ms, host_sync_ms, host_chunk_ms, stats_.ms_ple);
-    }
-    if (kva_run || kva.capture) {
-        const char* mode = kva.skip == KvaConfig::Skip::Moe ? "moe-skip"
-                         : kva.mode == KvaConfig::Mode::Oracle ? "oracle"
-                         : kva.mode == KvaConfig::Mode::Linear ? "linear" : "identity";
-        const char* only = kva.only == KvaConfig::Only::Gdn ? ", gdn layers only"
-                         : kva.only == KvaConfig::Only::Qsa ? ", qsa layers only" : "";
-        std::fprintf(stderr, "strata prefill: KVA %s: split %lld, suffix %lld, approximated %lld of %lld positions "
-                             "in %lld of %lld chunks, mode %s%s%s\n",
-                     kva_run ? "on" : "off (capture)", (long long) kva_split, (long long) kva_suffix,
-                     (long long) kva_positions, (long long) n, (long long) kva_chunks,
-                     (long long) (n > 0 && m.T > 0 ? (n + m.T - 1) / m.T : 0), mode, only,
-                     kva.capture ? ", capturing the late layers' inputs" : "");
-        if (kva_positions > 0) {
-            // What a later turn does with this state (serve): it continues from the live session or a checkpoint of
-            // it and reads only the new tokens, exactly, over the cells this read left; nothing is approximated twice.
-            // The answer quality of those turns is that of this read.  STRATA_KVA=0 reads exactly.
-            static std::atomic<bool> said{false};
-            if (!said.exchange(true))
-                std::fprintf(stderr, "strata prefill: KVA: the late layers (%lld and up) hold approximated cells for "
-                                     "the first %lld positions of this prompt; a follow-up turn that continues from "
-                                     "this state reads its new tokens exactly on top of them (nothing is approximated "
-                                     "twice); STRATA_KVA=0 reads every prompt exactly\n",
-                             (long long) kva_split, (long long) kva_positions);
-        }
-    } else if (kva.on && (kva.explicit_on || (n >= kva.min_prompt && !kva_routine && kva_eng.blocked.empty()))) {
-        // KVA-8 (observability): a run that was configured for KVA but fell back completely must say so and why,
-        // or an operator cannot tell it apart from a run where the feature was never asked for.  (KVA only runs
-        // when STRATA_KVA=1 asked for it, so every reason is worth a line.)
-        if (kva_why_not == kKvaShapeReason)
-            std::fprintf(stderr, "strata prefill: KVA configured but NOT applied: this model's shape (%lld layers, %lld experts) "
-                                 "is not one KVA was measured on (STRATA_KVA_ANY_MODEL=1 allows it)\n",
-                         (long long) g.n_layers, (long long) g.n_expert);
-        else
-            std::fprintf(stderr, "strata prefill: KVA configured but NOT applied: %s (prompt %lld positions, "
-                                 "min_prompt %lld, suffix %lld, split %lld)\n",
-                         kva_why_not != nullptr ? kva_why_not : "not applicable", (long long) n, (long long) kva.min_prompt,
-                         (long long) kva_suffix, (long long) kva_split);
     }
     // debug: the GDN states as the prompt path leaves them
     if (strata::settings().is_on("state-hash-gdn", false)) {

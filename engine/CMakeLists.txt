@@ -171,39 +171,16 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/core AND EXISTS ${CMAKE_CURRENT_SOUR
   set(_strata_tests_default ON)
 endif()
 option(STRATA_BUILD_TESTS "Build the test suite" ${_strata_tests_default})
-# A test that needs a model file (a real expert blob from a pack, which is not in the source tree): registered as the real test
-# when the file is there, and otherwise as a stated skip that ctest lists as "Skipped" with this reason, never as a pass of nothing
-# and not as a failure on a machine that has no pack.
-function(strata_add_pack_test name needs)
-  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${needs}")
-    add_test(NAME ${name} COMMAND ${ARGN} WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-  else()
-    add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} -E echo "SKIPPED: ${name} needs ${needs} (a Q2_0 expert pack, a model file), which is not in this tree")
-    set_tests_properties(${name} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: ")
-  endif()
-endfunction()
-option(STRATA_BUILD_CONVERSATION_TESTS "Build standalone conversation cache tests" OFF)
 option(STRATA_WERROR "Treat compiler warnings as errors" OFF)
 # #2027: defined here, before the GPU section reads it to register the native-expert tests (it was defined at the
 # native-experts section far below, so a first configure registered four tests fewer than the second)
 option(STRATA_NATIVE_EXPERTS "Native (IQ) expert support through ggml-cpu" ON)
 
-if(STRATA_BUILD_CONVERSATION_TESTS)
-  enable_testing()
-  add_executable(conversation_cache_test src/common/state/conversation_cache_test.cpp)
-  target_include_directories(conversation_cache_test PRIVATE include)
-  add_test(NAME conversation_cache_test COMMAND conversation_cache_test)
-  add_executable(conversation_split_failure_test src/common/state/conversation_split_failure_test.cpp)
-  target_include_directories(conversation_split_failure_test PRIVATE include)
-  add_test(NAME conversation_split_failure_test COMMAND conversation_split_failure_test)
+if(STRATA_BUILD_TESTS)
   add_executable(conversation_memory_test src/common/state/conversation_memory_test.cpp
                  src/common/state/conversation_memory.cpp)
   target_include_directories(conversation_memory_test PRIVATE include)
   add_test(NAME conversation_memory_test COMMAND conversation_memory_test)
-  add_executable(conversation_file_test src/common/state/conversation_file_test.cpp
-                 src/common/state/conversation_file.cpp)
-  target_include_directories(conversation_file_test PRIVATE include)
-  add_test(NAME conversation_file_test COMMAND conversation_file_test)
   add_executable(token_listing_test src/common/state/token_listing_test.cpp)
   target_include_directories(token_listing_test PRIVATE include)
   add_test(NAME token_listing_test COMMAND token_listing_test)

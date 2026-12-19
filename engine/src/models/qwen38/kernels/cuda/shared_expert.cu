@@ -21,13 +21,9 @@
 #include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
 #include "strata/models/qwen38/kernels/shared_expert.hpp"
-#include "strata/common/kernels/fuse_decode.hpp"
 #include "strata/common/kernels/bf16_gemv.hpp"
 #include "strata/common/kernels/bf16_bits.hpp"
 #include "strata/common/kernels/f16_bits.hpp"
-#include "strata/common/kernels/quantize_act.hpp"
-#include "strata/common/kernels/s2_gemv_q8.hpp"
-#include "strata/common/kernels/s_gemv.hpp"
 #include "strata/common/kernels/native_mmvq.hpp"
 #include "strata/models/qwen38/kernels/verify_kernels.hpp"
 
@@ -54,16 +50,6 @@ bool native_bf16 = false;
 // This file's fixture is all O(1), so it could not see it.  The conversion now lives in one place, with the
 // regimes spelled out.
 
-// silu(x) = x / (1 + exp(-x)), written as `ref/moe.py` writes it, in DOUBLE then cast - the reference works in
-// float64 and a float32 exp differs in the last bits.  The multiplication by `up` is the reference's order.
-__global__ void swiglu_kernel(const float* __restrict__ gate, const float* __restrict__ up,
-                              float* __restrict__ out, int n) {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= n) return;
-    const double x = (double) gate[i];
-    out[i] = (float) (x / (1.0 + exp(-x))) * up[i];
-}
-
 __global__ void native_swiglu_kernel(const float* gate, const float* up, float* out, int n) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
@@ -71,12 +57,6 @@ __global__ void native_swiglu_kernel(const float* gate, const float* up, float* 
     // Explicit intrinsics reproduce its --use_fast_math operations without
     // changing compilation of the default legacy arithmetic in this file.
     out[i] = __fdividef(gate[i], 1.0f + __expf(-gate[i])) * up[i];
-}
-
-
-__global__ void to_f16_kernel(const float* __restrict__ in, uint16_t* __restrict__ out, int n) {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < n) out[i] = f16_from_f32(in[i]);
 }
 
 // The per-token scalar gate: sigmoid(dot(x, w)) with w = `ffn_gate_inp_shexp` (n_embd,).
@@ -265,226 +245,6 @@ void shared_expert_multi(int n_tok, const float* x, const uint16_t* x_bf16, cons
     }
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) throw std::runtime_error(std::string("shared_expert_multi: ") + cudaGetErrorString(e));
-}
-
-uint64_t shared_expert_scratch_bytes(int64_t n_ff) {
-    // gate (n_ff f32) | up (n_ff f32) | q8_0 (n_ff/32*34) | q8k (n_ff/256*292) | g (1 f32), 16-byte aligned
-    const uint64_t a = ((uint64_t) n_ff * 4 + 15) & ~15ull;
-    const uint64_t q0 = ((uint64_t) (n_ff / 32) * 34 + 15) & ~15ull;
-    const uint64_t qk = ((uint64_t) (n_ff / 256) * 292 + 15) & ~15ull;
-    return a * 2 + q0 + qk + 32;
-}
-
-void shared_expert(const uint8_t* x_q8_0, const uint8_t* x_q8k, const uint16_t* x_bf16, const SForm& gate_form,
-                   const uint8_t* gate_codes, const float* gate_scales, const float* gate_off,
-                   const SForm& up_form, const uint8_t* up_codes, const float* up_scales, const float* up_off,
-                   const SForm& down_form, const uint8_t* down_codes, const float* down_scales,
-                   const float* down_off, const uint16_t* gate_inp_bf16, float* scratch, float* out,
-                   int64_t n_embd, int64_t n_ff, int tpr, void* stream, const float* x_f32,
-                   const NativeSharedWeights* native) {
-    if (n_embd <= 0 || n_ff <= 0) return;
-    const bool use_native = native_bf16;
-    const bool native_gate = native && native->gate_data && native_mmvq_supported(native->gate_type);
-    const bool native_up = native && native->up_data && native_mmvq_supported(native->up_type);
-    const bool native_down = native && native->down_data && native_mmvq_supported(native->down_type);
-    const bool native_projection = native_gate || native_up || native_down;
-    if ((use_native || native_gate || native_up) && !x_f32)
-        throw std::invalid_argument("shared_expert native input projection requires unrounded x_f32");
-    if (native_projection) {
-        if (!native->q8_1 || !stream || n_embd > INT_MAX || n_ff > INT_MAX)
-            throw std::invalid_argument("shared_expert native projections require scratch, stream and int32 dimensions");
-        // Validate every active shape before any kernel is enqueued.
-        if (native_gate) native_mmvq_weight_bytes(native->gate_type, (int) n_embd, (int) n_ff);
-        if (native_up) native_mmvq_weight_bytes(native->up_type, (int) n_embd, (int) n_ff);
-        if (native_down) native_mmvq_weight_bytes(native->down_type, (int) n_ff, (int) n_embd);
-    }
-    if (scratch == nullptr) {
-        std::fprintf(stderr, "error: shared_expert: scratch is null; the caller owns it "
-                             "(see shared_expert_scratch_bytes)\n");
-        std::exit(1);
-    }
-    // CARVED FROM THE CALLER'S SCRATCH.  This used to be four `cudaMalloc`s and four `cudaFree`s per call, which
-    // is illegal during stream capture AND a token-path allocation - P2.T10 forbids both.
-    uint8_t* p = (uint8_t*) scratch;
-    const uint64_t a = ((uint64_t) n_ff * 4 + 15) & ~15ull;
-    const uint64_t q0 = ((uint64_t) (n_ff / 32) * 34 + 15) & ~15ull;
-    const uint64_t qk = ((uint64_t) (n_ff / 256) * 292 + 15) & ~15ull;
-    float* gate = (float*) p;
-    float* up = (float*) (p + a);
-    uint8_t* h_q8_0 = (uint8_t*) (p + a * 2);
-    uint8_t* h_q8k = (uint8_t*) (p + a * 2 + q0);
-    float* g = (float*) (p + a * 2 + q0 + qk);
-
-    // WHICH ACTIVATION THIS PROJECTION WANTS, READ FROM ITS OWN FORM.  See `SForm::act_kind`: the three
-    // families cannot be told apart by the other fields, so the kind is carried rather than derived.
-    auto gemv = [&](const SForm& f, const uint8_t* codes, const float* scales, const float* off,
-                    const uint8_t* act80, const uint8_t* actq8k, float* y, int64_t nin, int64_t nout) {
-        if (f.code_bits == 2) {
-            s2_gemv_q8(act80, codes, scales, y, nin, nout, tpr, stream);
-        } else if (f.act_kind == 1) {
-            s_gemv_q8k_split(actq8k, codes, scales, off, y, nin, nout, f, stream);
-        } else {
-            s_gemv_q8_0_split(act80, codes, scales, off, y, nin, nout, f, stream);
-        }
-    };
-
-    const unsigned g_ff = (unsigned) ((n_ff + THREADS - 1) / THREADS);
-    const unsigned g_embd = (unsigned) ((n_embd + THREADS - 1) / THREADS);
-
-#if defined(STRATA_EXPERIMENTAL_SM60)
-        if (strata::kernels::fuse_decode()) {
-    // V100 (experimental sm_70 build): gate and up projections, then silu(gate) * up - ONE kernel when both
-    // projections are S-family (`s_gemv_pair_silu`: one read of x, SwiGLU in the epilogue, `up` never
-    // materialised).  The pair kernel is bit-exact vs the three-kernel sequence (shared row math, shared
-    // SwiGLU expression).  The ready-made engine's path below is untouched.
-    bool paired = false;
-    if (!native_gate && !native_up) {
-        paired = s_gemv_pair_silu(x_q8_0, x_q8k, gate_form, gate_codes, gate_scales, gate_off,
-                                  up_form, up_codes, up_scales, up_off, gate, n_embd, n_ff, 32,
-                                  native_projection ? 2 : 0, stream);
-    }
-    if (paired) {
-        // `gate` already holds the products
-    } else {
-        const void* x_q8_1 = (native && native->x_q8_1) ? native->x_q8_1 : nullptr;
-        if ((native_gate || native_up) && !x_q8_1) {
-            native_quantize_q8_1(x_f32, native->q8_1, (int) n_embd, 1, stream);
-            x_q8_1 = native->q8_1;
-        }
-        if (native_gate)
-            native_mmvq(native->gate_type, native->gate_data, x_q8_1, gate, (int) n_embd, (int) n_ff, 1, stream);
-        else
-            gemv(gate_form, gate_codes, gate_scales, gate_off, x_q8_0, x_q8k, gate, n_embd, n_ff);
-        if (native_up)
-            native_mmvq(native->up_type, native->up_data, x_q8_1, up, (int) n_embd, (int) n_ff, 1, stream);
-        else
-            gemv(up_form, up_codes, up_scales, up_off, x_q8_0, x_q8k, up, n_embd, n_ff);
-    }
-
-    // down: (n_ff) -> (n_embd), and THE INTERMEDIATE IS QUANTIZED TO THE DOWN WEIGHT'S OWN CONTRACT - which is
-    // what `ggml_mul_mat` does for every matmul in the model.  It used to be rounded to fp16 with no
-    // justification beyond "the kernel takes fp16".
-    //
-    // When the pair kernel ran, `gate` already holds the products and only the quantizer is left.  Otherwise
-    // silu(gate) * up AND the quantization are ONE kernel (was: swiglu pass, then quantize); the products
-    // land in `gate` exactly as `swiglu_kernel` left them and the blocks are the same bytes the standalone
-    // quantizers produced.  The legacy silu is the double-precision `ref/moe.py` form (`swilu_kind` 0).
-    if (paired) {
-        if (native_down) {
-            native_quantize_q8_1(gate, native->q8_1, (int) n_ff, 1, stream);
-        } else if (down_form.act_kind == 1) {
-            if (n_ff % 256 != 0) {
-                std::fprintf(stderr, "error: shared_expert: the down weight wants Q8_K but n_ff %lld is not a multiple "
-                                     "of 256; Q8_K is structurally impossible here\n", (long long) n_ff);
-                std::exit(1);
-            }
-            quantize_q8_K(gate, h_q8k, n_ff, stream);
-        } else {
-            quantize_q8_0(gate, h_q8_0, n_ff, stream);
-        }
-    } else if (native_projection) {
-        native_swiglu_kernel<<<g_ff, THREADS, 0, (cudaStream_t) stream>>>(gate, up, gate, (int) n_ff);
-        if (native_down) {
-            native_quantize_q8_1(gate, native->q8_1, (int) n_ff, 1, stream);
-        } else if (down_form.act_kind == 1) {
-            if (n_ff % 256 != 0) {
-                std::fprintf(stderr, "error: shared_expert: the down weight wants Q8_K but n_ff %lld is not a multiple "
-                                     "of 256; Q8_K is structurally impossible here\n", (long long) n_ff);
-                std::exit(1);
-            }
-            quantize_q8_K(gate, h_q8k, n_ff, stream);
-        } else {
-            quantize_q8_0(gate, h_q8_0, n_ff, stream);
-        }
-    } else if (native_down) {
-        // no fused entry for the Q8_1 contract; the swilu pass and the q8_1 quantizer stay separate
-        swiglu_kernel<<<g_ff, THREADS, 0, (cudaStream_t) stream>>>(gate, up, gate, (int) n_ff);
-        native_quantize_q8_1(gate, native->q8_1, (int) n_ff, 1, stream);
-    } else if (down_form.act_kind == 1) {
-        if (n_ff % 256 != 0) {
-            std::fprintf(stderr, "error: shared_expert: the down weight wants Q8_K but n_ff %lld is not a multiple "
-                                 "of 256; Q8_K is structurally impossible here\n", (long long) n_ff);
-            std::exit(1);
-        }
-        swilu_quantize_q8_K(gate, up, gate, n_ff, 0, h_q8k, stream);
-    } else {
-        swilu_quantize_q8_0(gate, up, gate, n_ff, 0, h_q8_0, stream);
-    }
-    if (native_down) {
-        native_mmvq(native->down_type, native->down_data, native->q8_1, out, (int) n_ff, (int) n_embd, 1, stream);
-    } else {
-        gemv(down_form, down_codes, down_scales, down_off, h_q8_0, h_q8k, out, n_ff, n_embd);
-    }
-        } else
-#endif
-        {
-    // gate and up projections, then silu(gate) * up in place in `gate`
-    const void* x_q8_1 = (native && native->x_q8_1) ? native->x_q8_1 : nullptr;
-    if ((native_gate || native_up) && !x_q8_1) {
-        native_quantize_q8_1(x_f32, native->q8_1, (int) n_embd, 1, stream);
-        x_q8_1 = native->q8_1;
-    }
-    if (native_gate)
-        native_mmvq(native->gate_type, native->gate_data, x_q8_1, gate, (int) n_embd, (int) n_ff, 1, stream);
-    else
-        gemv(gate_form, gate_codes, gate_scales, gate_off, x_q8_0, x_q8k, gate, n_embd, n_ff);
-    if (native_up)
-        native_mmvq(native->up_type, native->up_data, x_q8_1, up, (int) n_embd, (int) n_ff, 1, stream);
-    else
-        gemv(up_form, up_codes, up_scales, up_off, x_q8_0, x_q8k, up, n_embd, n_ff);
-    if (native_projection && native_down && fused_swiglu_q81_enabled()) {
-        native_swiglu_quantize_q8_1(gate, up, native->q8_1, (int) n_ff, 1, stream);
-        native_mmvq(native->down_type, native->down_data, native->q8_1, out, (int) n_ff, (int) n_embd, 1, stream);
-    } else {
-        if (native_projection)
-            native_swiglu_kernel<<<g_ff, THREADS, 0, (cudaStream_t) stream>>>(gate, up, gate, (int) n_ff);
-        else
-            swiglu_kernel<<<g_ff, THREADS, 0, (cudaStream_t) stream>>>(gate, up, gate, (int) n_ff);
-
-        // down: (n_ff) -> (n_embd), and THE INTERMEDIATE IS QUANTIZED TO THE DOWN WEIGHT'S OWN CONTRACT - which is
-        // what `ggml_mul_mat` does for every matmul in the model.  It used to be rounded to fp16 with no
-        // justification beyond "the kernel takes fp16".
-        if (native_down) {
-            native_quantize_q8_1(gate, native->q8_1, (int) n_ff, 1, stream);
-            native_mmvq(native->down_type, native->down_data, native->q8_1, out, (int) n_ff, (int) n_embd, 1, stream);
-        } else if (down_form.act_kind == 1) {
-            if (n_ff % 256 != 0) {
-                std::fprintf(stderr, "error: shared_expert: the down weight wants Q8_K but n_ff %lld is not a multiple "
-                                     "of 256; Q8_K is structurally impossible here\n", (long long) n_ff);
-                std::exit(1);
-            }
-            quantize_q8_K(gate, h_q8k, n_ff, stream);
-            gemv(down_form, down_codes, down_scales, down_off, h_q8_0, h_q8k, out, n_ff, n_embd);
-        } else if (down_form.code_bits == 2) {
-            quantize_q8_0(gate, h_q8_0, n_ff, stream);
-            gemv(down_form, down_codes, down_scales, down_off, h_q8_0, h_q8k, out, n_ff, n_embd);
-        } else {
-            quantize_q8_0(gate, h_q8_0, n_ff, stream);
-            gemv(down_form, down_codes, down_scales, down_off, h_q8_0, h_q8k, out, n_ff, n_embd);
-        }
-    }
-        }
-
-    // the per-token scalar gate, then the multiply.  Note the gate is computed from `x`, the ORIGINAL hidden
-    // state, not from anything the expert produced. The historical branch uses BF16-rounded inputs; the
-    // native branch uses the pinned CUDA FP32 activation contract.
-    // `<<<1, 256>>>`: one block, because the output is ONE scalar and a second block would only add a global
-    // round trip.  256 threads is the reduction's width, not the problem's size.
-    if (use_native) {
-        bf16_gemv_fp32_mmvf(x_f32, gate_inp_bf16, g, n_embd, 1, stream);
-        launch_sigmoid_scale_rows(out, g, (int) n_embd, 1, (cudaStream_t) stream);
-    } else {
-        scalar_gate_kernel<<<1, 256, 0, (cudaStream_t) stream>>>(x_bf16, gate_inp_bf16, g, (int) n_embd);
-        scale_kernel<<<g_embd, THREADS, 0, (cudaStream_t) stream>>>(out, g, (int) n_embd);
-    }
-
-    if (stream == nullptr) {
-        const cudaError_t e = gpu::synchronize_device();
-        if (e != cudaSuccess) {
-            std::fprintf(stderr, "error: shared_expert: %s\n", cudaGetErrorString(e));
-            std::exit(1);
-        }
-    }
 }
 
 void moe_combine(const float* parts, const float* weights, const float* shared, float* y, int64_t n_embd,

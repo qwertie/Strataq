@@ -7,7 +7,9 @@ import { getEngine, getPackArch, getRenamedProgram, isReplacedProgram, type Engi
 import { getArg, getFamily, setArg, type ModelConfig, type ModelConfigEntry } from '../base/model-configs.ts';
 import { getUsableLibDir } from '../base/gpu-library-paths.ts';
 import { findPictureReaderWeights } from '../packs/companions.ts';
-import { findModelFile, getModelArgs, preparePack, readModelArch, readUnsupportedTypes } from '../packs/packs.ts';
+import {
+    findModelFile, getModelArgs, preparePack, readModelArch, readUnsupportedTypes, upgradeLegacyDrafter,
+} from '../packs/packs.ts';
 import { findEngineBuild, type EngineFolders } from './builds.ts';
 import { type EngineCommand } from './engine.ts';
 import { type PictureReaderCommand } from './picture-reader.ts';
@@ -18,16 +20,33 @@ import { type PictureReaderCommand } from './picture-reader.ts';
 export async function prepareModel(entry: ModelConfigEntry, log: (line: string) => void = () => {})
     : Promise<ModelConfigEntry> {
     const p = getMigratedConfig(entry.config);
-    if (!p.model)
-        return { ...entry, config: p };
-    const file = await findModelFile(path.resolve(getWorkingFolder(entry), p.model));
-    const prepared = await preparePack(file, log);
-    let args = p.args ?? [];
-    for (const flag of ['--pack', '--model', '--native', '--ple-gguf'])
-        args = setArg(args, flag, undefined);
-    const config = { ...p, arch: p.arch ?? prepared.arch };
-    return { ...entry, config: { ...config, tokenizer: p.tokenizer ?? path.join(prepared.pack, 'tokenizer'),
-        args: [...getModelArgs(file, prepared, args, getEngine(config).name), ...args] } };
+    const cwd = getWorkingFolder(entry);
+    let config = p;
+    let modelFile: string | undefined;
+    if (p.model) {
+        modelFile = await findModelFile(path.resolve(cwd, p.model));
+        const prepared = await preparePack(modelFile, log);
+        let args = p.args ?? [];
+        for (const flag of ['--pack', '--model', '--native', '--ple-gguf'])
+            args = setArg(args, flag, undefined);
+        const withArch = { ...p, arch: p.arch ?? prepared.arch };
+        config = { ...withArch, tokenizer: p.tokenizer ?? path.join(prepared.pack, 'tokenizer'),
+            args: [...getModelArgs(modelFile, prepared, args, getEngine(withArch).name), ...args] };
+    } else {
+        const argModel = getArg(p.args, '--model') ?? getArg(p.args, '--native');
+        if (typeof argModel === 'string')
+            modelFile = path.resolve(cwd, argModel);
+    }
+    const mtpArg = getArg(config.args, '--mtp');
+    const drafterOff = config.mtp === false || config.drafting === 'off'
+        || getArg(config.args, '--drafter') === 'off';
+    if (!drafterOff && typeof mtpArg === 'string') {
+        const resolved = path.resolve(cwd, mtpArg);
+        const upgraded = await upgradeLegacyDrafter(resolved, modelFile, log);
+        if (upgraded !== resolved)
+            config = { ...config, args: setArg(config.args ?? [], '--mtp', upgraded) };
+    }
+    return { ...entry, config };
 }
 
 /** strata-q36's options that strata-qwen4, which replaced it, does not take (`--mtp` there was a draft count). */

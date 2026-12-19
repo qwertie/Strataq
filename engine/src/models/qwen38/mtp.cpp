@@ -33,7 +33,6 @@
 #include "strata/common/kernels/quantize_act.hpp"
 #include "strata/common/kernels/rope.hpp"
 #include "strata/common/kernels/router_top10.hpp"
-#include "strata/models/common/kernels/s2_expert_grouped.hpp"
 #include "strata/common/kernels/sampler.hpp"
 #include "strata/models/qwen38/kernels/shared_expert.hpp"
 #include "strata/models/qwen38/kernels/verify_kernels.hpp"
@@ -189,7 +188,7 @@ MtpDrafter::~MtpDrafter() {
         strata::core::release_device(dvocab_);
     if (ev_chain_) gpu::destroy_event(ev_chain_);
     for (cudaEvent_t e : ev_step_) if (e) gpu::destroy_event(e);
-    void* hosts[] = {h_tok_, h_step_, h_pos_, h_row_, h_out_, h_prob_, h_floor_, h_pool_};
+    void* hosts[] = {h_tok_, h_step_, h_pos_, h_row_, h_out_, h_prob_, h_pool_};
     for (void* h : hosts) if (h)
         strata::core::release_host(h);
 }
@@ -463,7 +462,6 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
 
     // ---- buffers
     window_ = (window > 0 && window < max_cells) ? window : 0;
-    if (floor_on_ && !mapped(64, (void**) &h_floor_, (void**) &m_floor_)) { err = "mtp: the window floor does not fit"; return false; }
     cap_ = (((window_ > 0 ? window_ : max_cells) + 63) / 64) * 64;
     attn_scratch_floats_ = (int64_t) strata::kernels::qsa_decode_attn_scratch_floats(cap_, s);
     const uint64_t T = (uint64_t) max_t, N = (uint64_t) g.n_embd, HC = (uint64_t) residual_streams(g);
@@ -504,15 +502,9 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
         hit_slot_ = b.take<int32_t>(T * K); hit_dst_ = b.take<int32_t>(T * K); hit_count_ = b.take<int32_t>(4);
         grp_ptr_ = b.take<unsigned long long>(T * K); grp_start_ = b.take<int32_t>(T * K + 1);
         grp_counts_ = b.take<int32_t>(4);
-        if (expert_form_.native) {   // (q8_1 activations, 36 bytes per 32 values)
-            hit_xq_ = b.take<uint8_t>(T * (N / 32) * 36);
-            hit_scratch_ = b.take<uint8_t>(strata::kernels::native_expert_scratch_bytes((int64_t) (T * K), g.n_ff));
-        } else {
-            hit_xq_ = b.take<uint8_t>(T * (N / 32) * 34); hit_xs_ = b.take<float>(T * (N / 32));
-            hit_scratch_ = b.take<uint8_t>(
-                strata::kernels::moe_hit_grouped_scratch_bytes((int64_t) (T * K), g.n_embd, g.n_ff));
-        }
-        sh_scratch_ = (float*) b.take<uint8_t>(strata::kernels::shared_expert_scratch_bytes(g.n_ff));
+        hit_xq_ = b.take<uint8_t>(T * (N / 32) * 36);
+        hit_scratch_ = b.take<uint8_t>(strata::kernels::native_expert_scratch_bytes((int64_t) (T * K), g.n_ff));
+        sh_scratch_ = b.take<float>((size_t) (2 * g.n_ff + 4));
         x_bf16_ = b.take<uint16_t>(N);
         out_ids_ = b.take<int32_t>(T + 4);
         probs_ = b.take<float>(T + 4);
@@ -601,10 +593,13 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
 bool MtpDrafter::read_expert_form(const std::string& rt_dir, const ModelGeometry& g, ExpertForm& form,
                                   std::string& err) {
     form = ExpertForm{};
-    form.blob_bytes = strata::kernels::cpu::Q2Sizes(g.n_embd, g.n_ff).BLOB;
     std::ifstream in(rt_dir + "/experts.txt");
-    if (!in)
-        return true;
+    if (!in) {
+        err = "mtp: " + rt_dir + " has no experts.txt (legacy S2 drafter format was retired). "
+              "Rebuild the drafter from mtp-q2_0.gguf or the full-precision drafter .safetensors, "
+              "re-download the Drafter add-on on the Models tab, or pass --drafter off";
+        return false;
+    }
     // `key value` pairs: format native, gu_type and d_type (ggml type ids), n_expert, n_embd, n_ff, blob_bytes
     std::string key, format;
     int64_t gu_type = -1, d_type = -1, n_expert = 0, n_embd = 0, n_ff = 0, blob_bytes = 0;
@@ -638,7 +633,6 @@ bool MtpDrafter::read_expert_form(const std::string& rt_dir, const ModelGeometry
               ", down type " + std::to_string(d_type) + ")";
         return false;
     }
-    form.native = true;
     form.layout = strata::kernels::native_expert_layout((int) gu_type, (int) d_type, n_embd, n_ff);
     form.blob_bytes = form.layout.bytes;
     if ((uint64_t) blob_bytes != form.blob_bytes) {
@@ -1194,9 +1188,8 @@ bool MtpDrafter::record_rest(int step_row, cudaStream_t cs, std::string& err) {
         if (st_.kv_rot) fwht256_inplace_cuda(qcur_, (int64_t) T * NH, cs);
         g_mp.stamp(5, cs);
         const QsaAttnPools pools = qsa_attn_pools(st_);
-        if (floor_on_ && m_floor_ != nullptr)   // KVA: the window (or every cell) from the first real draft cell on
-            window_ids_floor(const_cast<int32_t*>(step), T, window_ > 0 ? (int) window_ : 0x7fffffff, ident_, cap_, m_floor_, cs);
-        else if (window_ > 0) window_ids(const_cast<int32_t*>(step), T, (int) window_, ident_, cap_, cs);
+        if (window_ > 0)
+            window_ids(const_cast<int32_t*>(step), T, (int) window_, ident_, cap_, cs);
         // STRATA_QSA_SPLIT_ATTN=1: the draft layer's attention over its window, split the same way
         static const bool split_attn = strata::settings().is_on("qsa-split-attn", false);
         if (!(split_attn && qsa_decode_attn_split(qcur_, pools, ident_, step, cap_, s, attn_scratch_, (uint64_t) attn_scratch_floats_, attn_, T, cs)))
@@ -1237,7 +1230,6 @@ bool MtpDrafter::record_rest(int step_row, cudaStream_t cs, std::string& err) {
         nsw.down_data = wq("mlp.shared_expert.down_proj.weight", nsw.down_type);
         nsw.q8_1 = xq_;   // the routed experts read hit_xq_
         if (q8_mlp && T == 1) nsw.x_q8_1 = xq_;
-        const SForm none{};
         const bool need_bf16_x = !shared_expert_native_bf16_enabled();
         static const bool fuse_head_gr_on = strata::settings().is_on("fuse-head-gr", false);
         const bool fuse_head_gr = hc && fuse_head_gr_on;   // (a hyper-connection read)
@@ -1262,9 +1254,9 @@ bool MtpDrafter::record_rest(int step_row, cudaStream_t cs, std::string& err) {
         auto shared_rows = [&]() {
             for (int t = 0; t < T; ++t) {
                 if (need_bf16_x) f32_to_bf16_bulk(mixed_ + t * N, x_bf16_, N, sh_cs);
-                shared_expert(nullptr, nullptr, x_bf16_, none, nullptr, nullptr, nullptr, none, nullptr, nullptr, nullptr,
-                              none, nullptr, nullptr, nullptr, bf16("mlp.shared_expert_gate.weight"), sh_scratch_,
-                              shared_ + t * N, N, g.n_ff, 32, sh_cs, mixed_ + t * N, &nsw);
+                shared_expert_multi(1, mixed_ + t * N, x_bf16_, nsw, bf16("mlp.shared_expert_gate.weight"),
+                                    sh_scratch_, sh_scratch_ + g.n_ff, sh_scratch_ + 2 * g.n_ff,
+                                    shared_ + t * N, N, g.n_ff, sh_cs);
             }
         };
         if (branch_on) {
@@ -1302,15 +1294,9 @@ bool MtpDrafter::record_rest(int step_row, cudaStream_t cs, std::string& err) {
         moe_group_resident(ids_, (int) (T * K), (int) K, pool_ != nullptr ? pool_->base : experts_,
                            pool_ != nullptr ? pool_->page_bytes : (int64_t) expert_form_.blob_bytes, grp_ptr_,
                            grp_start_, grp_counts_, hit_dst_, hit_slot_, cs, pool_ != nullptr ? &pooled : nullptr);
-        if (expert_form_.native) {
-            quantize_q8_1_rows(mixed_, T, N, hit_xq_, cs);
-            native_expert_grouped(expert_form_.layout, grp_ptr_, grp_start_, grp_counts_, hit_dst_, hit_slot_,
-                                  (int64_t) T * K, (int64_t) T * K, hit_xq_, hit_scratch_, parts_, cs);
-        } else {
-            quantize_q8_0_scaled(mixed_, hit_xq_, hit_xs_, (int64_t) T * N, cs);
-            moe_grouped_s2(grp_ptr_, grp_start_, grp_counts_, hit_dst_, hit_slot_, (int64_t) T * K, (int64_t) T * K,
-                           hit_xq_, hit_xs_, N, g.n_ff, hit_scratch_, parts_, cs);
-        }
+        quantize_q8_1_rows(mixed_, T, N, hit_xq_, cs);
+        native_expert_grouped(expert_form_.layout, grp_ptr_, grp_start_, grp_counts_, hit_dst_, hit_slot_,
+                              (int64_t) T * K, (int64_t) T * K, hit_xq_, hit_scratch_, parts_, cs);
         g_mp.stamp(10, cs);
         if (branch_on) {
             if (gpu::queue_wait_for_event(cs, sh_join_, 0) != cudaSuccess) { err = "mtp: the shared expert's join"; return false; }

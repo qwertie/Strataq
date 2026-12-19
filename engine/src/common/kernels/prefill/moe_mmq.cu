@@ -107,49 +107,6 @@ __global__ void copy1_kernel(const uint8_t* __restrict__ a, int64_t na, const ui
     else if (i < na + nb + nc) c_dst[i - na - nb] = c[i - na - nb];
 }
 
-// Strata blob: gate/up codes [2 F][E / 4 B], down codes [E][F / 4 B], gate/up scales [2 F][E / 64] f16, down scales
-// [E][F / 64] f16 (the layout of prefill/kernels.cu's blob_dequant_kernel; E, F the template's H, FF: Flash-Next
-// [1280][640 B], [2560][160 B], [1280][40], [2560][10]).  A GGUF Q2_0 block is {f16 d; 16 code
-// bytes} with the same 2-bit codes in the same order, so a block is a scale and a 16-byte run of codes.
-template <int H, int FF> struct Q2Sizes {
-    static constexpr int kMoeEmbd = H, kMoeFF = FF;
-    static constexpr int Q2_GU_ROWS = 2 * FF, Q2_ROW_GU = kMoeEmbd / 4,
-                         Q2_ROW_D = kMoeFF / 4, Q2_SC_GU = kMoeEmbd / 64, Q2_SC_D = kMoeFF / 64;
-    static_assert(kMoeEmbd % 64 == 0 && kMoeFF % 64 == 0, "the Strata Q2 blob holds whole 64-weight blocks");
-    /// GGUF blocks of an expert: gate/up's, then down's
-    static constexpr int64_t N_GU = (int64_t) Q2_GU_ROWS * Q2_SC_GU, N_D = (int64_t) kMoeEmbd * Q2_SC_D;
-};
-template <int H, int FF, class Z = Q2Sizes<H, FF>>
-__global__ void strata_q2_kernel(const uint8_t* __restrict__ blob, uint16_t* __restrict__ gu, uint16_t* __restrict__ dn) {
-    constexpr int Q2_GU_ROWS = Z::Q2_GU_ROWS, Q2_ROW_GU = Z::Q2_ROW_GU, Q2_ROW_D = Z::Q2_ROW_D, Q2_SC_GU = Z::Q2_SC_GU,
-                  Q2_SC_D = Z::Q2_SC_D;
-    constexpr size_t O_D_CODES = (size_t) Q2_GU_ROWS * Q2_ROW_GU, O_GU_SC = O_D_CODES + (size_t) Z::kMoeEmbd * Q2_ROW_D,
-                     O_D_SC = O_GU_SC + (size_t) Q2_GU_ROWS * Q2_SC_GU * 2;
-    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;   // one GGUF block
-    const int64_t n_gu = Z::N_GU, n_d = Z::N_D;
-    const uint8_t* codes;
-    const uint16_t* scale;
-    uint16_t* out;
-    if (i < n_gu) {
-        const int64_t row = i / Q2_SC_GU, b = i % Q2_SC_GU;
-        codes = blob + row * Q2_ROW_GU + b * 16;
-        scale = (const uint16_t*) (blob + O_GU_SC) + row * Q2_SC_GU + b;
-        out = gu + i * 9;
-    } else if (i < n_gu + n_d) {
-        const int64_t j = i - n_gu, row = j / Q2_SC_D, b = j % Q2_SC_D;
-        codes = blob + O_D_CODES + row * Q2_ROW_D + b * 16;
-        scale = (const uint16_t*) (blob + O_D_SC) + row * Q2_SC_D + b;
-        out = dn + j * 9;
-    } else {
-        return;
-    }
-    const uint4 q = *(const uint4*) codes;
-    const uint16_t* qh = (const uint16_t*) &q;
-    out[0] = *scale;
-#pragma unroll
-    for (int k = 0; k < 8; ++k) out[1 + k] = qh[k];
-}
-
 __global__ void swiglu_kernel(const float* __restrict__ gu, float* __restrict__ h, int64_t rows, int64_t n_ff,
                               bool interleaved) {
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
@@ -749,14 +706,6 @@ bool gather_native_group(const GatherGroup& g, size_t up_off, size_t gu_half_byt
         ga, g.first, g.n, na, nc, nz, (uint4*) gu_dst, (uint4*) d_dst, (uint4*) tail_dst);
     ck(cudaGetLastError(), "gather_native_group");
     return true;
-}
-
-void gather_strata_q2(const uint8_t* blob, int64_t n_embd, int64_t n_ff, void* gu_dst, void* d_dst, void* stream) {
-    core::with_expert_widths("gather_strata_q2", n_embd, n_ff, [&]<int H, int FF, class Z = Q2Sizes<H, FF>>() {
-        strata_q2_kernel<H, FF><<<blocks(Z::N_GU + Z::N_D), 256, 0, (cudaStream_t) stream>>>(
-            blob, (uint16_t*) gu_dst, (uint16_t*) d_dst);
-    });
-    ck(cudaGetLastError(), "gather_strata_q2");
 }
 
 void swiglu_scaled(const float* gu, float* h, int64_t rows, int64_t n_ff, const int32_t* bounds, int n,

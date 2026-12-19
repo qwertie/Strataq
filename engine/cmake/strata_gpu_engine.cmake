@@ -30,17 +30,11 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   # Naive first, each with a parity test against a reference that was itself validated against ggml.  The
   # kernels link `strata_artifact` for the scalar dequantizers, because using the VALIDATED scalar path as the
   # reference is the whole point - a kernel checked against another copy of itself proves nothing.
-  add_library(strata_kernels STATIC src/common/kernels/cuda/dequant_s2.cu src/common/kernels/cuda/s2_gemv.cu
-                          src/common/kernels/cuda/s_gemv.cu
-                          src/common/kernels/cuda/s_gemv_pair.cu
-                          src/common/kernels/cuda/s2_gemv_quads.cu
-                          src/common/kernels/cuda/s2_gemv_fast.cu
+  add_library(strata_kernels STATIC
                           src/common/kernels/cuda/router_top10.cu
                           src/common/kernels/cuda/quantize_act.cu
                           src/common/kernels/cuda/rope.cu
                           src/common/kernels/cuda/sampler.cu
-                          src/common/kernels/cuda/s2_gemv_q8.cu
-    src/models/common/kernels/cuda/s2_expert_grouped.cu
                           src/models/qwen38/kernels/cuda/shared_expert.cu
                           src/models/qwen38/kernels/cuda/gr.cu
                           src/models/qwen38/kernels/cuda/gdn.cu
@@ -73,7 +67,6 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
                           src/models/common/kernels/cuda/fused_gdn.cu
                           src/common/kernels/cuda/dequant_bf16.cu
                           src/models/qwen38/kernels/cuda/qsa_select.cu
-                          src/common/kernels/expert_scratch.cpp
                           src/common/kernels/cuda/window_ops.cu
                           src/models/qwen38/kernels/cuda/qsa_pattn.cu
                           src/models/qwen38/kernels/cuda/verify_kernels.cu
@@ -350,7 +343,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     add_test(NAME expert_cache_slot_guard_test COMMAND expert_cache_slot_guard_test)
     set_tests_properties(expert_cache_slot_guard_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
   endif()
-  if(STRATA_BUILD_CONVERSATION_TESTS)
+  if(STRATA_BUILD_TESTS)
     add_executable(conversation_snapshot_test src/models/qwen38/conversation_snapshot_test.cpp)
     target_link_libraries(conversation_snapshot_test PRIVATE strata_engine)
     add_test(NAME conversation_snapshot_test COMMAND conversation_snapshot_test)
@@ -431,11 +424,8 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     # the CUDA runtime names the HIP shim does not map, force-included into every DeepSeek target of a HIP build
     set(_ds4_hip_extra
         "$<$<COMPILE_LANGUAGE:HIP,CXX>:SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/include/strata/models/deepseekv41/hip_extra.h>")
-    add_library(strata_dsv41_kernels STATIC ${_ds4}/vendor/exl3.cu ${_ds4}/vendor/sampler.cu ${_ds4}/vendor/moe_win.cu
-                ${_ds4}/vendor/exl3_cpu.cpp ${_ds4}/ds4_kernels.cu)
-    if(NOT STRATA_ENABLE_HIP)   # (the pre-sm_80 NVIDIA decode kernels exl3.cu dispatches to)
-      target_sources(strata_dsv41_kernels PRIVATE ${_ds4}/vendor/exl3_legacy.cu)
-    endif()
+    add_library(strata_dsv41_kernels STATIC ${_ds4}/vendor/sampler.cu ${_ds4}/vendor/moe_win.cu
+                ${_ds4}/ds4_kernels.cu)
     target_include_directories(strata_dsv41_kernels PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${_strata_gpu_include_directories})
     target_link_libraries(strata_dsv41_kernels PUBLIC strata_kernels ${_strata_gpu_runtime_target})
     # one conversation's state as page-pool regions (docs/MEMORY_MANAGER_PLAN.md, step D1) and its host side (D6): no GPU
@@ -772,19 +762,6 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     endif()
   endif()
 
-  add_executable(dequant_s2_parity src/common/kernels/dequant_s2_parity.cpp)
-  # The tests are HOST C++ files that call cudaMalloc/cudaMemcpy themselves, so they need the toolkit headers
-  # and cudart explicitly: enabling the CUDA language gives those to .cu sources automatically, but a .cpp
-  # target is just a C++ target and gets neither.
-  target_include_directories(dequant_s2_parity PRIVATE ${_strata_gpu_include_directories})
-  target_link_libraries(dequant_s2_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
-  add_test(NAME dequant_s2_parity COMMAND dequant_s2_parity --selftest)
-
-  add_executable(s2_gemv_parity src/common/kernels/s2_gemv_parity.cpp)
-  target_include_directories(s2_gemv_parity PRIVATE ${_strata_gpu_include_directories})
-  target_link_libraries(s2_gemv_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
-  add_test(NAME s2_gemv_parity COMMAND s2_gemv_parity --selftest)
-
   add_executable(iq_parity src/common/kernels/iq_parity.cpp)
   target_include_directories(iq_parity PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(iq_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
@@ -912,15 +889,6 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
       add_test(NAME dma_batch_registered_parity COMMAND dma_batch_parity --registered)
       set_tests_properties(dma_batch_registered_parity PROPERTIES TIMEOUT 120)
     endif()
-    add_executable(gdn_rec_parity src/models/qwen38/prefill/gdn_rec_parity.cu)
-    target_include_directories(gdn_rec_parity PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
-    target_link_libraries(gdn_rec_parity PRIVATE ${_strata_gpu_runtime_target})
-    add_test(NAME gdn_rec_parity COMMAND gdn_rec_parity)
-    # STRATA_GDN_TC=1: the tensor-core helpers of the scan, each on one warp against a double-precision reference.  Any sm_80+
-    # card runs them; the scan itself needs 122 KB of shared memory a block (sm_80, sm_90), where gdn_rec_parity prints
-    # "not on this card" for the tc variant
-    add_test(NAME gdn_rec_parity_selftest_frag COMMAND gdn_rec_parity --selftest-frag)
-    set_tests_properties(gdn_rec_parity_selftest_frag PROPERTIES SKIP_RETURN_CODE 77)
     # the production-linked GDN parity / benchmark harness (no kernel copies: it calls gdn_gates, gdn_conv and
     # gdn_recurrence of strata_prefill through the GdnProbe of include/strata/models/qwen38/prefill/gdn_probe.hpp, against an FP64
     # oracle from tests/gdn/gdn_fixture.hpp).  The smoke test is small and CPU-cheap.
@@ -1009,10 +977,6 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     add_test(NAME pf_wmma_parity COMMAND pf_wmma_parity)
     set_tests_properties(pf_wmma_parity PROPERTIES SKIP_RETURN_CODE 77)
   endif()
-  add_executable(shared_expert_parity src/models/qwen38/kernels/shared_expert_parity.cpp)
-  target_include_directories(shared_expert_parity PRIVATE ${_strata_gpu_include_directories})
-  target_link_libraries(shared_expert_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
-  add_test(NAME shared_expert_parity COMMAND shared_expert_parity --selftest)
   # the split / batched verify-window kernels (from eddoursul's fork), bitwise vs the kernels they replace
   if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     add_executable(verify_parity src/models/qwen38/kernels/verify_parity.cpp)
@@ -1068,11 +1032,6 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     target_include_directories(gdn_chunk_bench PRIVATE ${_strata_gpu_include_directories})
     target_link_libraries(gdn_chunk_bench PRIVATE strata_prefill ${_strata_gpu_runtime_target})
   endif()
-
-  add_executable(s2_gemv_q8_parity src/common/kernels/s2_gemv_q8_parity.cpp)
-  target_include_directories(s2_gemv_q8_parity PRIVATE ${_strata_gpu_include_directories})
-  target_link_libraries(s2_gemv_q8_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
-  add_test(NAME s2_gemv_q8_parity COMMAND s2_gemv_q8_parity --selftest)
 
   add_executable(sampler_parity src/common/kernels/sampler_parity.cpp)
   target_include_directories(sampler_parity PRIVATE ${_strata_gpu_include_directories})
@@ -1199,11 +1158,6 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     target_link_libraries(hip_router_fast PRIVATE strata_kernels ${_strata_gpu_runtime_target})
   endif()
 
-  add_executable(s_gemv_parity src/common/kernels/s_gemv_parity.cpp)
-  target_include_directories(s_gemv_parity PRIVATE ${_strata_gpu_include_directories})
-  target_link_libraries(s_gemv_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
-  add_test(NAME s_gemv_parity COMMAND s_gemv_parity --selftest)
-
   add_executable(elementwise_parity src/common/kernels/elementwise_parity.cpp)
   target_include_directories(elementwise_parity PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(elementwise_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
@@ -1213,21 +1167,6 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   target_include_directories(bf16_gemv_parity PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(bf16_gemv_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
   add_test(NAME bf16_gemv_parity COMMAND bf16_gemv_parity --selftest)
-
-  # the V100 fusion work: every fused kernel against its unfused pipeline, bitwise, and the before/after
-  # CUDA-event timings at decode shapes (`--bench`).  It is a .cu because it carries the unfused reference
-  # kernels it compares against.
-  if(STRATA_BUILD_TESTS AND STRATA_ENABLE_CUDA)
-    add_executable(fusions_parity bench/micro/fusions_parity.cu)
-    target_include_directories(fusions_parity PRIVATE ${_strata_gpu_include_directories})
-    target_link_libraries(fusions_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
-    add_test(NAME fusions_parity COMMAND fusions_parity)
-  endif()
-
-  add_executable(s_gemv_q8k_parity src/common/kernels/s_gemv_q8k_parity.cpp)
-  target_include_directories(s_gemv_q8k_parity PRIVATE ${_strata_gpu_include_directories})
-  target_link_libraries(s_gemv_q8k_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
-  add_test(NAME s_gemv_q8k_parity COMMAND s_gemv_q8k_parity --selftest)
 
   add_executable(qsa_parity src/models/qwen38/kernels/qsa_parity.cpp)
   target_include_directories(qsa_parity PRIVATE ${_strata_gpu_include_directories})
@@ -1245,21 +1184,6 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   set_tests_properties(qsa_topk_parity_reg_always PROPERTIES ENVIRONMENT "STRATA_TOPK_REG_MIN_BLOCKS=0")
 
   # ---- P2.S4: the PLE n-gram hash, the IQ4_NL table read, and the PLE block ----
-  # `ngram.cpp` is host-only but lives in `strata_kernels` because `ple.cu` shares its geometry constants, and
-  # splitting them across two libraries would only add a layer.
-  #
-  # The pack, the original GGUF and the ggml capture are all REQUIRED inputs: this test's oracles are real
-  # artifacts, so the working directory is pinned to the source tree and a missing input is a hard error
-  # INSIDE the test.  A test that passes by finding nothing to compare is the failure mode this project keeps
-  # re-learning.
-  add_executable(ple_parity src/models/qwen38/kernels/ple_parity.cpp)
-  target_include_directories(ple_parity PRIVATE ${_strata_gpu_include_directories})
-  target_link_libraries(ple_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
-  set(STRATA_PLE_FIXTURE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/bench/micro" CACHE PATH
-      "Directory containing required ple_in.bin and ple_out.bin parity fixtures")
-  add_test(NAME ple_parity COMMAND ple_parity --selftest
-    --in "${STRATA_PLE_FIXTURE_DIR}/ple_in.bin" --out "${STRATA_PLE_FIXTURE_DIR}/ple_out.bin"
-    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   # STRATA_PLE_COMPACT: the raw IQ4_NL rows dequantized on the device against the host decode, bit for bit (synthetic, no model)
   add_executable(ple_iq4nl_dequant_test src/models/qwen38/kernels/ple_iq4nl_dequant_test.cpp)
   target_include_directories(ple_iq4nl_dequant_test PRIVATE ${_strata_gpu_include_directories})
@@ -1307,13 +1231,6 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   target_include_directories(batch_rows_parity PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(batch_rows_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
   add_test(NAME batch_rows_parity COMMAND batch_rows_parity)
-
-  # The rewritten per-hit and grouped expert kernels vs the previous ones, bitwise (GPU, synthetic, no model).
-  # `--bench` adds previous/new timings on engine-like shapes.
-  add_executable(s2_expert_grouped_parity src/models/qwen38/kernels/s2_expert_grouped_parity.cpp)
-  target_include_directories(s2_expert_grouped_parity PRIVATE ${_strata_gpu_include_directories})
-  target_link_libraries(s2_expert_grouped_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
-  add_test(NAME s2_expert_grouped_parity COMMAND s2_expert_grouped_parity --selftest)
 
   # Plan v0.3 P0.1: working-set lock of a host region (CPU only).
   add_executable(platform_memory_test src/base/platform/memory_test.cpp)

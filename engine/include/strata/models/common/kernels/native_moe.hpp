@@ -34,4 +34,23 @@ void native_moe_combine_multi_hits(const float* hits, const float* weights, cons
 void native_moe_combine_multi_hits_gated(const float* hits, const float* weights, const float* shared,
                                          const float* shared_gate, float* output, int64_t n_embd, int64_t k, int n_tok,
                                          void* stream);
+/// Adds each hit's row of `hit_out` into `parts` at row `dst[h]` for `h < *count` (bounded by `cap`).
+void moe_hit_add(float* parts, const float* hit_out, const int32_t* dst, const int32_t* count, int64_t cap,
+                 int64_t n_embd, void* stream);
+/// The MTP draft layer's experts in strata-qwen4's page pool, for `moe_group_resident`: where each is, and what a draft
+/// step does with a routed expert that is not in VRAM. One token per call (n = k_per_tok).
+struct PoolGroupArgs {
+    const int32_t* res = nullptr;   ///< device: per expert, its first page (base + page * blob), or < 0 when absent
+    int32_t* chain = nullptr;       ///< mapped host: [0] skip count, [1] grouped steps, [2] first lacking step, [3] cap
+    int32_t* routed = nullptr;      ///< mapped host: each step's routed ids, for the pool's record of their use
+    float* weights = nullptr;       ///< the routing weights: a left-out expert's becomes 0
+    float* parts = nullptr;         ///< the experts' output rows (n_embd floats each): a left-out expert's becomes 0
+    int64_t n_embd = 0;
+    const int32_t* unbiased = nullptr;  ///< device: unbiased router picks to record, or null for `ids`
+};
+/// Groups resident experts (base + id * blob, or base + pool->res[id] * blob) into (grp_ptr, grp_start, counts,
+/// ent_dst, ent_tok) for `native_expert_grouped`.
+void moe_group_resident(const int32_t* ids, int n, int k_per_tok, const uint8_t* base, int64_t blob,
+                        unsigned long long* grp_ptr, int32_t* grp_start, int32_t* counts, int32_t* ent_dst,
+                        int32_t* ent_tok, void* stream, const PoolGroupArgs* pool = nullptr);
 }

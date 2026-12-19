@@ -134,63 +134,9 @@ void expert_set_oracle_q8_0(bool enabled);
 /// `n` must be a multiple of QKA and at most kMaxH. No allocation occurs.
 void act_quant_q8_1(const float* x, int n, ActQ& a);
 
-/// One expert: `out(H) = down( swiglu( gate(x), up(x) ) )`, all three projections Q2_0,
-/// with the configured activation and dot contracts at both quantization boundaries.
-///
-/// `blob` is one 1,382,400-byte expert in the pack's layout; `x` is the H-wide input; `out` is H-wide.
-void s2_expert_vnni(const Q2Sizes& z, const uint8_t* blob, const float* x, float* out, ExpertScratch& ws);
-
-/// The same, with the activation ALREADY quantized in the configured contract.
-/// Workers may share this read-only activation; each must own its scratch/output.
-///
-/// This split exists for the pool.  A layer runs TEN experts against ONE activation, so quantizing inside
-/// `s2_expert_vnni` would do the same 2560-element conversion ten times per layer per token - 480 redundant
-/// conversions per token.  P2.S3's work item is `(blob, x-hat quantized, block sums, weight, out)`, and this
-/// is the entry point that matches it.
-void s2_expert_vnni_q(const Q2Sizes& z, const uint8_t* blob, const ActQ& a1, float* out, ExpertScratch& ws);
-
-/// Plan v0.3 P6: ONE expert applied to up to MAXT tokens that were all routed to it (a speculative verify
-/// window routes ~1.5 tokens to each distinct expert). The 1.38 MB blob is read and its 2-bit codes unpacked
-/// ONCE per block for all tokens; only the VNNI dot and the accumulation run per token. Every token's output
-/// is bitwise equal to `s2_expert_vnni_q` on that token (same operation order per token). Legacy activation
-/// contract only; with `expert_set_oracle_q8_0(true)` it falls back to one `s2_expert_vnni_q` per token.
 inline constexpr int MAXT = 8;
-/// Plan v0.3 P4: the expert in row ranges, so several threads can share one expert.  `s2_expert_gu_rows` writes
-/// ff[r] = silu(gate_r . x) * (up_r . x) for r in [r0, r1) (of FF); `s2_expert_down_rows` writes out[r] for r in
-/// [r0, r1) (of H) from the intermediate's quantized image.  Together with `act_quant_q8_1(ff, FF, a2)` in
-/// between they are exactly `s2_expert_vnni_q`, row for row (same `row_dot`), so the result is bitwise the same.
 bool expert_oracle_q8_0_enabled();
-void s2_expert_gu_rows(const Q2Sizes& z, const uint8_t* blob, const ActQ& a1, float* ff, int r0, int r1);
-void s2_expert_down_rows(const Q2Sizes& z, const uint8_t* blob, const ActQ& a2, float* out, int r0, int r1);
 
-/// Plan v0.3 P6: the row-range kernels for up to MAXT tokens routed to the same expert (legacy contract only).
-/// Each token's rows are bitwise the single-token `s2_expert_gu_rows` / `s2_expert_down_rows`.
-void s2_expert_gu_rows_multi(const Q2Sizes& z, const uint8_t* blob, const ActQ* const* a1, int n_tokens,
-                             float* const* ff, int r0, int r1);
-void s2_expert_down_rows_multi(const Q2Sizes& z, const uint8_t* blob, const ActQ* const* a2, int n_tokens,
-                               float* const* out, int r0, int r1);
-
-struct ExpertScratchMulti {
-    ActQ a2[MAXT];
-    alignas(64) float ff[MAXT][kMaxFF];
-    ExpertScratch single;                 // the oracle-contract fallback
-};
-void s2_expert_vnni_multi(const Q2Sizes& z, const uint8_t* blob, const ActQ* const* a1, int n_tokens,
-                          float* const* out, ExpertScratchMulti& ws);
-
-/// The scalar transcription of ggml's formula - NOT a second opinion, but the ORACLE the VNNI path is checked
-/// against, and the only path available on a CPU without AVX-512.
-///
-/// `quant_acts` makes the oracle consume the SAME INT8 activation values the VNNI path uses, **at BOTH
-/// stages**.  With it OFF the oracle is exact-FP32-activation and the gap between them IS the activation
-/// contract; with it ON the two differ only by FP32 evaluation order, so a small gap there proves the kernel
-/// itself correct.  That separation is the whole point of P0.T2 and it is why this parameter exists rather
-/// than two functions.
-///
-/// CORRECTION TO THE ORIGINAL: `bench/micro/cpu_s2.cpp`'s comment says "at both stages" but its code
-/// quantizes only the intermediate, leaving the gate/up projections on raw f32 `x`.  That is invisible when
-/// the caller passes an already-quantized input - which the engine does - and shows up as a ~1.2% gap when it
-/// does not, which reads as a kernel bug and is not one.  This version quantizes both.
 /// Plan v0.3 P6: rows [r0, r1) of a Q2_0 matrix in the GGUF block layout (18 bytes per 64 weights, `row_bytes`
 /// per row, `nblocks` blocks each) against `nt` activations: out[t][r].
 void q2_0_gguf_rows_multi(const uint8_t* w, size_t row_bytes, int nblocks, const ActQ* const* a, int nt,
@@ -215,7 +161,5 @@ void q2_0_gguf_rows_multi_avx1(const uint8_t* w, size_t row_bytes, int nblocks, 
 void q2_0_gguf_rows_multi_avx1_legacy(const uint8_t* w, size_t row_bytes, int nblocks, const ActQ* const* a, int nt,
                                       float* const* out, int r0, int r1);
 void act_quant_q8_1_avx1(const float* x, int n, ActQ& a);
-
-void s2_expert_scalar(const Q2Sizes& z, const uint8_t* blob, const float* x, float* out, bool quant_acts);
 
 }  // namespace strata::kernels::cpu

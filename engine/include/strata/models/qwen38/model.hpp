@@ -7,7 +7,6 @@
 #pragma once
 
 #include "strata/models/qwen38/options.hpp"
-#include "strata/common/experts/hit_hook.hpp"
 #include "strata/common/experts/layer_split.hpp"
 #include "strata/common/experts/nibble_cache.hpp"
 #include "strata/common/kernels/cpu/pool.hpp"
@@ -118,7 +117,6 @@ struct GpuStage {
     std::vector<std::pair<int32_t, int32_t>> profile;   ///< its layers' share of the profile, hottest first
     int32_t* d_res = nullptr;                            ///< the residency table on its device
     strata::core::Verifier ver;
-    strata::core::Verifier ver_b;                        ///< --pipeline-windows: the odd windows' verifier
     strata::prefill::Prefill sp;
     cudaStream_t adapt_stream = nullptr;
     cudaEvent_t adapt_ev = nullptr;
@@ -225,10 +223,6 @@ public:
     void* sbuf = nullptr;             ///< `ss`'s memory, sized to CUDA0's own layer range after the layer-split search
     cudaStream_t main_stream = nullptr;
     void* main_cs = nullptr;          ///< `main_stream` as the session functions take it
-    uint64_t half_stride = 0;         ///< --dump-halves: the floats of one layer's record
-    std::FILE* half_dump = nullptr;   ///< --dump-halves: the file
-    float* half_stage = nullptr;      ///< --dump-halves: the pinned staging buffer the graphs copy into
-    strata::core::Doorbell db;        ///< the GPU's hand-off to the CPU expert pool
     strata::kernels::PleTable ple_table;   ///< the per-layer embedding table (in the model's second GGUF shard)
     /// The residency policy, not --ple-io ram, locked `ple_table` in RAM: the conversation cache may give the lock back
     /// (#4518)
@@ -236,7 +230,6 @@ public:
     /// strata-qwen4: the bytes its RAM page pool will take (--ram-mib), which the PLE table's residency rule counts in
     /// place of the expert arena; < 0: the arena (every expert's blob)
     int64_t ram_pool_bytes = -1;
-    float* d_parts = nullptr;         ///< the CPU pool's expert outputs, K rows, on the device
     std::vector<std::unique_ptr<GpuStage>> stages;   ///< a layer split's later stages, in layer order
     GpuStage* last_st = nullptr;      ///< the last of `stages` (it holds the head), or null without a split
     std::vector<std::pair<int32_t, int32_t>> profile;          ///< CUDA0's (layer, expert) pairs, hottest first
@@ -272,19 +265,13 @@ public:
     strata::core::PeerExperts peer;     ///< --peer-device: the second GPU's expert tier
     Drive drive;                        ///< the CPU pool's adapter, which the layers call with their missed experts
     std::FILE* routing = nullptr;       ///< --dump-routing: the file
-    strata::core::PoolFn pool_fn = nullptr;   ///< what a layer calls for its missed experts (null: --no-pool)
-    strata::core::HitFn hit_fn = nullptr;     ///< what a layer calls for its cached experts (null: no cache)
-    void* pool_user = nullptr;                ///< `pool_fn`'s argument
-    strata::core::SessionGraphs gr;     ///< the captured layer graphs (a canonical pack only)
 
     // build_hit_tables():
-    strata::core::SessionLoopScratch loop_scratch;   ///< the token path's pinned staging, reused by every token
     /// Which VRAM slot holds each (layer, expert), `layer * n_expert + expert` (kNotResident: none); empty when the
     /// hits are decided on the host.  With a layer split a slot of the cache of the stage that owns the layer.
     std::vector<int32_t> host_res;
     int32_t* d_res = nullptr;           ///< `host_res` on CUDA0
-    int32_t* d_hit_count = nullptr;     ///< the device hit path's count of hits
-    strata::core::TokenHits thits;      ///< the device hit path (`on()` false: none)
+    strata::core::TokenHits thits;      ///< the device hit path
     /// The experts' hits can be decided on the device: a cache filled from the profile, and the CPU pool on
     bool graph_hits = false;
 
@@ -353,11 +340,8 @@ private:
     int probe_split_start(LoadState& ls);
     /// Opens the helper GPUs' expert caches (--expert-cache-remote) and the peer GPU's expert tier (--peer-device).
     int open_remote_experts(LoadState& ls);
-    /// Connects the layers to the CPU pool's adapter, the GPU hit path, the stage timing and the routing trace.
+    /// Connects the layers to the CPU pool's adapter, the GPU hit path, and the routing trace.
     int wire_expert_paths(LoadState& ls);
-    /// Captures the layer graphs (a canonical pack) and refuses the --no-capture combinations that would run without
-    /// the experts or write empty dumps.
-    int capture_graphs(LoadState& ls);
 
     /// Creates the context of a helper GPU `dev`'s expert cache; false after saying why it could not.
     bool ready_remote_context(int dev);

@@ -4,8 +4,7 @@
  *
  *  - Qwen3.8's drafter file. Qwen's own release has the layer, but the quantized GGUF files leave it out. Strata's
  *    tools/mtp_fetch.py took it from Qwen's release and stored it as one GGUF file (`mtp-q2_0.gguf`,
- *    general.architecture `qwen4exp-mtp`). buildDrafter is a port of Strata's tools/mtp_rt.py, whose output it
- *    reproduces byte for byte.
+ *    general.architecture `qwen4exp-mtp`). buildDrafter writes it in the engine's native Q2_0 layout.
  *  - The MTP block that a model's own GGUF holds after its trunk (Qwen4-35B-A3B's and Qwen3.6-35B-A3B's blk.40,
  *    llama.cpp's `nextn` tensors). buildInFileDrafter gives its tensors the drafter file's names, as Strata's
  *    tools/mtp_qwen4_rt.py did for the MTP file Qwen4 was first published with. Qwen3.6's block has plain norms
@@ -13,10 +12,8 @@
  *
  *  The folder holds:
  *
- *  - experts.bin: the routed experts, one blob each. From the drafter file, in the engine's Q2_0 blob layout: gate
- *    and up rows interleaved (2r = gate row r, 2r + 1 = up row r), then the down rows; the Q2_0 codes of all of them,
- *    then their F16 scales. From a model's MTP block, the GGUF's gate, up and down rows as stored.
- *  - experts.txt (from a model's MTP block only): `format native`, then the experts' ggml types and sizes.
+ *  - experts.bin: the routed experts, one blob each: the GGUF's gate, up and down rows as stored.
+ *  - experts.txt: `format native`, then the experts' ggml types and sizes.
  *  - dense.bin, dense.txt: every other tensor, 256-byte aligned, listed as `name kind rows cols offset bytes`. The
  *    large projections become Q8_0 (ggml's reference rounding), the norm weights F32 and the rest BF16. The drafter
  *    file's norm weights get Gemma's "+1"; a model's GGUF stores them with it.
@@ -53,10 +50,15 @@ export async function buildDrafter(file: string, out: string): Promise<void> {
         || down.shape.join(',') !== [EXPERT_WIDTH, HIDDEN, EXPERTS].join(','))
         throw new RangeError(`${path.basename(file)}: the experts are not Q2_0 tensors of Qwen3.8's shape.`);
     const [gateUpBytes, downBytes] = await Promise.all([read(gateUp), read(down)]);
-    const blobs = Array.from({ length: EXPERTS }, (_, e) => getExpertBlob(
-        gateUpBytes.subarray(e * BLOB / 3 * 2, (e + 1) * BLOB / 3 * 2),
-        downBytes.subarray(e * BLOB / 3, (e + 1) * BLOB / 3)));
+    const gateUpBlob = BLOB / 3 * 2, downBlob = BLOB / 3;
+    const blobs = Array.from({ length: EXPERTS }, (_, e) => Buffer.concat([
+        gateUpBytes.subarray(e * gateUpBlob, (e + 1) * gateUpBlob),
+        downBytes.subarray(e * downBlob, (e + 1) * downBlob),
+    ]));
     await writeFile(path.join(out, 'experts.bin'), Buffer.concat(blobs));
+    await writeFile(path.join(out, 'experts.txt'), ['format native', `gu_type ${gateUp.typeId}`,
+        `d_type ${down.typeId}`, `n_expert ${EXPERTS}`, `n_embd ${HIDDEN}`, `n_ff ${EXPERT_WIDTH}`,
+        `blob_bytes ${BLOB}`, ''].join('\n'));
 
     const dense = gguf.tensors.filter(t => !t.name.includes('experts.'));
     const odd = dense.find(t => t.typeName !== 'BF16' && t.typeName !== 'F32');
@@ -221,27 +223,6 @@ async function writeDense(out: string, tensors: DenseTensor[], plusOne: boolean)
 /** Copies the checkout's draft vocabulary into the drafter folder `out`. */
 function copyDraftVocab(out: string) {
     return copyFile(path.join(STRATAQ_FOLDER, 'data', 'draft_vocab.bin'), path.join(out, 'draft_vocab.bin'));
-}
-
-/** Gets one expert's blob from its gate-and-up rows (gate rows first, then up rows) and its down rows, all Q2_0. */
-function getExpertBlob(gateUp: Buffer, down: Buffer): Buffer {
-    const rowBytes = HIDDEN / 64 * Q2_BLOCK;
-    const interleaved = Buffer.alloc(gateUp.length);
-    for (let r = 0; r < EXPERT_WIDTH; r++) {
-        gateUp.copy(interleaved, 2 * r * rowBytes, r * rowBytes, (r + 1) * rowBytes);
-        gateUp.copy(interleaved, (2 * r + 1) * rowBytes, (EXPERT_WIDTH + r) * rowBytes,
-            (EXPERT_WIDTH + r + 1) * rowBytes);
-    }
-    return Buffer.concat([getBlockParts(interleaved, 2, Q2_BLOCK), getBlockParts(down, 2, Q2_BLOCK),
-        getBlockParts(interleaved, 0, 2), getBlockParts(down, 0, 2)]);
-}
-
-/** Gets bytes `from` to `to` of every Q2_0 block of `rows`, in order. */
-function getBlockParts(rows: Buffer, from: number, to: number): Buffer {
-    const blocks = rows.length / Q2_BLOCK, out = Buffer.alloc(blocks * (to - from));
-    for (let b = 0; b < blocks; b++)
-        rows.copy(out, b * (to - from), b * Q2_BLOCK + from, b * Q2_BLOCK + to);
-    return out;
 }
 
 /** Quantizes values to Q8_0 as ggml's quantize_row_q8_0_ref does, in float32: blocks of 32, an F16 scale

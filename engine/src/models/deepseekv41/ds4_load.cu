@@ -257,83 +257,11 @@ std::vector<float> Model::Impl::q8_values(const uint8_t* q, size_t n) {
 
 bool Model::Impl::mat(Dev& d, const std::string& pre, x3::Mat& m, std::string& err, size_t* acct, int part, int np,
                       bool cols, int rot) {
+    (void) rot;
     if (const Tensor* tw = pk.get(pre + ".weight"); tw != nullptr && (tw->dtype == "BF16" || tw->dtype == "Q8_0" || tw->dtype == "Q4_K" || tw->dtype == "Q5_K" || tw->dtype == "Q6_K"))
         return mat_bf16(d, pre, *tw, m, err, acct, part, np, cols);
-    const Tensor* tr = pk.get(pre + ".trellis");
-    const Tensor* su = pk.get(pre + ".suh");
-    const Tensor* sv = pk.get(pre + ".svh");
-    if (tr == nullptr || su == nullptr || sv == nullptr || tr->shape.size() != 3) {
-        err = pre + ": not an EXL3 matrix in the pack";
-        return false;
-    }
-    if (pk.get(pre + ".mul1") == nullptr) {
-        err = pre + ": only the mul1 codebook is covered";
-        return false;
-    }
-    m.k = (int) tr->shape[0] * 16;
-    m.n = (int) tr->shape[1] * 16;
-    m.K = (int) tr->shape[2] / 16;
-    m.cb = 2;
-    m.ld = 0;
-    if (np > 1) {
-        const int whole = cols ? m.n : m.k;
-        int at = 0, w = 0;
-        if (whole % 128 != 0 || whole / 128 < np) {
-            err = pre + ": " + std::to_string(whole) + (cols ? " columns" : " rows") + " do not split in " +
-                  std::to_string(np) + " parts of 128-blocks";
-            return false;
-        }
-        split128(whole, np, part, at, w, rot);
-        std::vector<uint8_t> t0(tr->bytes), u0(su->bytes), v0(sv->bytes);
-        if (!pk.read(*tr, t0.data()) || !pk.read(*su, u0.data()) || !pk.read(*sv, v0.data())) {
-            err = pre + ": read failed";
-            return false;
-        }
-        const size_t tile = tr->bytes / ((size_t) (m.k / 16) * (m.n / 16));
-        std::vector<uint8_t> t1, u1, v1;
-        if (cols) {   // the tiles [c0 / 16, (c0 + w) / 16) of each 16-row slice, svh [c0, c0 + w)
-            const size_t c0 = (size_t) at, nt = (size_t) m.n / 16, nth = (size_t) w / 16;
-            t1.resize((size_t) (m.k / 16) * nth * tile);
-            for (size_t sl = 0; sl < (size_t) m.k / 16; ++sl)
-                std::memcpy(t1.data() + sl * nth * tile, t0.data() + (sl * nt + c0 / 16) * tile, nth * tile);
-            u1 = u0;
-            v1.assign(v0.begin() + (long) (c0 * 2), v0.begin() + (long) ((c0 + w) * 2));
-            m.n = w;
-        } else {      // the 16-row slices [r0 / 16, (r0 + w) / 16), suh [r0, r0 + w)
-            const size_t r0 = (size_t) at, row = (size_t) (m.n / 16) * tile;
-            t1.assign(t0.begin() + (long) (r0 / 16 * row), t0.begin() + (long) ((r0 + w) / 16 * row));
-            u1.assign(u0.begin() + (long) (r0 * 2), u0.begin() + (long) ((r0 + w) * 2));
-            v1 = v0;
-            m.k = w;
-        }
-        uint32_t* dt = nullptr;
-        uint16_t *ds = nullptr, *dv = nullptr;
-        if (!dalloc(d, dt, t1.size() / 4, err, acct) || !dalloc(d, ds, u1.size() / 2, err, acct) ||
-            !dalloc(d, dv, v1.size() / 2, err, acct))
-            return false;
-        cudaSetDevice(d.id);
-        CK(gpu::copy(dt, t1.data(), t1.size(), cudaMemcpyHostToDevice));
-        CK(gpu::copy(ds, u1.data(), u1.size(), cudaMemcpyHostToDevice));
-        CK(gpu::copy(dv, v1.data(), v1.size(), cudaMemcpyHostToDevice));
-        m.trellis = dt;
-        m.suh = ds;
-        m.svh = dv;
-        return x3::supported(m) || (err = pre + ": a part not covered by the EXL3 kernels", false);
-    }
-    uint32_t* dt = nullptr;
-    uint16_t *ds = nullptr, *dv = nullptr;
-    if (!dalloc(d, dt, tr->bytes / 4, err, acct) || !dalloc(d, ds, su->bytes / 2, err, acct) ||
-        !dalloc(d, dv, sv->bytes / 2, err, acct))
-        return false;
-    if (!upload(d, *tr, dt, err) || !upload(d, *su, ds, err) || !upload(d, *sv, dv, err)) return false;
-    m.trellis = dt;
-    m.suh = ds;
-    m.svh = dv;
-    if (!x3::supported(m)) {
-        err = pre + ": k " + std::to_string(m.k) + " n " + std::to_string(m.n) + " K " + std::to_string(m.K) + " not covered by the EXL3 kernels";
-        return false;
-    }
-    return true;
+    err = pre + ": missing or unsupported GGUF weight matrix in the pack";
+    return false;
 }
 
 bool Model::Impl::f32(Dev& d, const std::string& name, float*& p, std::string& err, size_t* acct, size_t want) {
@@ -451,10 +379,7 @@ bool Model::Impl::mk_head_q8(Dev& d, const std::string& name, uint8_t*& p, std::
 
 size_t Model::Impl::mat_bytes(const std::string& pre) const {
     if (const Tensor* t = pk.get(pre + ".weight")) return align256(t->bytes);
-    size_t b = 0;
-    for (const char* s : {".trellis", ".suh", ".svh"})
-        if (const Tensor* t = pk.get(pre + s)) b += align256(t->bytes);
-    return b;
+    return 0;
 }
 
 // ---- expert regions and blob layout
@@ -553,72 +478,8 @@ bool Model::Impl::read_mx_file(const Layer& l, int e, uint8_t* blob) const {
 bool Model::Impl::expert_layout(Layer& l, std::string& err) {
     if (const Tensor* t = pk.get(l.name + "ffn.experts.0.w1.weight"); t != nullptr && gg_type_of(t->dtype) > 0)
         return expert_layout_mx(l, err);
-    const std::string P = l.name + "ffn.experts.";
-    const char* parts[3] = {"w1", "w3", "w2"};   // gate, up, down
-    const char* pieces[3] = {".trellis", ".suh", ".svh"};
-    l.region_off.resize((size_t) l.n_exp);
-    l.region_bytes.resize((size_t) l.n_exp);
-    l.region_file.resize((size_t) l.n_exp);
-    size_t off = 0;
-    for (int r = 0; r < 3; ++r) {
-        const Tensor* tr = pk.get(P + "0." + parts[r] + ".trellis");
-        if (tr == nullptr || pk.get(P + "0." + parts[r] + ".mul1") == nullptr) {
-            err = P + "0." + parts[r] + ": not an EXL3 (mul1) matrix";
-            return false;
-        }
-        if (tr->shape[2] % 16 != 0 || tr->shape[2] / 16 < 1 || tr->shape[2] / 16 > 8) {
-            err = P + "0." + parts[r] + ": " + std::to_string(tr->shape[2]) +
-                  " int16 a tile - the kernels take K 1..8 and 1.5 / 2.5 / 3.5 (mul1)";
-            return false;
-        }
-        l.lay.K[r] = (int) tr->shape[2] / 16;
-        l.lay.trellis[r] = off;
-        off += align256(tr->bytes);
-        l.lay.suh[r] = off;
-        off += align256(pk.get(P + "0." + parts[r] + ".suh")->bytes);
-        l.lay.svh[r] = off;
-        off += align256(pk.get(P + "0." + parts[r] + ".svh")->bytes);
-    }
-    l.lay.cb = 2;
-    l.blob = off;
-    for (int e = 0; e < l.n_exp; ++e) {
-        const std::string E = P + std::to_string(e) + ".";
-        uint64_t lo = UINT64_MAX, hi = 0;
-        int file = -1;
-        for (int r = 0; r < 3; ++r)
-            for (int q = 0; q < 3; ++q) {
-                const Tensor* t = pk.get(E + parts[r] + pieces[q]);
-                if (t == nullptr) {
-                    err = E + parts[r] + pieces[q] + ": missing";
-                    return false;
-                }
-                if (file < 0) file = t->file;
-                if (t->file != file) {
-                    err = E + ": split across files";
-                    return false;
-                }
-                lo = std::min(lo, t->off);
-                hi = std::max(hi, t->off + t->bytes);
-                if (e == 0) l.piece_bytes[r][q] = t->bytes;
-                else if (t->bytes != l.piece_bytes[r][q]) {
-                    err = E + parts[r] + ": not the shape of expert 0's";
-                    return false;
-                }
-            }
-        l.region_off[(size_t) e] = lo;
-        l.region_bytes[(size_t) e] = hi - lo;
-        l.region_file[(size_t) e] = file;
-        for (int r = 0; r < 3; ++r)
-            for (int q = 0; q < 3; ++q) {
-                const size_t src = pk.get(E + parts[r] + pieces[q])->off - lo;
-                if (e == 0) l.piece_src[r][q] = src;
-                else if (src != l.piece_src[r][q]) {
-                    err = E + ": the pieces lie differently from expert 0's";
-                    return false;
-                }
-            }
-    }
-    return true;
+    err = l.name + "ffn.experts.0.w1.weight: missing or unsupported GGUF expert format (EXL3 packs are not supported)";
+    return false;
 }
 
 // ---- loading
@@ -657,8 +518,8 @@ bool Model::Impl::load(const Options& opt, std::string& err) {
         CK(cudaSetDevice(d.id));
         CK(gpu::create_stream_with_flags(&d.st, cudaStreamNonBlocking));
         CK(gpu::create_event_with_flags(&d.ev, cudaEventDisableTiming));
-        if (!x3::prepare(d.st) || (pk.gguf && !gg::prepare(d.st))) {
-            err = "exl3 scratch on CUDA" + std::to_string(d.id);
+        if (!gg::prepare(d.st)) {
+            err = "gguf scratch on CUDA" + std::to_string(d.id);
             return false;
         }
         CK(cudaMemGetInfo(&d.free0, &d.total));
@@ -677,8 +538,7 @@ bool Model::Impl::load(const Options& opt, std::string& err) {
             const int ty = gg_type_of(kv.second.dtype);
             if (ty >= 0) blk = std::max(blk, gg::type_block(ty));
         }
-        const int tp_align = strata::settings().int_or("ds4-tp-align", 128);
-        while (tp > 1 && (g.ff % tp != 0 || (g.ff / tp) % blk != 0 || (g.ff / tp) % tp_align != 0 ||
+        while (tp > 1 && (g.ff % tp != 0 || (g.ff / tp) % blk != 0 || (g.ff / tp) % 128 != 0 ||
                           g.heads % tp != 0 ||
                           g.o_groups % tp != 0))
             --tp;
@@ -998,8 +858,6 @@ bool Model::Impl::load(const Options& opt, std::string& err) {
                   dalloc(d, d.ext, W * ext_slice_rows() * g.hd, err) && dalloc(d, d.xe, P * D, err) &&
                   dalloc(d, d.xg, P * g.ff, err) && dalloc(d, d.xu, P * g.ff, err) && dalloc(d, d.xhh, P * g.ff, err) &&
                   dalloc(d, d.ed, P * D, err) && dalloc(d, d.plan_ptr, P, err);
-    if (ok && ds4_dbg("ds4-dbg-devh"))
-        std::fprintf(stderr, "DBG devh: id=%d h=%p h2=%p\n", d.id, (void*) d.h, (void*) d.h2);
         if (!ok) return false;
         d.attn_scr.max_t = 8;   // (run_attention's batch of independent rows; sparse_attn's own: kAttnScratchT)
         d.attn_scr.cap = (int) topk_stride();
@@ -1116,12 +974,6 @@ bool Model::Impl::load(const Options& opt, std::string& err) {
             err = "embed.weight: read failed";
             return false;
         }
-        if (ds4_dbg("ds4-dbg-emb")) std::fprintf(stderr,
-                "DBG emb pinned: %04x %04x %04x %04x  (row1: %04x %04x)\n",
-                (unsigned) embed_pinned[0], (unsigned) embed_pinned[1],
-                (unsigned) embed_pinned[2], (unsigned) embed_pinned[3],
-                (unsigned) embed_pinned[(size_t) g.dim], (unsigned) embed_pinned[(size_t) g.dim + 1]);
-
     }
     // the host side of the CPU lane and the Engram rows
     if (!halloc(h_x, (size_t) kWin * g.dim, err) || !halloc(h_w, (size_t) kWin * kPicks, err) ||
@@ -1307,13 +1159,9 @@ bool Model::Impl::finish_load(std::string& err) {
     }
     make_pools();
     {
-        const size_t E = (size_t) g.dim, FF = (size_t) g.ff, GQ = E / 256, DQ = FF / 128, S = kSlots;
+        const size_t E = (size_t) g.dim, FF = (size_t) g.ff, S = kSlots;
         c_xh.resize((size_t) NH * S * 2 * E);
-        c_xsb.resize((size_t) NH * S * 2 * (E / 128));
-        c_acc.resize((size_t) NH * S * 2 * GQ * (FF / NH));
         c_xhd.resize(S * FF);
-        c_xsd.resize(S * (FF / 128));
-        c_accd.resize((size_t) NH * S * DQ * (E / NH));
         c_yd.resize(S * E);
     }
     if (!place_paged(err)) return false;
@@ -1323,7 +1171,6 @@ bool Model::Impl::finish_load(std::string& err) {
             size_t mr = 0;
             for (const Layer& l : L)
                 if (!l.mtp) {
-                    for (uint64_t r : l.region_bytes) mr = std::max<size_t>(mr, r);
                     if (l.lay.fmt == gg::kFmtMXFP4) {   // (a GGUF's: read as its blob)
                         mr = std::max(mr, l.blob);
                         for (int r = 0; r < 3; ++r) flow_part[r] = std::max(flow_part[r], mx_part_bytes(l, r));
@@ -1603,17 +1450,6 @@ void Model::Impl::set_vm(Layer& l, int e, const uint8_t* b) {
         }
         return;
     }
-    for (int r = 0; r < 3; ++r) {
-        x3::Mat& m = l.vm[(size_t) e][(size_t) r];
-        m.trellis = (const uint32_t*) (b + l.lay.trellis[r]);
-        m.suh = (const uint16_t*) (b + l.lay.suh[r]);
-        m.svh = (const uint16_t*) (b + l.lay.svh[r]);
-        m.k = r < 2 ? g.dim : g.ff;
-        m.n = r < 2 ? g.ff : g.dim;
-        m.K = l.lay.K[r];
-        m.cb = 2;
-        m.ld = 0;
-    }
 }
 
 std::vector<int> Model::Impl::get_heat_order(const Layer& l) const {
@@ -1630,16 +1466,6 @@ bool Model::Impl::place_paged(std::string& err) {
         if (l.cpu_only) {
             err = "experts in page pools need GPU experts and no tensor parallelism";
             return false;
-        }
-        if (l.lay.fmt != gg::kFmtMXFP4) {
-            for (int r = 0; r < 3; ++r) {
-                l.hl.k[r] = r < 2 ? g.dim : g.ff;
-                l.hl.n[r] = r < 2 ? g.ff : g.dim;
-                l.hl.trellis[r] = l.lay.trellis[r];
-                l.hl.suh[r] = l.lay.suh[r];
-                l.hl.svh[r] = l.lay.svh[r];
-            }
-            l.hl.bytes = l.blob;
         }
         l.by_heat = get_heat_order(l);
         l.slot.assign((size_t) l.n_exp, -1);
@@ -1689,17 +1515,7 @@ std::vector<ExpertFileLayout> Model::Impl::get_expert_files(size_t n) const {
         const Layer& l = L[il];
         ExpertFileLayout& gl = geo[il];
         gl.n_exp = l.n_exp;
-        if (l.lay.fmt != gg::kFmtMXFP4) {
-            gl.pieces.resize((size_t) l.n_exp);
-            for (int e = 0; e < l.n_exp; ++e)
-                for (int r = 0; r < 3; ++r) {
-                    const size_t dst[] = {l.lay.trellis[r], l.lay.suh[r], l.lay.svh[r]};
-                    for (int q = 0; q < 3; ++q)
-                        gl.pieces[(size_t) e].push_back({l.region_file[(size_t) e],
-                            l.region_off[(size_t) e] + l.piece_src[r][q], l.piece_bytes[r][q], dst[q]});
-                }
-        }
-        for (int r = 0; r < 3 && gl.pieces.empty(); ++r) {
+        for (int r = 0; r < 3; ++r) {
             gl.file[r] = l.mx_file[r];
             gl.off[r] = l.mx_off[r];
             gl.stride[r] = l.mx_stride[r];

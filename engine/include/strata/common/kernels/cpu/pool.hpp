@@ -240,21 +240,7 @@ public:
     int e_cores() const { return topo_.e_cores; }
     PoolAffinity affinity() const { return affinity_; }
 
-    /// Publish `n` jobs, then block until every one has been claimed AND every worker has parked.
-    /// `jobs` must outlive the call (it does, and the workers never touch it afterwards).  The jobs' experts are Q2_0
-    /// blobs of sizes `z`, here and in `run_split` and `run_split_multi`.
-    void run(const Q2Sizes& z, ExpertJob* jobs, int n);
-
-    /// Plan v0.3 P4: the same outputs as `run`, bitwise, with every expert split by rows across all threads
-    /// (gate/up rows, then the intermediate's quantization, then down rows).  With fewer experts than threads -
-    /// the case once the VRAM tier takes half of them - `run` leaves cores idle and each expert streams at one
-    /// core's bandwidth; this streams every expert at all of them.  At most `kMaxSplit` experts.
-    void run_split(const Q2Sizes& z, ExpertJob* jobs, int n);
-    static constexpr int kMaxSplit = 16;
-    /// Plan v0.3 P6: `run_split` for multi-token jobs (at most `kMaxSplitMulti`); the rows of each expert are
-    /// read once for all of its tokens.
-    void run_split_multi(const Q2Sizes& z, ExpertJobMulti* jobs, int n);
-    /// Plan v0.3 P6: the same for a native pack's layer (ggml-cpu arithmetic, `nact` activations).
+    /// Native pack's layer (ggml-cpu arithmetic, `nact` activations).
     void run_split_multi_native(const NativeFmt& f, ExpertJobMulti* jobs, int n,
                                 NativeArithmetic arithmetic = NativeArithmetic::Default);
     static constexpr int kMaxSplitMulti = 96;
@@ -298,7 +284,7 @@ private:
     LaneTimeline* const tl_ = LaneTimeline::get();   ///< lane-timeline's record (null: off)
     int tl_phase_ = -1;   ///< the running phase's index in `tl_` (-1: not recorded), set before its publish
     void worker(int id);
-    void drain(int id, ExpertScratch& scratch, uint32_t epoch);
+    void drain(int id, uint32_t epoch);
     void run_phase(int mode, int n_tasks);
     /// Claim the next job of batch `epoch`, or -1 (that batch is exhausted, or it is not the current one).
     int claim(uint32_t epoch);
@@ -318,13 +304,7 @@ private:
     int plan_cores_ = 0;
     int plan_logical_ = 0;
     bool host_works_ = true;
-    ExpertJob* jobs_ = nullptr;
-    Q2Sizes q2_{0, 0};   ///< the published Q2_0 batch's expert sizes (run, run_split, run_split_multi)
     int njobs_ = 0;
-    /// The host's own scratch when `host_works_`.  A separate object rather than a share of `scratch_[i]`,
-    /// because a worker may own any index and the two must not be able to collide.
-    ExpertScratch host_scratch_;
-    // `run()`'s three phases, accumulated.  Host-thread only; see `phase_ms`.
     double ms_wait_park_ = 0.0;
     double ms_drain_ = 0.0;
     double ms_repark_ = 0.0;
@@ -359,18 +339,10 @@ private:
     std::condition_variable sleep_cv_;
     std::chrono::microseconds spin_before_sleep_{kSpinBeforeSleep};
     std::vector<std::thread> threads_;
-    std::vector<ExpertScratch> scratch_;   // one per worker: no allocation, no false sharing of the hot data
-    // run_split state: mode 0 = whole experts, 1 = gate/up row parts, 2 = down row parts, 8 = run_range's tasks
+    // mode: 5 = native gate/up rows, 6 = native down rows, 7 = fused dependent phase, 8 = run_range's tasks
     int mode_ = 0;
     void (*range_fn_)(void*, int) = nullptr;   ///< run_range's task
     void* range_ctx_ = nullptr;                ///< its argument
-    int parts_a_ = 1, parts_b_ = 1;
-    struct SplitBuf {
-        alignas(64) float ff[kMaxFF];
-        ActQ a2;
-    };
-    std::vector<SplitBuf> split_;
-    // run_split_multi state: mode 3 = gate/up row parts, 4 = down row parts
     ExpertJobMulti* mjobs_ = nullptr;
     int64_t mrows_ = 0;     // rows of the current multi phase across all its experts (n * FF, then n * H)
     int mtasks_ = 1;        // equal row ranges the phase is cut into

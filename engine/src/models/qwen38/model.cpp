@@ -38,7 +38,6 @@
 #include "strata/common/kernels/cpu/hadamard.hpp"
 #include "strata/models/qwen38/kernels/ngram.hpp"
 #include "strata/common/kernels/iq_kernels.hpp"
-#include "strata/models/common/kernels/s2_expert_grouped.hpp"
 #include "strata/models/qwen38/kernels/verify_kernels.hpp"
 #include "strata/models/qwen38/kernels/shared_expert.hpp"
 #include "strata/models/common/kernels/native_moe.hpp"
@@ -52,7 +51,6 @@
 #include "strata/models/qwen38/native_head.hpp"
 #include "strata/models/qwen38/verify.hpp"
 #include "strata/models/qwen38/mtp.hpp"
-#include "strata/models/qwen38/prefill/kva.hpp"
 #include "strata/models/qwen38/prefill/prefill.hpp"
 #include "strata/models/qwen38/prefill/share_rules.hpp"
 #include "strata/common/experts/ram_tier.hpp"
@@ -124,8 +122,6 @@ std::thread g_warm_thr;
 struct WarmJoin { ~WarmJoin() { if (g_warm_thr.joinable()) g_warm_thr.join(); } } g_warm_join;
 
 bool under_wddm();
-void drive_pool(void* user, const float* x_f, const int32_t* ids, const float* weights, int64_t n_embd, int64_t k,
-                float* out);
 bool pcie_auto_fork_arch_ok();
 strata::kernels::cpu::PoolAffinity measure_pool_affinity(strata::core::ExpertSource* src, int workers, bool host_works,
                                                          int tasks);
@@ -143,8 +139,7 @@ int Model::load() {
                              &Model::load_late_weights, &Model::create_sessions, &Model::load_drafter_and_head,
                              &Model::open_expert_source, &Model::start_cpu_pool, &Model::size_expert_cache,
                              &Model::open_expert_cache, &Model::open_stage_caches, &Model::check_nibble_residency,
-                             &Model::probe_split_start, &Model::open_remote_experts, &Model::wire_expert_paths,
-                             &Model::capture_graphs})
+                             &Model::probe_split_start, &Model::open_remote_experts, &Model::wire_expert_paths})
         if (const int status = (this->*phase)(ls); status != 0)
             return status;
     return 0;
@@ -385,7 +380,6 @@ int Model::apply_options(LoadState& ls) {
     const auto window_rows = strata::spec::get_window_rows(o.spec, o.mtp_max_t, o.suffix_draft, o.lookup_chain);
     o.spec = window_rows.total;
     o.mtp_max_t = window_rows.model;
-    strata::core::layer_set_shared_early(!o.shared_late);
     if (!o.native_preset.empty()) {
         bool has_ple = true;   // Qwen3.6 has no PLE table
         try {
@@ -908,34 +902,25 @@ int Model::select_devices(LoadState& ls) {
 }
 
 int Model::load_embedding(LoadState&) {
-    // the canonical Q2_0 pack's CPU kernels are AVX-512 only; a native pack runs on AVX2 CPUs as well
     if (!native_pack) {
-        // #2347: an NVFP4 / i-quant / Unsloth pack IS a native pack and runs on an AVX2 CPU (its rows have AVX2
-        // kernels).  This refusal is the canonical Q2_0 pack's, reached when the --pack folder has no
-        // native_experts.txt - a hand-written config pointing --pack at the wrong folder reads as "this CPU is too
-        // old".  Say so before the refusal, and where the file is when it sits one level down (a pack/ subfolder).
-        if (!strata::kernels::cpu::cpu_features().usable()) {
-            std::error_code ec;
-            const std::filesystem::path pk(o.pack);
-            std::fprintf(stderr, "error: strata generate: %s has no native_experts.txt, so it is read as the canonical Q2_0 "
-                                 "pack, whose CPU kernel needs AVX-512.\n"
-                                 "        An NVFP4, i-quant or Unsloth pack has that file in the folder given as --pack "
-                                 "and runs on an AVX2 CPU as well;\n",
-                         o.pack.c_str());
-            if (std::filesystem::exists(pk / "pack" / "native_experts.txt", ec))
-                std::fprintf(stderr, "        it is in %s: use that folder as --pack.\n", (pk / "pack").generic_string().c_str());
-            else
-                std::fprintf(stderr, "        if this is one of those packs, the folder is incomplete or the wrong one "
-                                     "(setup writes it; run setup again).\n");
-        }
-        strata::kernels::cpu::cpu_require_expert_support();
-    } else if (!strata::kernels::cpu::cpu_vnni_ok())
+        std::error_code ec;
+        const std::filesystem::path pk(o.pack);
+        const std::string sub = std::filesystem::exists(pk / "pack" / "native_experts.txt", ec)
+            ? " (a native_experts.txt exists in " + (pk / "pack").generic_string() + ": use that folder as --pack)"
+            : "";
+        std::fprintf(stderr, "error: strata generate: %s has no native_experts.txt (the legacy canonical S2 pack format "
+                             "was retired). Point your model configuration at the model's .gguf file so Strataq builds "
+                             "a native pack automatically%s.\n",
+                     o.pack.c_str(), sub.c_str());
+        return 2;
+    }
+    if (!strata::kernels::cpu::cpu_vnni_ok())
         std::fprintf(stderr, "strata generate: CPU expert kernels: %s\n",
                      !strata::kernels::cpu::cpu_avx2_ok()
                          ? (strata::kernels::cpu::cpu_avx1_ok() && !strata::settings().is_on("no-iq128", false)
                             ? "AVX1 (older-CPU build)"
                             : "ggml-cpu (older-CPU build)")
-                     : "AVX-2");
+                         : "AVX-2");
     if (native_pack) {
         if (o.native_preset.empty() || o.spec < 2 || o.keep_canonical ||
             (o.prefill_chunk <= 0 && o.tokens.size() > 1)) {
@@ -1094,16 +1079,7 @@ int Model::load_dense_weights(LoadState& ls) {
 int Model::configure_layers(LoadState&) {
     strata::kernels::gr_set_fp32_activations(o.gr_fp32_activations);
     strata::kernels::gr_set_native_mmvf(o.gr_native_mmvf);
-    // Plan v0.3 P3: the fused hyper-connection read rides the native (FP32-activation) contract; the per-stage
-    // and dump measurements need the unfused layout of R, so they keep the old kernels.
-    strata::core::layer_set_fast_attn(!o.no_fast_attn);
-    strata::core::layer_set_publish_kernel(!o.no_publish_kernel);
-    strata::core::layer_set_fused_gdn(!o.no_fused_gdn);
-    strata::core::layer_set_fast_select(!o.no_fast_select);
-    strata::core::layer_set_fused_gr(o.gr_native_mmvf && !o.no_fused_gr && !o.gpu_stages && o.dump_layers.empty() &&
-                                     o.dump_halves.empty() && !o.stage_timing);
     strata::core::layer_set_native_bf16(o.native_bf16);
-    strata::core::layer_set_native_flash_attn_short(o.native_flash_attn_short);
     strata::kernels::ple_set_native_bf16(o.native_bf16_extra);
     strata::kernels::shared_expert_set_native_bf16(o.native_bf16_extra);
     strata::kernels::native_moe_combine_set_enabled(o.native_moe_combine);
@@ -1147,35 +1123,6 @@ int Model::configure_layers(LoadState&) {
         return 1;
     }
     main_cs = (void*) main_stream;
-
-    // ---- **THE HALF-LEVEL DUMP HAS TO BE ARMED BEFORE `session_capture`, AND THE LADDER MUST NOT BE.**  The
-    // half copies are issued from inside `block_layer_pre`/`block_layer_post`, so they are only ever enqueued
-    // while a graph is being CAPTURED - arming `ss.block.dump` afterwards would produce a file of zeros that
-    // reads exactly like a wrong answer.  The ladder is the opposite: `session_loop` enqueues it per token on
-    // the replay stream, so it must be armed after capture to stay out of the graph.
-    half_stride = (uint64_t) 2 * g.n_embd + (uint64_t) 2 * g.hc +
-                  (uint64_t) g.n_head * g.head_dim +
-                  (uint64_t) 5 * g.n_head_kv * g.head_dim + 8;
-    if (!o.dump_halves.empty()) {
-        half_dump = std::fopen(o.dump_halves.c_str(), "wb");
-        if (half_dump == nullptr) {
-            std::fprintf(stderr, "error: strata generate: cannot write %s\n", o.dump_halves.c_str());
-            return 1;
-        }
-        const size_t n = (size_t) g.n_layers * (size_t) half_stride;
-        if (strata::core::allocate_host((void**) &half_stage, n * sizeof(float), cudaHostAllocDefault,
-            {"other", "Device allocations", "Model working buffers"}) != cudaSuccess) {
-            std::fprintf(stderr, "error: strata generate: cannot pin the half-dump staging buffer\n");
-            return 1;
-        }
-        ss.block.dump = half_stage;
-    }
-
-    if (strata::core::doorbell_init(g, K, db) == 0) {
-        std::fprintf(stderr, "error: strata generate: doorbell_init failed\n");
-        return 1;
-    }
-    ss.db = &db;
     return 0;
 }
 
@@ -1331,14 +1278,9 @@ int Model::load_ple(LoadState& ls) {
                                  "wired - and running without it is a DIFFERENT MODEL (LEDGER L123)\n");
             return 1;
         }
-        // `ple_key` is S2 and the loader has already widened its scales to f32, so the two planes are located
-        // by the sizes the `WeightRef` records rather than re-derived - the same rule `plane_ptrs` follows.
         if (!wk->quantized()) {
             // plan v0.3 P6: the IQ model files' BF16 key (the pack's extra.bin, raw BF16)
             ss.ple.w.key_bf16 = (const uint16_t*) wk->data;
-        } else if (wk->data != nullptr) {
-            ss.ple.w.key_codes = (const uint8_t*) wk->data;
-            ss.ple.w.key_scales = (const float*) ((const uint8_t*) wk->data + wk->codes_bytes);
         }
         if (o.native_ple_key && wk->quantized()) {
             if (!wk->native_data || (wk->native_type != 42 && wk->native_type != 18 && wk->native_type != 23 &&
@@ -1398,13 +1340,6 @@ int Model::load_ple(LoadState& ls) {
         std::fprintf(stderr,
                      "strata generate: PLE OFF by explicit --no-ple diagnostic request.\n"
                      "  The tokens below are NOT this model's; this is only useful for A/B measurement.\n");
-    }
-
-    if (strata::core::allocate_device(&d_parts, (size_t) K * g.n_embd * 4,
-        {"other", "Device allocations", "Model working buffers"}) != cudaSuccess ||
-        gpu::set_bytes(d_parts, 0, (size_t) K * g.n_embd * 4) != cudaSuccess) {
-        std::fprintf(stderr, "error: strata generate: the parts buffer failed\n");
-        return 1;
     }
     return 0;
 }
@@ -1530,24 +1465,6 @@ int Model::create_sessions(LoadState&) {
 }
 
 int Model::load_drafter_and_head(LoadState& ls) {
-    // KVA (0.2.7: opt-in with STRATA_KVA=1; unset is the exact 0.2.6 path): what only the engine knows.  A layer split and
-    // the batch slots read their prompts in pieces and in stages, which the one-device, one-cold-read rule of the
-    // approximate prompt read cannot follow, so they stay on the exact path (and say so here, once).  The draft layer
-    // (MTP) keeps its window, whatever it is: a session KVA approximated tells it the first cell built from a real row
-    // (the cell floor, set per request below) and every session KVA did not approximate attends exactly as with
-    // STRATA_KVA=0.
-    {
-        const strata::prefill::KvaConfig& kc = strata::prefill::kva_config();
-        strata::prefill::KvaEngine& ke = strata::prefill::kva_engine();
-        if (kc.on) {
-            // (strata-qwen4 has not been run with KVA: its conversations' cells and the draft layer's are pool pages)
-            ke.blocked = "strata-qwen4";
-            if (kc.explicit_on)
-                std::fprintf(stderr, "strata generate: KVA (the approximate late-layer prompt read) is off here: %s\n",
-                             ke.blocked.c_str());
-            mtp.enable_cell_floor(kc.wants_cell_floor(ke, !o.mtp.empty() && o.spec >= 2));
-        }
-    }
     // Secure MTP's CUDA0 allocations before the large host arena is registered with both CUDA contexts.
     // In particular WDDM can refuse the draft weights after mapping tens of GiB of host pages.
     if (!o.mtp.empty()) {
@@ -2264,107 +2181,20 @@ int Model::wire_expert_paths(LoadState&) {
     for (int r = 0; r < 3; ++r) if (o.expert_cache_remote[(size_t) r] > 0)
         drive.d.remote[drive.d.remote_count++] = &remote_experts[(size_t) r];
     drive.d.peer = peer.valid() ? &peer : nullptr;
-    drive.d.hit_cpu_order = o.expert_cache_cpu_order;
-    drive.d.split_rows = !o.no_split_rows;
     drive.d.pool = &pool;
     drive.d.src = srcp;
     drive.d.n_expert = g.n_expert;
-    drive.d.jobs.resize((size_t) K);
-    // ---- R4.2c: THE HIT PATH.  Every one of these is required for `hits_ready()`, which is all-or-nothing on
-    // purpose: a half-configured hit path would compute some experts twice and others not at all, and a token
-    // built on that is wrong rather than refused.
-    void* hit_scratch = nullptr;
-    int32_t* d_hit_slot = nullptr;
-    int32_t* d_hit_dst = nullptr;
-    uint8_t* d_hit_q8 = nullptr;
-    float* d_hit_q8_scale = nullptr;   ///< R4.2h: the fp32 activation scales the CPU path also uses
-    float* d_hit_out = nullptr;
     if (o.expert_cache > 0 && !o.no_pool) {
-        const uint64_t sb = strata::kernels::moe_hit_grouped_scratch_bytes(K, g.n_embd, g.n_ff);
-        if (strata::core::allocate_device(&hit_scratch, (size_t) sb,
-            {"other", "Device allocations", "Model working buffers"}) != cudaSuccess ||
-            strata::core::allocate_device((void**) &d_hit_slot, (size_t) K * sizeof(int32_t),
-                {"other", "Device allocations", "Model working buffers"}) != cudaSuccess ||
-            strata::core::allocate_device((void**) &d_hit_dst, (size_t) K * sizeof(int32_t),
-                {"other", "Device allocations", "Model working buffers"}) != cudaSuccess ||
-            strata::core::allocate_device((void**) &d_hit_q8, (size_t) (g.n_embd / 32) * 34,
-                {"other", "Device allocations", "Model working buffers"}) != cudaSuccess ||
-            // R4.2h: the fp32 activation scales.  Without this the GPU's hits use the block's fp16 `d`
-            // while the CPU's misses use `ActQ::scale`, which is fp32 - a 4.761e-04 relative disagreement on
-            // every chunk, and the reason enabling the cache changed the tokens.
-            strata::core::allocate_device((void**) &d_hit_q8_scale, (size_t) (g.n_embd / 32) * sizeof(float),
-                {"other", "Device allocations", "Model working buffers"}) != cudaSuccess ||
-            strata::core::allocate_device((void**) &d_hit_out, (size_t) K * g.n_embd * 4,
-                {"other", "Device allocations", "Model working buffers"}) != cudaSuccess) {
-            std::fprintf(stderr, "error: strata generate: the R4 hit path could not allocate its device buffers\n");
-            return 1;
-        }
         drive.d.cache = &xcache;
         drive.d.cache_stream = main_cs;
         drive.d.cache_base = (const uint8_t*) xcache.device_slot(0);
         drive.d.cache_blob = xcache.slot_bytes();
         drive.d.cache_slot_off = xcache.slot_offsets();
-        drive.d.hit_scratch = hit_scratch;
-        drive.d.parts_out = d_parts;
-        drive.d.hit_out = d_hit_out;
-        drive.d.parts_elems = K * g.n_embd;
-        drive.d.mixed = ss.block.mixed;
-        drive.d.x_q8_0_hit = d_hit_q8;
-        drive.d.x_q8_0_hit_scale = d_hit_q8_scale;
-        drive.d.d_slot = d_hit_slot;
-        drive.d.d_dst = d_hit_dst;
-        drive.d.h_slot.resize((size_t) K);
-        cudaEvent_t hit_done = nullptr;
-        if (gpu::create_event(&hit_done) != cudaSuccess) {
-            std::fprintf(stderr, "error: strata generate: the hit path could not create its probe event\n");
-            return 1;
-        }
-        drive.d.hit_done = (void*) hit_done;
-        drive.d.hit_poke = !o.no_hit_poke;
-        drive.d.h_dst.resize((size_t) K);
-        mem_mark("the R4 hit path");
         std::fprintf(stderr, "strata generate: R4 hit path ON - resident experts are computed on the GPU\n");
-    }
-    // ---- P0.S8: the routing trace.  Only meaningful with the pool running, because the ids arrive through
-    // the doorbell that the pool consumes - so `--no-pool` is refused rather than silently producing an empty
-    // file that would read as "the router selected nothing".
-    // ---- PER-STAGE TIMING.  `--no-capture` only: an event recorded inside a stream capture is silently
-    // dropped, so a captured graph cannot carry these events and the numbers would be zeros that read as
-    // "every stage is free".  Refusing is the fix.
-    if (o.stage_timing) {
-        if (!o.no_capture) {
-            std::fprintf(stderr, "error: strata generate: --stage-timing records CUDA events inside the layer path, "
-                                 "and an event record inside a stream capture is silently dropped. Pass "
-                                 "--no-capture as well.\n");
-            return 2;
-        }
-        if (!strata::core::stage_timing_enable()) {
-            std::fprintf(stderr, "error: strata generate: stage_timing_enable failed\n");
-            return 1;
-        }
-        strata::core::stage_timing_name(0, "gr_read (attn)");
-        strata::core::stage_timing_name(1, "attention block");
-        strata::core::stage_timing_name(2, "gr_write (attn)");
-        strata::core::stage_timing_name(3, "gr_read (ffn)");
-        strata::core::stage_timing_name(4, "moe_route");
-        strata::core::stage_timing_name(5, "moe_finish");
-        strata::core::stage_timing_name(6, "gr_write (ffn)");
-        // The GDN block's internals.  It is 36 of the 48 layers, 0.96 ms each, and its entire weight traffic
-        // is ~26 MB - so ~0.11 ms at the measured read rate.  ~13 tiny latency-bound launches live in it and
-        // a single "attention block" number cannot say which one costs anything.
-        strata::core::stage_timing_name(8, "  gdn: quantize x");
-        strata::core::stage_timing_name(9, "  gdn: qkv gemv");
-        strata::core::stage_timing_name(10, "  gdn: conv+silu");
-        strata::core::stage_timing_name(11, "  gdn: l2 norms");
-        strata::core::stage_timing_name(12, "  gdn: alpha/beta/gate");
-        strata::core::stage_timing_name(13, "  gdn: gdn_step");
-        strata::core::stage_timing_name(14, "  gdn: z + out_norm");
-        strata::core::stage_timing_name(15, "  gdn: out gemv");
     }
     if (!o.dump_routing.empty()) {
         if (o.no_pool) {
-            std::fprintf(stderr, "error: strata generate: --dump-routing needs the expert pool; the routed ids reach "
-                                 "the host through the doorbell the pool reads. Drop --no-pool.\n");
+            std::fprintf(stderr, "error: strata generate: --dump-routing needs the expert pool; drop --no-pool.\n");
             return 2;
         }
         routing = std::fopen(o.dump_routing.c_str(), "wb");
@@ -2374,77 +2204,10 @@ int Model::wire_expert_paths(LoadState&) {
         }
         drive.routing = routing;
     }
-    pool_fn = o.no_pool ? nullptr : &drive_pool;
-    // The hit hook rides the same switch as the pool: with no pool there is no `parts` staging to
-    // write into, and a hit path with nowhere to write is a wrong token rather than an error.
-    hit_fn = (o.no_pool || o.expert_cache <= 0) ? nullptr : &strata::core::expert_hit_run;
-    pool_user = o.no_pool ? nullptr : (void*) &drive;
     std::fprintf(stderr, "strata generate: %d expert-pool workers%s%s\n", pool.workers(),
                  pool.host_works() ? " + the host thread" : "",
                  o.no_pool ? " (UNUSED: --no-pool)" : "");
-    return 0;
-}
-
-int Model::capture_graphs(LoadState&) {
-    // **THE MISALIGNMENT WARNING THAT STOOD HERE IS GONE, BECAUSE THE MISALIGNMENT IS FIXED.**
-    //
-    // It said the tokens were not the model's, and it was true: `session_loop` handed layer `l`'s expert
-    // outputs to layer `l+1`, which multiplied them by layer `l+1`'s router weights (LEDGER L100).  The loop
-    // now runs a captured PAIR per layer - `pre[l]` ending with the router and the doorbell, then the CPU
-    // pool, then `post[l]` which combines those experts with THAT layer's weights - so layer `l`'s experts meet
-    // layer `l`'s routing.  The generated ids changed the moment it landed, which is what a correctness fix
-    // looks like from the outside.
-    //
-    // The cost is real and is recorded rather than hidden: the window for the CPU pool is now whatever GPU
-    // work follows the ring inside `pre[l]`, which is the shared expert and nothing else - 0.038 ms against
-    // 0.514 ms of CPU work per layer.  A per-layer CPU expert pool cannot be hidden behind a strictly serial
-    // residual chain; the CPU term is answered by Phase 3's VRAM expert cache, not by this pipeline.
-
-    // ---- the graphs
-    if (!o.no_capture && !native_pack) {   // plan v0.3 P6: a native pack runs verify windows only
-        // a layer split's CUDA0 session owns only [0, split_at[0]), so its graphs cover that range; the
-        // whole-model replay paths (`session_loop`, the plain generate loop) refuse rather than read another
-        // stage's state - a split runs its layers on the stages' verifiers (serve) or prefill stage chain
-        if (!strata::core::session_capture(wt, g, ss, d_parts, gr, err, /*split=*/o.gpu_stages, 0,
-                                           multi_gpu ? split_at[0] : -1)) {
-            std::fprintf(stderr, "error: strata generate: session_capture: %s\n", err.c_str());
-            return 1;
-        }
-    }
-
-    // **`--no-capture` AND THE EXPERTS ARE MUTUALLY EXCLUSIVE, AND SILENTLY SO.**
-    //
-    // The CPU expert pool is wired into `session_loop` - the host loop around the captured graphs - and
-    // `session_token` has no pool hook at all.  So `--no-capture` did not merely change HOW the layers were
-    // launched: it ran the whole model with `parts` left at whatever the buffer held, which is ZERO, and the
-    // only symptom was `expert blobs 0` in a stats line nobody had to read.  A run that silently omits the
-    // routed experts is not a slow measurement of this model, it is a measurement of a different model.
-    //
-    // Refusing is the fix.  `--no-pool` is the explicit way to say "I want the GPU-only floor".
-    if (o.no_capture && !o.no_pool) {
-        std::fprintf(stderr,
-                     "error: strata generate: --no-capture runs `session_token`, which has NO CPU expert pool hook, so "
-                     "the routed experts would silently contribute nothing. Pass --no-pool as well if the "
-                     "GPU-only floor is what you want.\n");
-        return 2;
-    }
-    // The ladder is written by `session_loop`, and `session_token` does not touch the staging buffer at all - so
-    // accepting the flag there would produce a file of uninitialised memory, which reads as a wrong answer rather
-    // than as a mistake.  `--no-capture` without `--no-pool` is already refused above, so this catches the pair.
-    if (o.no_capture && !o.dump_layers.empty()) {
-        std::fprintf(stderr,
-                     "error: strata generate: --dump-layers is written by `session_loop`; `--no-capture` runs "
-                     "`session_token` instead, which never fills the staging buffer. Drop one of the two.\n");
-        return 2;
-    }
-    if (o.no_capture && !o.dump_halves.empty()) {
-        std::fprintf(stderr,
-                     "error: strata generate: --dump-halves is CAPTURED into the layer graphs, so it needs the "
-                     "captured path; `--no-capture` never records it. Drop one of the two.\n");
-        return 2;
-    }
-
-    mem_mark("the expert cache and the graphs");
+    mem_mark("the expert cache");
     std::fprintf(stderr, "strata generate: session is up (engine %s)\n", STRATA_VERSION);
     return 0;
 }
@@ -2461,23 +2224,11 @@ bool Model::ready_remote_context(int dev) {
 }
 
 int Model::build_hit_tables(bool dumping_layers) {
-    // ---- **THE TOKEN PATH ALLOCATES NOTHING (P2.T10, review finding H3).**
-    //
-    // `session_loop` used to allocate its pinned staging buffer, its probe event and its host pin ON EVERY
-    // TOKEN, and `cudaFreeHost` at the end of each call implicitly synchronises the device - so every token
-    // finished with a device-wide sync nobody asked for.  The scratch is created once here and reused; it also
-    // owns the host pin for the whole session rather than taking and releasing it per token.
-    // Initialised unconditionally, including under --no-pool: the loop validates the scratch it is handed, so
-    // passing a default-constructed one is an error rather than a fallback.  (It was, and the guard caught it -
-    // which is the point of the guard.)  One allocation at setup either way.
-    if (!loop_scratch.init((size_t) K * g.n_embd * 4, err)) {
-        std::fprintf(stderr, "error: strata generate: %s\n", err.c_str());
-        return 1;
-    }
+    (void) dumping_layers;
     // Plan v0.3 P4: with a PROFILE-filled cache the residency is static, so the hit decision moves onto the
-    // device.  (A cache filled on demand still needs the per-layer host path.)
-    graph_hits = hit_fn != nullptr && !profile.empty() && !o.no_pool;
-    if (graph_hits && !o.no_capture && !dumping_layers && half_dump == nullptr) {
+    // device.
+    graph_hits = o.expert_cache > 0 && !o.no_pool && !profile.empty();
+    if (graph_hits) {
         // strata-qwen4 keeps its MTP drafter's experts as one more layer, n_layers; their rows follow the trunk's.
         const size_t trunk = (size_t) (g.n_layers * g.n_expert);
         host_res.assign(trunk + (!o.mtp.empty() ? (size_t) g.n_expert : 0), strata::core::kNotResident);
@@ -2491,8 +2242,6 @@ int Model::build_hit_tables(bool dumping_layers) {
             }
         if (strata::core::allocate_device((void**) &d_res, host_res.size() * sizeof(int32_t),
             {"other", "Device allocations", "Model working buffers"}) != cudaSuccess ||
-            strata::core::allocate_device((void**) &d_hit_count, sizeof(int32_t),
-                {"other", "Device allocations", "Model working buffers"}) != cudaSuccess ||
             put_residency(d_res) != cudaSuccess) {
             std::fprintf(stderr, "error: strata generate: the device residency table could not be staged\n");
             return 1;
@@ -2510,13 +2259,6 @@ int Model::build_hit_tables(bool dumping_layers) {
         }
         thits.cache_base = drive.d.cache_base;
         thits.blob = drive.d.cache_blob;
-        thits.d_slot = drive.d.d_slot;
-        thits.d_dst = drive.d.d_dst;
-        thits.d_count = d_hit_count;
-        thits.x_q8 = drive.d.x_q8_0_hit;
-        thits.x_scale = drive.d.x_q8_0_hit_scale;
-        thits.scratch = drive.d.hit_scratch;
-        thits.hit_out = drive.d.hit_out;
         drive.d.host_res = host_res.data();
         std::fprintf(stderr, "strata generate: device hit path: %lld resident experts, decided on the device\n",
                      (long long) resident);
@@ -2606,7 +2348,7 @@ bool alloc_split_handoffs(const strata::core::ModelGeometry& g, int rows, std::v
     return true;
 }
 
-Model::~Model() { loop_scratch.free(); }
+Model::~Model() = default;
 
 bool Model::is_cpu_share_default_ok() {
     // 0.1.42 (H11): the default CPU share is armed only when the host has the memory for it.  One line says why not;
@@ -3005,32 +2747,6 @@ bool under_wddm() {
     static const bool dxg = std::filesystem::exists("/dev/dxg");
     return dxg;
 #endif
-}
-
-void drive_pool(void* user, const float* x_f, const int32_t* ids, const float* weights, int64_t n_embd, int64_t k,
-                float* out) {
-    Drive* t = (Drive*) user;
-    strata::core::expert_pool_dispatch(&t->d, x_f, ids, weights, n_embd, k, out);
-    // THE ROUTING TRACE.  Written AFTER the dispatch so the layer index is still this layer's: `d.layers` is
-    // advanced by the adapter as it consumes the blob, and reading it after the call is the same value the
-    // dispatch used.  Record = int32 layer, int32 k, k int32 ids, k float weights.
-    if (t->routing != nullptr) {
-        // **`d.layers` HAS ALREADY BEEN ADVANCED BY THE TIME THIS RUNS, AND THE FIRST TRACE WAS OFF BY ONE
-        // BECAUSE OF IT.**  The adapter walks the blob by incrementing `d.layers` as it consumes each layer's
-        // experts, so after the dispatch it holds the NEXT layer's index.  `tools/make_profile.py` caught it
-        // with a bounds check when the trace turned out to span 1..48 instead of 0..47.  The hit-rate CURVE was
-        // unaffected - it is a per-layer split, and shifting every layer by one preserves both metrics - but
-        // anything keyed on the layer index, which is exactly what a cache profile is, would have been wrong.
-        const int32_t layer_idx = (int32_t) (t->d.layers - 1);
-        if (layer_idx < 0 || layer_idx >= strata::core::get_kernel_geometry().n_layers) {
-            std::fprintf(stderr, "strata generate: the routing trace saw layer %d, outside the model's layers\n", layer_idx);
-            return;
-        }
-        const int32_t rec[2] = {layer_idx, (int32_t) k};
-        std::fwrite(rec, sizeof rec, 1, t->routing);
-        std::fwrite(ids, sizeof(int32_t), (size_t) k, t->routing);
-        std::fwrite(weights, sizeof(float), (size_t) k, t->routing);
-    }
 }
 
 /// 0.2.7: gfx12 native packs start their decode miss split at 0.15 instead of the x16 share 0.55.  Measured on an R9700
