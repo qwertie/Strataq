@@ -75,7 +75,8 @@ public:
     /// the ones of the first `max_experts` that fit (PagePoolConfig::expert_ranking).  From then on the cache's
     /// `admit` takes pages from the pool.  The pool opens without experts: `refill` brings in those of the first
     /// `max_experts` that fit (is_refill_wanted).
-    /// The pool grows to `bytes` as `growth` says (PagePool::resize).
+    /// The pool grows to `bytes` as `growth` says (PagePool::resize). If growth runs out of memory, opening succeeds
+    /// with a smaller pool as long as at least one chunk remains.
     bool open(ExpertCache& cache, ChunkMemory memory, uint64_t bytes, const StateLayout& layout,
               PagePoolConfig config, const std::vector<uint64_t>& blob_bytes, int64_t n_expert, int64_t max_experts,
               const std::vector<ExpertKey>& ranking, const PoolGrowth& growth, std::string& err);

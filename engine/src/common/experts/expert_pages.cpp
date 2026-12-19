@@ -162,9 +162,8 @@ bool ExpertPages::open_pool(ChunkMemory memory, uint64_t bytes, const StateLayou
         err = std::string("the page pool: ") + e.what();
         return false;
     }
-    // (a start that reaches the end of the memory's own takes that much: its room was an estimate, get_gpu_room)
-    if (const PoolResize r = pool_->resize(bytes, growth);
-        (!r.refusal.empty() && !r.own_memory_full) || pool_->report().total.pages == 0) {
+    // Memory estimates (get_gpu_room) can become stale as other programs allocate; a smaller pool is still usable.
+    if (const PoolResize r = pool_->resize(bytes, growth); pool_->report().total.pages == 0) {
         err = "the page pool: " + (r.refusal.empty() ? std::string("no room for a chunk") : r.refusal);
         return false;
     }

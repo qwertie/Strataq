@@ -2,7 +2,8 @@
 // their bytes and reads the others into its staging ring (once each, also after prefetch), gives experts' pages to a
 // paused conversation and takes them back after it leaves, copies in an expert a GPU evicts, keeps an expert a step
 // reads from the SSD in place of one used before the step's layer, replaces one expert by another in place (alone, in
-// a batch), copies in several experts a GPU evicts at once, and takes a new ranking (a layer split's cut moved).
+// a batch), copies in several experts a GPU evicts at once, and takes a new ranking (a layer split's cut moved).  A
+// pool that starts in memory with less room than asked keeps what it got.
 #include "strata/common/experts/ram_experts.hpp"
 
 #include <algorithm>
@@ -10,7 +11,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <thread>
+#include <vector>
 
 using namespace strata::core;
 
@@ -437,6 +440,28 @@ int main() {
         async_ram.clear_pending_moves();
         check(async_ram.use_blobs(&miss1, &b1, 1, [](const uint8_t* const*) { return true; }) && waits == w_u0 + 1,
               "clear_pending_moves releases gpu_staging_ for reuse without waiting");
+    }
+    {
+        // a start in memory that runs out after 2 of the 4 chunks asked for (another program holds the rest)
+        std::vector<std::unique_ptr<uint8_t[]>> taken;
+        ChunkMemory short_memory;
+        short_memory.alloc = [&taken](uint64_t n) {
+            return taken.size() < 2 ? taken.emplace_back(new uint8_t[n]).get() : nullptr;
+        };
+        short_memory.free = [&taken](uint8_t* p) {
+            std::erase_if(taken, [p](const std::unique_ptr<uint8_t[]>& c) { return c.get() == p; });
+        };
+        short_memory.copy = [](uint8_t* to, const uint8_t* from, uint64_t n) {
+            std::memcpy(to, from, (size_t) n);
+            return true;
+        };
+        PagePoolConfig chunks = config;
+        chunks.chunk_bytes = 4 * kPage;
+        ExpertPages short_pages;
+        check(short_pages.open(std::move(short_memory), 16 * kPage, layout, chunks, kBlobs, kExperts, kExperts * 3,
+                               ranking, {}, err),
+              err.c_str());
+        check(short_pages.pool().report().total.pages == 8, "a start keeps the chunks the memory had room for");
     }
     std::printf("ram_experts_test: %d checks passed\n", checks);
     return 0;
