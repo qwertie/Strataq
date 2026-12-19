@@ -3,8 +3,8 @@
 // instead of a gathered copy.  Included only by the per-type instance TUs (CMake: mmq_tab_instance.cu.in); moe_mmq.cu
 // sees the declarations in moe_mmq_tab.hpp.
 //
-// Mirrored from llama.cpp 3cf03257f219afbe7334045ff7c6a06ac68c627d (the fetched pin; the vendored third_party tree's
-// mmq.cuh is byte-identical to it), ggml/src/ggml-cuda/mmq.cuh:
+// Mirrored from llama.cpp 3cf03257f219afbe7334045ff7c6a06ac68c627d (the commit the vendored ggml-cuda is kept at:
+// third_party/strata-ggml/UPSTREAM.md; its mmq.cuh is byte-identical to that commit's), ggml/src/ggml-cuda/mmq.cuh:
 //   mul_mat_q          lines  953-1238  -> mul_mat_q_tab
 //   launch_mul_mat_q   lines 1395-1475  -> launch_mul_mat_q_tab
 //   mul_mat_q_switch_J lines 1477-1558  -> mul_mat_q_tab_switch_J

@@ -23,6 +23,8 @@ option to use local builds. For a HIP build it adds the ROCm folder of the build
 Build the engine of your model (`strata-qwen4` for Qwen, `strata-ds41` for DeepSeek) with CMake. On
 Windows with an AMD card, use the HIP SDK or a TheRock ROCm folder: set `ROCM_PATH` to it (`rocm-sdk path --root`).
 The engine's vendored ggml and the picture reader share the llama.cpp pin in `engine/third_party/llama.cpp.commit`.
+The MMQ prompt kernels (`ggml-cuda`) are the exception: the vendored tree keeps them at an older commit
+(`engine/third_party/strata-ggml/UPSTREAM.md` says why).
 
 With CMake on Linux, for AMD (HIP):
 
@@ -41,6 +43,7 @@ cmake --build build-hip --target strata-qwen4 strata-ds41 -j 8
   `-DCMAKE_HIP_COMPILER=/path/to/rocm/llvm/bin/clang++`.
 - Do not turn on both GPU backends in one build.
 - ggml comes from `engine/third_party/strata-ggml`; `-DSTRATA_GGML_DIR=<llama.cpp checkout>` takes it from elsewhere.
+  A CUDA build then compiles that checkout's MMQ kernels too, which works only with llama.cpp `3cf03257`.
 
 ### Checking a CUDA build via Docker (on a non-NVIDIA PC)
 
@@ -66,7 +69,6 @@ Qwen models read pictures through `strata-vision` (llama.cpp's mtmd library and 
 CMake project in `engine/tools/vision`. `Build-engine` builds it after the engines (`Build-engine strata-vision`
 builds only it): it downloads llama.cpp's source at the shared pin into `engine/third_party/llama.cpp` with curl and tar,
 builds the readers in revision-specific `engine/build/vision-*` folders and copies them beside the engines.
-The reader build backports Qwen4 tokenizer support from llama.cpp #33626.
 By hand, the top of its `CMakeLists.txt` gives the commands (`-DLLAMA_DIR=` names the llama.cpp checkout).
 With `-DSTRATA_VISION_HIP=ON` it is the AMD GPU reader, `strata-vision-hip`; with `-DSTRATA_VISION_CUDA=ON`,
 `strata-vision` reads on an NVIDIA card; otherwise it reads on the CPU. The app looks for it beside the engine

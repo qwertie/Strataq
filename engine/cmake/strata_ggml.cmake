@@ -5,7 +5,7 @@
 
 # which ggml tree the engine builds from: the vendored third_party/strata-ggml, or the -DSTRATA_GGML_DIR override (repo_root: the checkout)
 macro(strata_ggml_resolve repo_root)
-set(STRATA_GGML_DIR "" CACHE PATH "llama.cpp checkout to take ggml from instead of the vendored third_party/strata-ggml (empty: the vendored tree)")
+set(STRATA_GGML_DIR "" CACHE PATH "llama.cpp checkout to take ggml from instead of the vendored third_party/strata-ggml (empty: the vendored tree). A CUDA or HIP-MMQ build also takes ggml-cuda from it, and compiles only with the MMQ interface of llama.cpp 3cf03257")
 if(STRATA_GGML_DIR)
   set(_strata_ggml_root "${STRATA_GGML_DIR}")
 else()

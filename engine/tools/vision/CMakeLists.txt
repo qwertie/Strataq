@@ -79,36 +79,6 @@ if(STRATA_VISION_HIP)
   target_compile_options(ggml-hip PRIVATE --offload-compress)
 endif()
 
-# Backport llama.cpp #33626 for the shared pin. Compile a patched copy in the build folder so the downloaded
-# source stays intact and a newer checkout passed via LLAMA_DIR can use its own Qwen4 support.
-set(_vocab_source "${LLAMA_DIR}/src/llama-vocab.cpp")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_vocab_source}")
-file(READ "${_vocab_source}" _llama_vocab)
-if(NOT _llama_vocab MATCHES [=[tokenizer_pre == "qwen4"]=])
-  set(_qwen35_start [=[                    tokenizer_pre == "qwen35") {]=])
-  set(_qwen4_start [=[                    tokenizer_pre == "qwen4") {
-                pre_type = LLAMA_VOCAB_PRE_TYPE_QWEN35;
-                ignore_merges = true;
-                clean_spaces = false;
-            } else if (
-                    tokenizer_pre == "qwen35") {]=])
-  get_target_property(_llama_sources llama SOURCES)
-  if(NOT _llama_vocab MATCHES "LLAMA_VOCAB_PRE_TYPE_QWEN35"
-     OR NOT "llama-vocab.cpp" IN_LIST _llama_sources)
-    message(FATAL_ERROR "Cannot apply the Qwen4 tokenizer backport to ${LLAMA_DIR}")
-  endif()
-  string(REPLACE "${_qwen35_start}" "${_qwen4_start}" _patched_llama_vocab "${_llama_vocab}")
-  if(_patched_llama_vocab STREQUAL _llama_vocab)
-    message(FATAL_ERROR "Cannot find the Qwen3.5 tokenizer in ${_vocab_source}")
-  endif()
-  set(_patched_vocab_source "${CMAKE_CURRENT_BINARY_DIR}/llama-vocab.cpp")
-  file(CONFIGURE OUTPUT "${_patched_vocab_source}" CONTENT "@_patched_llama_vocab@" @ONLY)
-  list(REMOVE_ITEM _llama_sources llama-vocab.cpp)
-  set_property(TARGET llama PROPERTY SOURCES "${_llama_sources}")
-  set_source_files_properties("${_patched_vocab_source}" TARGET_DIRECTORY llama PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
-  target_sources(llama PRIVATE "${_patched_vocab_source}")
-endif()
-
 add_executable(strata-vision strata_vision.cpp)
 if(MSVC)   # #3202: the ANSI code page of the process is UTF-8, so a Cyrillic model folder reaches the reader intact (see ../../CMakeLists.txt)
   target_sources(strata-vision PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/strata-utf8.manifest)

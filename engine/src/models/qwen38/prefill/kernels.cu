@@ -1,4 +1,5 @@
 ﻿#include "strata/base/gpu/managed_memory.hpp"
+#include "strata/base/gpu/emulate.hpp"
 #include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
 // src/models/qwen38/prefill/kernels.cu - see include/strata/models/qwen38/prefill/kernels.hpp.

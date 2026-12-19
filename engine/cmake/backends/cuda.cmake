@@ -121,12 +121,12 @@ macro(strata_cuda_mmq)
     # mul_mat_q_case (struct mmq_args included).  A fingerprint of that text instead of a compile probe: nothing is
     # compiled at configure time, and a llama.cpp tree with another scheduler turns the feature off instead of
     # failing the build.  _strata_mmq_tab_known: the hashes moe_mmq_tab.cuh was verified against (3cf03257, the
-    # pinned commit, which is also what third_party/strata-ggml holds).
+    # llama.cpp commit third_party/strata-ggml keeps ggml-cuda at).
     set(_strata_mmq_tab_on OFF)
     if(STRATA_MMQ_TAB AND NOT STRATA_HIP_GFX906)   # gfx906 compiles no .cu from here (its HIP glob): no tab at all
       if(NOT STRATA_GGML_DIR)
-        # the vendored third_party/strata-ggml is the tree moe_mmq_tab.cuh was verified against (its mmq.cuh is the pinned file, unedited), and
-        # tools/check_vendored.py keeps its bytes: no fingerprint of mmq.cuh is needed
+        # the vendored third_party/strata-ggml is the tree moe_mmq_tab.cuh was verified against (its mmq.cuh is 3cf03257's file, unedited), and
+        # tools/source-rules/vendored-ggml.test.ts keeps its bytes: no fingerprint of mmq.cuh is needed
         set(_strata_mmq_tab_on ON)
       else()   # a -DSTRATA_GGML_DIR checkout: only the verified scheduler is accepted
         set(_strata_mmq_tab_known 36e4dc716c504470ec09cc0852d29a6ac5eace257f6e5e72db3805ca4f043eb0)

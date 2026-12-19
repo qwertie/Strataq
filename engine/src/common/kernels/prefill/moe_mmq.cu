@@ -1,5 +1,5 @@
 // src/common/kernels/prefill/moe_mmq.cu - see include/strata/common/kernels/prefill/moe_mmq.hpp.  llama.cpp's MMQ
-// (ggml-cuda, MIT) is compiled from the pinned llama.cpp checkout the build already takes ggml from;
+// (ggml-cuda, MIT) is compiled from third_party/strata-ggml, which keeps it at llama.cpp 3cf03257 (UPSTREAM.md);
 // src/common/kernels/prefill/ggml_cuda_host.cu supplies the few host symbols of ggml-cuda.cu it references.
 #include "strata/base/settings.hpp"
 #include "strata/common/kernels/prefill/moe_mmq.hpp"
