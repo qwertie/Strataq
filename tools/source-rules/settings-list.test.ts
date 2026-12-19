@@ -14,6 +14,7 @@ import test from 'node:test';
 import { expectNone, findStrings, listFiles, readCppFiles, ROOT, stripComments, TEST_PROGRAM } from './cpp-sources.ts';
 
 const LIST = 'engine/src/common/settings_list.cpp';
+const LIST_FILES = [LIST, 'engine/src/common/settings_list_minor.inc'];
 /** Matches an engine's own option: compared with an argument, or the first item of an option table's entry. */
 const OPTION = /(?:==\s*|\{\s*)"--([a-z0-9-]+)"/g;
 /** Matches a read through strata::settings(): group 1 or 2 is the reader, group 3 the setting. */
@@ -56,12 +57,12 @@ interface Read {
     rel: string;
 }
 
-const listText = readFileSync(path.join(ROOT, LIST), 'utf8');
+const listText = LIST_FILES.map(f => readFileSync(path.join(ROOT, f), 'utf8')).join('\n');
 const listed = new Map(Array.from(listText.matchAll(ENTRY), m => [m[1], { kind: m[2], owner: m[3], status: m[4] }]));
 const aliases: Alias[] = Array.from(listText.matchAll(ALIAS),
     m => ({ name: m[1], primary: m[2], converts: m[4] !== undefined && m[4] !== 'nullptr' }));
 // The engines and their tests, comments removed; engine/tools/ and engine/third_party/ start no engine
-const code = readCppFiles('engine/src', 'engine/include', 'engine/tests').filter(f => f.rel !== LIST)
+const code = readCppFiles('engine/src', 'engine/include', 'engine/tests').filter(f => !LIST_FILES.includes(f.rel))
     .map(f => ({ rel: f.rel, text: stripComments(f.text) }));
 const reads = findReads();
 const options = new Set(code.filter(f => !isTest(f.rel)).flatMap(f => Array.from(f.text.matchAll(OPTION), m => m[1])));

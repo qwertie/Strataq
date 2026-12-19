@@ -1,11 +1,13 @@
 # The memory manager
 
+> **Current state:** All core milestones are shipped: Qwen3.8 M0–M10, DeepSeek D1–D8, and Qwen3.6 now runs on
+> `strata-qwen4` (the old `strata-q36` engine was deleted in Dec 2026). Only multi-GPU validation on two real cards
+> (M8/D9) remains unconfirmed. Settings, measurements, and tuning notes since implementation live in
+> [ENGINE_NOTES.md](ENGINE_NOTES.md).
+
 The design of the paged engines (`strata-qwen4`, `strata-ds41`), whose memory and parallelism can be seen and
 changed while they run, and the record of the steps that built them. It is built on the shared code of the refactor
-([REFACTOR_PLAN.md](REFACTOR_PLAN.md)). Status: Qwen3.8's steps M0 to M10 and DeepSeek's D1 to D8 are done, M8 and
-D9 (several GPUs) are done but for checks on two real cards, and Qwen3.6 has not moved onto it yet. The paged engines
-are the only Qwen3.8 and DeepSeek engines in Strataq. Settings, measurements and checks made since are in
-[ENGINE_NOTES.md](ENGINE_NOTES.md).
+([REFACTOR_PLAN.md](REFACTOR_PLAN.md)). The paged engines are the only Qwen and DeepSeek engines in Strataq.
 
 ## What the user gets
 

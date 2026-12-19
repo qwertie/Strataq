@@ -1,5 +1,10 @@
 # Engine notes: RTX 3000 cards (3080 + 3060)
 
+> **Current state:** Summary of `sm_86` (RTX 3080 20 GB + RTX 3060 12 GB on PCIe 3.0 x4) findings on `strata-qwen4`:
+> on unequal pairs, size the narrower-link card's layer split so its layers fit completely in its VRAM (8 layers on the
+> 3060 beat `auto`'s 4 layers by ~15% decode); single-batch CPU pool (`pool-dep`) + coarse clock cut CPU expert time
+> from 0.094 → 0.079 ms/expert; GPU-side expert planning (`--gpu-expert-plan`) is enabled by default on single cards.
+
 Part of [ENGINE_NOTES.md](ENGINE_NOTES.md), which lists all the parts.
 
 ## An RTX 3080 and an RTX 3060 on one PC (4 December 2026)

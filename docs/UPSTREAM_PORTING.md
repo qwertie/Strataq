@@ -23,7 +23,7 @@ to carry a change over.
    into a renamed module; those hunks conflict or land in a deleted file.
 4. For each hunk git could not place, look up its old path in the [path map](#path-map) and apply it by hand
    where the code is now. The [special cases](#special-cases) cover changes with no file-for-file destination.
-5. Run the checks in [REFACTOR_PLAN.md](REFACTOR_PLAN.md#checks-for-every-step) that the change touches.
+5. Run the checks in [DEVELOPING.md](DEVELOPING.md) and [REFACTOR_PLAN.md](REFACTOR_PLAN.md) that the change touches.
 6. Commit with the upstream reference in the message (`-x` adds it), and update the log and the "last commit"
    line above.
 

@@ -1,5 +1,10 @@
 # Engine notes: Qwen on strata-qwen4
 
+> **Current state:** `strata-qwen4` serves Qwen3.8, Qwen4-35B, and Qwen3.6 on one paged engine (default window cap:
+> 8 rows on CUDA, 16 on HIP; live-adjustable via `--rows`, `--lookahead`, `--concurrent`). Key takeaways from the
+> measurements below: 2–3 draft guesses give the best single-conversation speed (1.5–1.9× on GPU/RAM), 8 rows beat
+> 1-row/conversation for multi-user batches, and `strata-qwen4` supports Qwen3.6 drafting even under penalties.
+
 Part of [ENGINE_NOTES.md](ENGINE_NOTES.md), which lists all the parts.
 
 ## Rows per step, lookahead and conversations at once (strata-qwen4)

@@ -7,7 +7,8 @@ contributors; the README covers everyday use. The app's tests are in the
 ## Building by hand
 
 `Build-engine.cmd` (Windows) and `Build-engine.sh` (Linux) in the checkout build an engine for the card they find
-(`Build-engine.cmd strata-qwen4`; without a name, all three engines) into `engine/build/cuda-release` or
+(`Build-engine.cmd strata-qwen4`; without a name, both engines `strata-qwen4` and `strata-ds41` plus the picture
+reader) into `engine/build/cuda-release` or
 `engine/build/hip-release`. The Models tab's **Build it** button runs them. For an AMD card they detect the chip
 (`STRATAQ_HIP_ARCH=gfx1100` sets it) and take ROCm from `ROCM_PATH`, else on Windows from `HIP_PATH`, the checkout's
 `.rocm-win` or the `rocm-sdk` command, and on Linux from `/opt/rocm`. They copy the tuning tables of
@@ -40,6 +41,24 @@ cmake --build build-hip --target strata-qwen4 strata-ds41 -j 8
   `-DCMAKE_HIP_COMPILER=/path/to/rocm/llvm/bin/clang++`.
 - Do not turn on both GPU backends in one build.
 - ggml comes from `engine/third_party/strata-ggml`; `-DSTRATA_GGML_DIR=<llama.cpp checkout>` takes it from elsewhere.
+
+### Checking a CUDA build via Docker (on a non-NVIDIA PC)
+
+To verify that a change still compiles for CUDA (both NVIDIA code families `sm_75`/`sm_120` and `sm_86`, plus
+`strata-ds41`) without an NVIDIA card, use the local `strata-cuda-dev` Docker image
+(`nvidia/cuda:13.0.0-devel-ubuntu24.04` + `build-essential`, `git`, `python3-venv`, `cmake`, `ninja`). It builds into
+a named Docker volume so nothing is written to the checkout. From Git Bash (about 3 minutes after the first build):
+
+```sh
+MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/work/Strata" -v strata-cuda-build:/build strata-cuda-dev bash -c '
+  cd /work/Strata && ( [ -f /build/build.ninja ] || cmake -G Ninja -S engine -B /build -DCMAKE_BUILD_TYPE=Release \
+    -DSTRATA_ENABLE_CUDA=ON -DSTRATA_BUILD_DSV41=ON -DSTRATA_NATIVE_EXPERTS=ON -DSTRATA_PORTABLE=ON \
+    -DSTRATA_Q6K_EXPERTS=ON -DSTRATA_MMQ_KQUANTS=ON "-DCMAKE_CUDA_ARCHITECTURES=75-real;86-real;120-real;120-virtual" \
+  ) && cmake --build /build -j 32 && cmake --build /build --target strata_kq'
+```
+
+If a change moves or renames CMake source paths and leaves stale Ninja state in the volume, clear it with
+`docker volume rm strata-cuda-build` (or use a fresh volume name) and build again.
 
 ### The picture reader
 
@@ -123,8 +142,9 @@ tokens) the same top token as bf16 at 95.4% of positions, KL 0.025.
 
 #### Qwen-3.8-Flash-Next: Community AMD changes
 
-Four changes come from contributors whose cards nobody here has. They are on by default under
-`STRATA_AMD_COMMUNITY_TUNING`; `0`, `off`, `false` or `no` turns them off. Each acts on one kind of card only:
+Three changes come from contributors whose cards nobody here has. They are on by default under
+`STRATA_AMD_COMMUNITY_TUNING`; `0` or `n`/`N` turns them off (all switches use the single settings reader's `1`/`y`/`Y`
+and `0`/`n`/`N` grammar). Each acts on one kind of card only:
 
 - gfx1010 (RX 5700 / 5700 XT): a faster integer dot product. It is GPU code, so the variable cannot turn it off; a
   build with `-DSTRATA_AMD_COMMUNITY_TUNING=OFF` leaves it out.
@@ -154,10 +174,20 @@ ctest --test-dir engine/build/hip-release --output-on-failure --timeout 60 -E '^
 ```
 
 `ple_parity` needs a model fixture from outside the checkout; `platform_memory_test` needs a higher memlock limit than
-a shell has by default. `-R <names>` runs only the tests a change touches. On Windows, put the HIP SDK's `bin` folder
-(pip SDK: `_rocm_sdk_devel\bin`) on `PATH` first: without its `rocblas.dll` and `libhipblaslt.dll`, each test that
-needs them opens a "System Error" window and waits for its timeout. Run an engine or a GPU test from a folder that
-holds the engine's DLLs: [REFACTOR_PLAN.md](REFACTOR_PLAN.md#running-engines-and-gpu-tests-on-this-pc) says why.
+a shell has by default. `-R <names>` runs only the tests a change touches.
+
+**Windows HIP gotchas (DLLs and `vcvars64.bat`):**
+- Windows loads DLLs from the executable's folder and `System32` before `PATH`, and `System32` holds the AMD driver's
+  `amdhip64_7.dll`, which lacks entry points the engines need. Running an engine or GPU test without the HIP runtime
+  DLLs beside it exits with `0xC0000139` or hangs. `Build-engine.cmd` copies `amdhip64_*.dll`, `amd_comgr*.dll` and
+  `rocm_kpack.dll` beside the engines (and with `--tests` builds tests into that same folder).
+- Always put the HIP SDK's `bin` folder (for the checkout's pip SDK: `.rocm-win\Lib\site-packages\_rocm_sdk_devel\bin`)
+  on `PATH` before running `ctest`: without `rocblas.dll` and `libhipblaslt.dll`, tests that need them open a modal
+  "System Error" dialog and hang until timeout.
+- When invoking `cmake --build` directly from a plain shell (outside `Build-engine.cmd`), load Visual Studio's
+  `vcvars64.bat` first so standard C++ headers like `<cstddef>` are on `INCLUDE`.
+- Common local model configs in `user-data/` for parity and A/B runs: `iq3_s.json` (Qwen3.8 IQ3_S),
+  `deepseek-v4.1-flash-ist-das-2.00bpw.json` (DeepSeek V4.1), and `Qwen4-35B-A3B-UD-Q4_K_S.json` (Qwen4-35B-A3B).
 
 ### Checking every pack of a model without downloading it
 
@@ -200,9 +230,10 @@ Every speed claim needs a measurement, with what it was measured on. These rules
 
 Read this table before you try one of these opt-in switches again. Upstream Strata measured them, mostly on engine
 0.1.41 and later, and left them off. The numbers are upstream's, most of them from its old Qwen engine on NVIDIA cards,
-not from Strataq's paged engines (`strata-qwen4`, `strata-ds41`), so a result may not hold here. The code
-still reads every switch in the table but `--prefill-head-alias`, which is accepted and ignored, and
-`STRATA_FS_SLOTS`, which is retired. Numbers such as
+not from Strataq's paged engines (`strata-qwen4`, `strata-ds41`), so a result may not hold here. Several of the
+unproductive switches (`STRATA_FS_SLOTS`, `STRATA_STAGE_PIN`, `--prefill-head-alias`, `STRATA_EMB_REUSE_ACCOUNT`,
+`STRATA_STAGER_SLEEP`) have since been removed; check `engine/src/common/settings_list.cpp` (and
+`settings_list_minor.inc`) for live switches. Numbers such as
 #906 are [upstream's issues and pull
 requests](https://github.com/Niko1221/Strata/issues).
 

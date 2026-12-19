@@ -1,11 +1,11 @@
 # How the code is organized
 
 Strata's code is arranged in layers, from all-purpose code at the bottom to programs at the top. Code may use
-the layers below it, never the ones above it. The layout is being introduced step by step
-([REFACTOR_PLAN.md](REFACTOR_PLAN.md)); until it is complete, some code is still in the old folders listed
-[at the end](#old-folders).
-
-Folder names are chosen so that, in alphabetical order, shared code comes before the code that uses it.
+the layers below it, never the ones above it. Folder names are intentionally chosen in **alphabetical order by level**
+— from low-level `base/` up through `common/` and `models/` to high-level `program/` in `engine/` (and `base/` through
+`server/`/`ui/` to `scripts/` in `app/`) — so shared code sorts before the code that calls it. The layout is being
+introduced step by step ([REFACTOR_PLAN.md](REFACTOR_PLAN.md)); until it is complete, some code is still in the old
+folders listed [at the end](#old-folders).
 
 ## Two stacks that meet at run time
 
@@ -67,18 +67,43 @@ loops.** Each GDN kernel that applies the output gate, for example, takes the ga
 launcher picks the instance from the model's geometry (`ModelGeometry::gdn_out_gate`), so the kernels' loops test
 nothing about the model.
 
+## Top engine files
+
+Quick map for jumping straight to the main engine subsystems (in layer order):
+
+| Area | Key files |
+|---|---|
+| Settings & GPU stand-ins (Layer 0) | `engine/include/strata/base/settings.hpp`, `engine/include/strata/base/gpu/runtime_calls.hpp`, `engine/include/strata/base/platform/memory_manager.hpp` |
+| Settings catalog (Layer 1) | `engine/src/common/settings_list.cpp` (`Default`/`OptIn`/live + parser), `engine/src/common/settings_list_minor.inc` (`Rollback`/`Experimental`/`Debug`) |
+| Shared paged engine (Layer 1) | `engine/src/common/serve/paged_engine.cpp` (loop & stepping), `paged_engine_sessions.cpp`, `paged_engine_experts.cpp`, `paged_engine_settings.cpp`, `paged_start.cpp` |
+| Shared quantized kernels (Layer 1) | `engine/src/common/kernels/cuda/native_mmvq.cu`, `engine/src/common/kernels/cuda/sampler.cu`, `engine/include/strata/common/kernels/sampler_penalties.cuh`, `engine/src/common/kernels/prefill/moe_mmq.cu` |
+| Shared multi-family runtime (Layer 2) | `engine/include/strata/models/common/card_stage.hpp`, `engine/src/models/common/cpu_lane.cpp`, `engine/src/models/common/kernels/cuda/native_moe.cu` |
+| Qwen3.8 / Qwen4 / Qwen3.6 (Layer 3) | `engine/src/models/qwen38/paged_model.cpp`, `engine/src/models/qwen38/layer.cpp`, `engine/src/models/qwen38/prefill/prefill_run.cpp`, `prefill_layer_major.cpp`, `prefill_stages.cpp`, `gdn_kernels.cu`, `kernels.cu` |
+| DeepSeek V4.1 (Layer 3) | `engine/src/models/deepseekv41/paged_model.cpp`, `ds4_model.cu`, `ds4_prefill.cu`, `ds4_verify.cu`, `ds4_kernels.cu`, `ds4_iq.cu`, `ds4_gguf.cu` |
+| Entry points (Layer 4) | `engine/src/program/qwen4_main.cpp` (`strata-qwen4`), `engine/src/program/ds41_main.cpp` (`strata-ds41`) |
+
 ## The app's layers
+
+Like the engine, `app/src/` folders are intended to sort alphabetically from lowest level (`base/`) to highest level
+(`server/`, `ui/`, and `app/scripts/`):
 
 | Layer | Folder | What belongs here | May use |
 |---|---|---|---|
 | 0 | `app/src/base/` | What the server and the page share: the API and engine-report types, model configurations and their engine arguments, the settings catalog (labels, help, ranges), formatting | nothing |
 | 1 | `app/src/chat/` | The model's text side: the tokenizer, chat templates, converting API requests into messages, parsing the model's output (reasoning, tool calls) | `base/` |
-| 1 | `app/src/engine/` | Starting an engine program and its line protocol (`docs/contracts/`) | `base/` |
+| 1 | `app/src/downloads/` | Downloading models, their add-ons and prebuilt engines: the catalog (`data/downloadable-models.json`), resumable transfers and the download queue | `base/` (see note below) |
+| 1 | `app/src/engine/` | Starting an engine program, finding builds/libraries, and the line protocol (`docs/contracts/`) | `base/` (see note below) |
 | 1 | `app/src/mcp/` | Talking to MCP servers, whose tools the Chat tab's model can use: the stdio and HTTP transports, the tool server file | `base/` |
+| 1 | `app/src/packs/` | Creating and validating on-disk engine packs (`strataq-packs/`) and drafter/companion files from GGUF models | `base/` (see note below) |
 | 2 | `app/src/server/` | The HTTP server: the OpenAI and Anthropic APIs, model configuration files, the loaded model, the API monitor, the Chat tab's tool loop | layers 0–1 |
 | 2 | `app/src/ui/` | The page (React and Legend-State) | `base/` |
-| 1 | `app/src/downloads/` | Downloading models, their add-ons and prebuilt engines: the catalog (`data/downloadable-models.json`), resumable transfers and the download queue | `base/` |
 | 3 | `app/scripts/` | Developer tools run with `node` (the A/B speed tool, the answer-parity check) | anything |
+
+*Current Layer 1 note:* `base/`, `chat/`, `mcp/`, `server/`, and `ui/` follow the strict layer order with no upward
+edges. Between Layer 1 siblings, two small mutual dependencies remain from the TypeScript port: `downloads/engine-setup.ts`
+imports from `engine/{builds,launch}.ts` while `engine/builds.ts` imports from `downloads/gpu-libraries.ts`; and
+`engine/launch.ts` imports from `packs/{companions,packs}.ts` while `packs/{packs,drafter-pack}.ts` imports
+`STRATAQ_FOLDER` from `engine/builds.ts`. Avoid adding new cross-sibling edges in Layer 1.
 
 Inside `app/src/ui/`: `common/` (widgets that know nothing of Strataq) comes before `data/` (talking to the server),
 `parts/` (widgets that know Strataq's settings) and `tabs/` (one folder per tab). A tab is built from those widgets:
@@ -119,12 +144,13 @@ These replace practices that the old code has, and that new code must not copy:
   go through the stand-ins in `engine/include/strata/base/gpu/runtime_calls.hpp` (`gpu::copy_async` for `cudaMemcpyAsync`,
   `gpu::synchronize_stream` for `cudaStreamSynchronize`, …), which take the runtime call's arguments and which a tool
   can watch. Other runtime calls (graphs, kernel launches, device queries) are still made directly.
-- **No settings in file-wide global variables** (as `g_kv_int8` and the other `qsa_set_*` switches in
-  `engine/src/models/qwen38/layer.cpp`). Pass settings in a struct.
+- **No settings in file-wide global variables.** Keep per-session or runtime configuration in a struct (such as
+  `LayerRuntimeConfig` in `engine/src/models/qwen38/layer.cpp`) and pass it explicitly.
 - **One settings reader.** Engines do not each read or parse their own environment variables: they ask
   `strata::settings()` (`engine/include/strata/base/settings.hpp`) for a setting by its name (`gpu-experts-only`,
   never `STRATA_GPU_EXPERTS_ONLY`), and they set a value with `settings().set` or `set_default`, never with the C
-  library. Every setting is listed once, by hand, in `engine/src/common/settings_list.cpp` with its kind, owner, status
+  library. Every setting is listed once, by hand, in `engine/src/common/settings_list.cpp` (`Default`/`OptIn`/live) or
+  `engine/src/common/settings_list_minor.inc` (`Rollback`/`Experimental`/`Debug`) with its kind, owner, status
   and what it does; the command-line option `--gpu-experts-only` and the variable `STRATA_GPU_EXPERTS_ONLY` come from
   the name, and the command line wins. An option that is only a setting is not parsed by the engine itself. Older
   names of settings and engine options are aliases in the same file, which the start resolves to the primary name
@@ -147,6 +173,6 @@ each file goes is listed in [UPSTREAM_PORTING.md](UPSTREAM_PORTING.md#path-map).
 
 | Old folder | Goes to |
 |---|---|
-| `engine/src/core/` | split. Done (A3): `engine/src/base/gpu/`, `engine/src/common/state/`, `engine/src/common/sample/`, `engine/src/models/common/`, `engine/src/models/qwen38/`, `engine/src/program/`. Done (A5): the expert store's host-only parts, to `engine/src/common/experts/`. Left: the expert store's parts that call the CUDA runtime directly (`expert_cache`, `expert_source`), for `engine/src/common/experts/` once `engine/src/base/gpu/` offers those calls; its multi-GPU parts (`peer_experts`, `remote_experts`, `remote_expert_opt`), which use the shared S2 expert backend in `engine/src/models/common/kernels/` (B3 kept them); and the files that must be split first (A5) |
+| `engine/src/core/` | split. Done (A3): `engine/src/base/gpu/`, `engine/src/common/state/`, `engine/src/common/sample/`, `engine/src/models/common/`, `engine/src/models/qwen38/`, `engine/src/program/`. Done (A5): the expert store's host-only parts, to `engine/src/common/experts/`. Left: the expert store's parts that call the CUDA runtime directly (`expert_cache`, `expert_source`), for `engine/src/common/experts/` once `engine/src/base/gpu/` offers those calls; its multi-GPU parts (`peer_experts`, `remote_experts`), which use the shared native GGUF expert backend in `engine/src/models/common/kernels/`; and the files that must be split first (A5) |
 | `src/kernels/` | split. Done (B1): `engine/src/common/kernels/`, `engine/src/models/common/kernels/`, `engine/src/models/qwen38/kernels/`; the folder is gone |
 | `src/prefill/` | split. Done (B1): `engine/src/common/kernels/prefill/`, `engine/src/models/qwen38/prefill/`; the folder is gone |

@@ -15,7 +15,8 @@ tools built with it. Where new code goes, and which old practices not to copy:
 - The engine is being moved into layers step by step: [REFACTOR_PLAN.md](../../../docs/REFACTOR_PLAN.md). Carrying an
   upstream change over: [UPSTREAM_PORTING.md](../../../docs/UPSTREAM_PORTING.md). The memory manager's design and
   measurements: [MEMORY_MANAGER_PLAN.md](../../../docs/MEMORY_MANAGER_PLAN.md).
-- Every engine setting, with its status and what it does, is listed in `engine/src/common/settings_list.cpp`. How
+- Every engine setting, with its status and what it does, is listed in `engine/src/common/settings_list.cpp`
+  (`Default`/`OptIn`/live) and `engine/src/common/settings_list_minor.inc` (`Rollback`/`Experimental`/`Debug`). How
   settings are named and read: ARCHITECTURE.md, "Rules for new code".
 - The Qwen3.8 prompt path's GDN contract, which its harness checks: [GDN_CONTRACT.md](../../../docs/GDN_CONTRACT.md).
 - A change to the engine's protocol (`docs/contracts/`), settings or program names reaches the app too: read the
@@ -48,8 +49,9 @@ because NVIDIA's numbers are unknown. Name the cards that nobody measured in you
 - The source rules, lint-like checks of the engine's code (`gpu::` stand-ins, settings reader, settings list) and of
   `data/` (every file in it is named outside it): `npm run ts -- --test "../tools/source-rules/*.test.ts"` in `app/`.
   ctest runs them too, and `npm run typecheck` in `app/` checks their types.
-- Building by hand, AMD tuning tables and GPU tests: [DEVELOPING.md](../../../docs/DEVELOPING.md). On Windows with
-  HIP, read its "GPU tests" before the first `ctest`: a missing `PATH` entry makes tests hang on error windows.
+- Building by hand, AMD tuning tables, Windows HIP DLL/`vcvars64.bat` gotchas, GPU tests, and the Docker CUDA compile
+  command (`strata-cuda-dev`): all in [DEVELOPING.md](../../../docs/DEVELOPING.md). On Windows with HIP, read its
+  "GPU tests" section before the first `ctest`: a missing `PATH` entry makes tests hang on error windows.
 - Build every backend a file touches (CUDA, HIP) before asking for review.
 - Whether a change moved the paged engines' answers: `npm run parity -- run <config> --out <dir> [--exact]` in `app/`
   ([engine/tests/model_parity/README.md](../../../engine/tests/model_parity/README.md)).
