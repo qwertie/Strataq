@@ -170,11 +170,11 @@ machine each, for upstream's engine. Neither is a default, and neither was repor
 same folder as the engines (`engine/build/hip-release` or `cuda-release`). Then:
 
 ```sh
-ctest --test-dir engine/build/hip-release --output-on-failure --timeout 60 -E '^(ple_parity|platform_memory_test)$'
+ctest --test-dir engine/build/hip-release --output-on-failure --timeout 60 -E '^platform_memory_test$'
 ```
 
-`ple_parity` needs a model fixture from outside the checkout; `platform_memory_test` needs a higher memlock limit than
-a shell has by default. `-R <names>` runs only the tests a change touches.
+`platform_memory_test` needs a higher memlock limit than a shell has by default. `-R <names>` runs only the tests a
+change touches.
 
 **Windows HIP gotchas (DLLs and `vcvars64.bat`):**
 - Windows loads DLLs from the executable's folder and `System32` before `PATH`, and `System32` holds the AMD driver's

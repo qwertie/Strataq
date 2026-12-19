@@ -32,7 +32,8 @@ constexpr SettingInfo kSettings[] = {
     {"b6-mmvq-rows", Int, Shared, Default,
      "Sets the row mode of the B6 quantized matrix-vector kernel. The per-card defaults set 1 on sm_86."},
     {"bf16-tc", Int, Shared, Default,
-     "Chooses the BF16 GEMM path: 0 cuBLAS, 1 via FP16 tensor cores, 2 via FP32. On by default for 7.x cards."},
+     "Chooses the BF16 GEMM path: 0 cuBLAS (default), 1 FP16 tensor cores on Turing (sm_75), "
+     "2 forced FP16 (test override on any card)."},
     {"df-pdl", Int, Shared, Default,
      "Sets programmatic dependent launch in window graphs: 0 off, 1 or 2 on. Unset: on for sm_120 cards."},
     {"dma-batch", Int, Shared, OptIn,

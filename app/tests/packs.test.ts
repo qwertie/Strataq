@@ -283,6 +283,15 @@ describe('model configurations', () => {
         const off = await prepareModel({ name: 'off', file: cfgFile,
             config: { mtp: false, args: ['--mtp', rt] } });
         expect(off.config.args).toEqual(['--mtp', rt]);
+        const lookaheadZero = await prepareModel({ name: 'la0', file: cfgFile,
+            config: { args: ['--mtp', rt, '--lookahead', '0'] } });
+        expect(lookaheadZero.config.args).toEqual(['--mtp', rt, '--lookahead', '0']);
+        const envLookaheadZero = await prepareModel({ name: 'env-la0', file: cfgFile,
+            config: { env: { STRATA_LOOKAHEAD: '0' }, args: ['--mtp', rt] } });
+        expect(envLookaheadZero.config.args).toEqual(['--mtp', rt]);
+        await expect(prepareModel({ name: 'cli-overrides-env', file: cfgFile,
+            config: { env: { STRATA_LOOKAHEAD: '0' }, args: ['--mtp', rt, '--lookahead', '2'] } }))
+            .rejects.toThrow(/retired legacy S2 format/);
         // Placing a drafter GGUF in the parent folder (where upstream Strata left mtp-q2_0.gguf) is discovered
         await writeFile(path.join(root, 'mtp', 'mtp-q2_0.gguf'),
             makeGguf([['general.architecture', 'qwen4exp-mtp']], []));

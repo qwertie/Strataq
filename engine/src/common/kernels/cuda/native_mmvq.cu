@@ -2390,8 +2390,8 @@ bool il_t1_on() { static const bool on = strata::settings().is_on("mmvq-il-t1", 
 bool il_q3k_on() { static const bool on = strata::settings().is_on("mmvq-il-q3k", true); return on; }
 // #3453: sm_89's own tables (kIlRows_89 / kIl1Rows_89) are ON by default on compute capability 8.9 only (owner decision, 0.2.7; no sm_89 card
 // has run mmvq_il_parity or an end-to-end A/B for us, the reporter tests and reports back).  STRATA_MMVQ_IL_89=0 gives an Ada card what it
-// answered before (the shared table, no one-column row) and so does STRATA_DEFAULTS=026; STRATA_MMVQ_IL_89=1 wins over that master switch
-// (sm120_series.hpp mmvq_il_89_resolve).  Cached once; the lookup runs on the host once a launch.
+// answered before (the shared table, no one-column row); STRATA_MMVQ_IL_89=1 forces it on (sm120_series.hpp mmvq_il_89_resolve).
+// Cached once; the lookup runs on the host once a launch.
 bool il_89_opt_in() {
     static const bool on = strata::mmvq_il_89_resolve(strata::settings().tri("mmvq-il-89"), false, 89);
     return on;

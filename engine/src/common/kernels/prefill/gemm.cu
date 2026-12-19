@@ -748,19 +748,15 @@ void Gemm::load_kernels() {
 }
 
 #if !defined(__HIPCC__)
-// ---- below sm_80: BF16 GEMMs without BF16 tensor cores (PR #655, #540, #395) ----------------------------------------
-// Turing and Volta have no BF16 tensor cores: cublasGemmEx on CUDA_R_16BF inputs falls back to a SIMT fp32 kernel
-// (magma_sgemmEx), a fifth of a 4K prompt on an RTX 2080 Ti (#655) and ~10% of a V100's prompt (#540).  BF16 -> FP16
-// is exact for every value inside FP16's normal range (the 7-bit mantissa fits in 10 bits); weights and normalized
-// activations sit there.  With the FP16 path, the weight is converted once per call and the activations in row
-// slices, into the instance's own buffers, and the product runs as the FP16 GEMM (fp32 accumulate) on the tensor
-// cores.  Finite values beyond FP16's range are clamped to +-65504 (#540) instead of becoming Inf.  A beta = 1
-// product (STRATA_PREFILL_BF16X2's remainder, ~2^-9 of the original, deep in FP16's subnormal band) keeps cuBLAS.
-//   Default: on for compute capability 7.0 - 7.4 (Volta: only the experimental STRATA_EXPERIMENTAL_SM60 build runs
-//   there), OFF for 7.5 (RTX 20 in the ready-made engine: the sums round differently, so it is opt-in until it has
-//   been gated).  STRATA_BF16_TC=1 / =0 turns it on / off on any 7.x card (=2, a test mode: on any card).
-// Pascal (6.x) has no tensor cores and cuBLAS has no BF16 GEMM for it (#395, measured NOT_SUPPORTED on a P40): both
-// operands are widened to fp32 by an exact shift and the product is cublasSgemm with the same fp32 accumulator.
+// ---- below sm_80: BF16 GEMMs without BF16 tensor cores (Turing sm_75, PR #655, #540) --------------------------------
+// Turing has no BF16 tensor cores: cublasGemmEx on CUDA_R_16BF inputs falls back to a SIMT fp32 kernel
+// (magma_sgemmEx), a fifth of a 4K prompt on an RTX 2080 Ti (#655).  BF16 -> FP16 is exact for every value inside
+// FP16's normal range (the 7-bit mantissa fits in 10 bits); weights and normalized activations sit there.  With the
+// FP16 path, the weight is converted once per call and the activations in row slices, into the instance's own buffers,
+// and the product runs as the FP16 GEMM (fp32 accumulate) on the tensor cores.  Finite values beyond FP16's range are
+// clamped to +-65504 (#540) instead of becoming Inf.  A beta = 1 product keeps cuBLAS.
+//   Default: OFF on Turing (sm_75: the sums round differently, so it is opt-in until gated).
+//   STRATA_BF16_TC=1 / =0 turns it on / off on Turing; =2 is a test override that forces the FP16 path on any card.
 namespace {
 __global__ void bf16_to_f16_kernel(const uint16_t* __restrict__ in, __half* __restrict__ out, int64_t n) {
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;

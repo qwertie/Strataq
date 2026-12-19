@@ -38,9 +38,7 @@ export async function prepareModel(entry: ModelConfigEntry, log: (line: string) 
             modelFile = path.resolve(cwd, argModel);
     }
     const mtpArg = getArg(config.args, '--mtp');
-    const drafterOff = config.mtp === false || config.drafting === 'off'
-        || getArg(config.args, '--drafter') === 'off';
-    if (!drafterOff && typeof mtpArg === 'string') {
+    if (!isDrafterOff(config) && typeof mtpArg === 'string') {
         const resolved = path.resolve(cwd, mtpArg);
         const upgraded = await upgradeLegacyDrafter(resolved, modelFile, log);
         if (upgraded !== resolved)
@@ -359,4 +357,25 @@ async function findSourceFile(folder: string, file: SourceFile, depth: number): 
             return found;
     }
     return undefined;
+}
+
+/** Tells whether `config` disables the drafter, matching the engine's precedence (`mtp: false`, `drafting: 'off'`,
+ *  effective `--drafter off`, or effective `--lookahead 0`). */
+function isDrafterOff(config: ModelConfig): boolean {
+    if (config.mtp === false || config.drafting === 'off')
+        return true;
+    if (getEffectiveSetting(config, '--drafter', 'STRATA_DRAFTER') === 'off')
+        return true;
+    const lookahead = getEffectiveSetting(config, '--lookahead', 'STRATA_LOOKAHEAD');
+    return lookahead !== undefined && /^[+-]?0+$/.test(lookahead.trim());
+}
+
+/** Gets the effective text value of an engine setting from `config`'s flags, then `config.env`, then `process.env`,
+ *  matching engine precedence (CLI flags beat environment variables, and empty strings count as unset). */
+function getEffectiveSetting(config: ModelConfig, flag: string, envName: string): string | undefined {
+    const arg = getArg(config.args, flag);
+    if (typeof arg === 'string')
+        return arg || undefined;
+    const raw = config.env && envName in config.env ? config.env[envName] : process.env[envName];
+    return raw || undefined;
 }

@@ -144,8 +144,9 @@ These replace practices that the old code has, and that new code must not copy:
   go through the stand-ins in `engine/include/strata/base/gpu/runtime_calls.hpp` (`gpu::copy_async` for `cudaMemcpyAsync`,
   `gpu::synchronize_stream` for `cudaStreamSynchronize`, …), which take the runtime call's arguments and which a tool
   can watch. Other runtime calls (graphs, kernel launches, device queries) are still made directly.
-- **No settings in file-wide global variables.** Keep per-session or runtime configuration in a struct (such as
-  `LayerRuntimeConfig` in `engine/src/models/qwen38/layer.cpp`) and pass it explicitly.
+- **No settings in file-wide global variables.** Pass per-session or runtime configuration explicitly in structs instead
+  of scattering file-scope globals. (Legacy globals in `engine/src/models/qwen38/layer.cpp` are currently grouped into an
+  interim `LayerRuntimeConfig` singleton; new code should pass its config struct rather than adding global state.)
 - **One settings reader.** Engines do not each read or parse their own environment variables: they ask
   `strata::settings()` (`engine/include/strata/base/settings.hpp`) for a setting by its name (`gpu-experts-only`,
   never `STRATA_GPU_EXPERTS_ONLY`), and they set a value with `settings().set` or `set_default`, never with the C
