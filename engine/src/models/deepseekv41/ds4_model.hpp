@@ -112,10 +112,7 @@ struct Stats {
     int64_t eg_rows = 0, eg_hits = 0, eg_reads = 0;   // Engram rows asked for, served without a read, read from the files
     double eg_io_ms = 0.0;                            // the windows' Engram reads, issue to last done (mostly hidden)
     int64_t eg_cached = 0, eg_cache_cap = 0;          // the row cache's rows held, its capacity
-    int64_t skipped = 0;              // routed experts STRATA_DS4_DISK_SKIP_W or the expert skips left out
-    int skip_on = -1;                 // DISK_SKIP_AUTO: 1 skipping, 0 off (warm), -1 not in use
-    int64_t skip_switches = 0;        // ... the times it switched
-    double skip_cold = 0.0;           // ... the cold share over its window (while skipping)
+    int64_t skipped = 0;              // routed experts the expert skips left out
     // STRATA_DS4_PROF: GPU decode time between layers, in attention, routing + shared expert, experts before the
     // CPU wait, the wait itself, and experts + post after it. GGUF single-token down runs before the wait.
     double prof_ms[6] = {};

@@ -10,12 +10,10 @@
 #include "strata/models/qwen38/batch_rows.hpp"
 #include "strata/base/gpu/sm75_series.hpp"
 #include "strata/base/gpu/sm120_series.hpp"
-#include "strata/core/defaults_026.hpp"
 #include "strata/base/gpu/gfx_arch.hpp"
 #include "strata/models/qwen38/verify.hpp"
 #include "strata/models/common/kernels/cpu_lane_kernels.hpp"
 #include "strata/models/qwen38/conversation_snapshot.hpp"
-#include "strata/common/kernels/expert_nibble.hpp"
 #include "strata/common/kernels/routing_stats.hpp"
 #include "strata/base/gpu/pin_budget.hpp"
 #if defined(STRATA_VERIFY_HGL)
@@ -174,30 +172,6 @@ inline bool g_qdedup() { static const bool on = strata::settings().is_on("verify
 // fork F4 (Eddoursul): 2-4 token dense projections read an interleaved copy of the q8_1 activations (bitwise the same
 // outputs); STRATA_MMVQ_IL=0 keeps native_mmvq's multi-column kernels
 inline bool g_mmvq_il() { static const bool on = strata::settings().is_on("mmvq-il", true); return on; }
-// STRATA_SELECT_LONG=1 (opt-in): a window graph past select_long_at() cells takes the long-context QSA select
-// (qsa_block_topk_long's multi-CTA top-k through topk_scratch_, qsa_block_scores_long's shuffle-free decode scorer;
-// both compute capability 6.x by default, the same ids and score bits).  Each costs ~6 more kernels a call, which only
-// a longer context pays back (4x GP100: 0.5 ms a window more at 1K, even at 30K, 4.0-4.7 ms less at 300K), so the
-// verifier keeps a second set of window graphs for it.  Off: no scratch, no second graphs.
-inline bool select_long_on() {
-    static const bool on = [] {
-        if (!strata::settings().is_on("select-long", false)) return false;
-        if (strata::kernels::qsa_topk_multi_scratch_ints(1) <= 0) {   // a build without the multi-CTA kernels: no second graphs
-            std::fprintf(stderr, "warning: strata verify: STRATA_SELECT_LONG=1 needs the CUDA build with STRATA_EXPERIMENTAL_SM60; "
-                                 "ignored\n");
-            return false;
-        }
-        return true;
-    }();
-    return on;
-}
-// STRATA_SELECT_LONG_AT: the threshold in cells (default 65536; 0: always)
-inline int64_t select_long_at() {
-    static const int64_t at = [] {
-        return (int64_t) strata::settings().i64_or("select-long-at", 65536);
-    }();
-    return at;
-}
 // 143-amdk: STRATA_QFUSE_HC - only the hyper-connection read writes its consumer's q8_1 image (not the GDN recurrence): gfx12 default (=0 / 1 forces off / on)
 inline bool g_qfuse_hc() {
 #if defined(STRATA_USE_HIP)
@@ -299,7 +273,6 @@ struct Bump {
 #if defined(STRATA_USE_HIP)
 const bool g_coherent = strata::settings().is_on("verify-coherent", false);
 #endif
-const bool g_trace = strata::settings().is_on("verify-trace", false);
 // STRATA_LAUNCH_PROBE (STRIX-TDR): process start, and the first windows' launch timing
 const Clock::time_point g_proc_t0 = Clock::now();
 Clock::time_point probe_proc_t0() { return g_proc_t0; }
@@ -430,16 +403,6 @@ bool fuse_wait_on() {
     return device_is_sm75();
 #endif
 }
-// 143-amdk: STRATA_FUSE_CONVAB=1 - the GDN conv and the a/b projections in one launch.  Opt-in: measured -0.3% on gfx1201 (the a/b dot chain is the longer one).
-bool fuse_convab_on() {
-#if defined(STRATA_USE_HIP)
-    static const bool on = strata::settings().is_on("fuse-convab", false);
-    return on;
-#else
-    return false;
-#endif
-}
-
 // 143-amdk: STRATA_FUSE_HITS - moe_hit_add folded into the combine (gfx12 default; =0 / 1 forces off / on)
 bool fuse_hits_on() {
 #if defined(STRATA_USE_HIP)
@@ -524,20 +487,6 @@ void release_live_verifiers(std::FILE* f) {
         }
     if (f != nullptr) std::fflush(f);
 }
-// #649: the host side of STRATA_VERIFY_TRACE - a ring of the last kTraceN handshake events of every verifier
-struct TraceEv {
-    int64_t t_ns;
-    const void* who;
-    int64_t window, step, layer, aux;
-    uint32_t seq, flag, a, b;
-    const char* what;
-};
-constexpr uint64_t kTraceN = 4096;
-TraceEv g_trace_ring[kTraceN];
-std::atomic<uint64_t> g_trace_next{0};
-int64_t trace_now_ns() {
-    return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
-}
 std::string released_note(bool drained) {
     return drained ? "; its GPU waits were released and the GPU finished (#267)"
                    : "; its GPU waits were released but the GPU did not finish within 5 s (#267)";
@@ -592,14 +541,12 @@ void Verifier::serve_request(const strata::models::LaneRequest& req, strata::mod
         raise_flag_b_ordered(want);   // behind any copy still queued from an earlier layer
     }
     const double served_ms = (double) (strata::platform::fast_now_ns() - b) / 1e6;
-    if (g_trace) trace_ev("SERVED", want - 1, l, (int64_t) served_ms);   // aux: ms the CPU experts took
     ms_pool += served_ms;
 }
 
 bool Verifier::release_gpu_waits(int timeout_ms) {
     released_.store(true);
     if (lane_box_.ready()) lane_box_.release();
-    trace_ev("RELEASE", -1, -1, timeout_ms);
     // The spin kernels read mapped host memory, so a store here reaches them with no API call.
     // UINT32_MAX is past every ring. A host function raising flag B later only raises.
     for (uint32_t* p : {h_flag_, h_flagA_, h_flagB_, hflag_in_h_})   // + an overlapped split's hand-off wait
@@ -614,74 +561,12 @@ bool Verifier::release_gpu_waits(int timeout_ms) {
         if (s == nullptr) continue;
         while (gpu::query_stream(s) == cudaErrorNotReady) {
             if (ms_since(t0) > timeout_ms) {
-                trace_ev("RELEASE-NOT-DRAINED", -1, -1, (int64_t) ms_since(t0));
                 return false;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     }
-    trace_ev("RELEASE-DRAINED", -1, -1, (int64_t) ms_since(t0));   // aux: ms the GPU took to finish once released
     return true;
-}
-
-void Verifier::trace_ev(const char* what, int64_t step, int64_t layer, int64_t aux) const {
-    if (!g_trace) return;
-    auto rd = [](const uint32_t* p) { return p ? *(const volatile uint32_t*) p : 0u; };
-    TraceEv& e = g_trace_ring[g_trace_next.fetch_add(1) % kTraceN];
-    e = {trace_now_ns(), this, windows, step, layer, aux, lane_ ? lane_->served(lane_id_) : 0u, rd(h_flag_), rd(h_flagA_),
-         rd(h_flagB_), what};
-}
-
-void Verifier::trace_dump(std::FILE* f) const {
-    if (!g_trace || f == nullptr) return;
-    static const char* names[kProfPer] = {"pre", "hc-read0", "qkv gemv", "conv", "ab", "z", "rec", "kv-idx",
-                                          "k/v rope", "kv append", "q", "scores+topk", "kv-resolve", "attention",
-                                          "gate", "", "out-proj", "router+ring", "shared", "waitA", "VRAM hits", "waitB",
-                                          "PCIe grp", "waitCPU", "combine", "", "head", "", "", "", "", "", ""};
-    const uint64_t end = g_trace_next.load();
-    const uint64_t n = end < 160 ? end : 160;
-    std::fprintf(f, "strata verify trace (#649): the last %llu handshake events (host clock, us before the last; "
-                    "words: seq = GPU rang, flag = CPU served, A = plan, B = copies)\n", (unsigned long long) n);
-    const int64_t t_last = n ? g_trace_ring[(end - 1) % kTraceN].t_ns : 0;
-    for (uint64_t i = end - n; i < end; ++i) {
-        const TraceEv& e = g_trace_ring[i % kTraceN];
-        if (e.what == nullptr) continue;
-        std::fprintf(f, "  %10.1f %-20s v%p window %lld step %lld layer %lld aux %lld | seq %u flag %u A %u B %u\n",
-                     (double) (t_last - e.t_ns) / 1000.0, e.what, e.who, (long long) e.window, (long long) e.step,
-                     (long long) e.layer, (long long) e.aux, e.seq, e.flag, e.a, e.b);
-    }
-    if (trace_h_ == nullptr || g_ == nullptr) return;
-    // the breadcrumbs: every stamp point the GPU passed in this window (ns of the GPU clock after the window's first)
-    unsigned long long t0 = ~0ull;
-    for (size_t i = 0; i < trace_n_; ++i) {
-        const unsigned long long t = *(const volatile unsigned long long*) (trace_h_ + i);
-        if (t != 0 && t < t0) t0 = t;
-    }
-    if (t0 == ~0ull) {
-        std::fprintf(f, "strata verify trace: no GPU breadcrumb in this window (the GPU never started it)\n");
-        return;
-    }
-    int64_t last_l = -1;
-    for (int64_t l = 0; l <= g_->n_layers; ++l)
-        for (int i = 0; i < kProfPer; ++i)
-            for (int grp = 0; grp < 2; ++grp)
-                if (trace_h_[(size_t) ((l * kProfPer + i) * 2 + grp)] != 0) last_l = l;
-    std::fprintf(f, "strata verify trace: GPU breadcrumbs (us after the window's first), the GPU got as far as layer "
-                    "%lld:\n", (long long) last_l);
-    for (int64_t l = std::max<int64_t>(0, last_l - 2); l <= std::min<int64_t>(g_->n_layers, last_l + 1); ++l)
-        for (int grp = 0; grp < 2; ++grp) {
-            std::string line;
-            char b[64];
-            for (int i = 0; i < kProfPer; ++i) {
-                const unsigned long long t = trace_h_[(size_t) ((l * kProfPer + i) * 2 + grp)];
-                if (t == 0) continue;
-                std::snprintf(b, sizeof b, " %s(%d)=%.1f", names[i], i, (double) (t - t0) / 1000.0);
-                line += b;
-            }
-            if (!line.empty())
-                std::fprintf(f, "  layer %lld group %d:%s\n", (long long) l, grp, line.c_str());
-        }
-    std::fflush(f);
 }
 
 void Verifier::diag(std::FILE* f) const {
@@ -693,7 +578,6 @@ void Verifier::diag(std::FILE* f) const {
                     "PLE %u, plan (A) %u, copies (B) %u\n", current ? "" : " (last window, not the current stage)",
                  last_t_, (long long) last_pos0_, cur_layer_ + 1, lane_ ? lane_->served(lane_id_) : 0u, rd(h_flag_),
                  rd(h_flagA_), rd(h_flagB_));
-    trace_dump(f);   // #649: STRATA_VERIFY_TRACE=1 only
 }
 
 
@@ -814,7 +698,6 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     rr_stats_ = route_resident_cfg().stats_on(device_);   // STRATA_ROUTE_RESIDENT: this GPU's counters, outside graph capture
     if (g.has_hyper_connections()) {
         strata::kernels::fused_gr_check();   // once per card: which bitwise-equal hyper-connection read runs there
-        strata::kernels::fused_gr_persist_init();   // opt-in STRATA_HC_PERSIST=1 (HIP)
     }
     wt_ = &wt;
     g_ = &g;
@@ -941,8 +824,6 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         kcur_ = b.take<float>(T * NKV * HD); vcur_ = b.take<float>(T * NKV * HD);
         idx_raw_L_ = b.take<float>(nQ * T * ID); qidx_ = b.take<float>(T * IQ * ID);
         scores_ = b.take<float>(T * (uint64_t) max_blocks_); sel_ = b.take<int32_t>(has_idx ? T * (uint64_t) cap_ : 0);
-        if (has_idx && select_long_on() && strata::kernels::qsa_topk_multi_scratch_ints(T) > 0)   // STRATA_SELECT_LONG
-            topk_scratch_ = b.take<int32_t>((uint64_t) strata::kernels::qsa_topk_multi_scratch_ints(T));
         attn_ = b.take<float>(T * NH * HD); attn32_ = b.take<float>(T * NH * HD);
         attn_scratch_ = b.take<float>(T * (uint64_t) attn_scratch_floats_);
         tail_snap_ = b.take<float>(nQ * TS);
@@ -982,25 +863,6 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     }
     if (hflag_in_d_ != nullptr && herr_h_ == nullptr &&
         !mapped(64, (void**) &herr_h_, (void**) &herr_d_)) { err = "verify: hand-off error word allocation failed"; return false; }
-    if (g_trace && trace_h_ == nullptr) {   // #649: the breadcrumbs, mapped so they read while the GPU hangs
-        trace_n_ = (size_t) (g.n_layers + 1) * kProfPer * 2;
-        if (!mapped(trace_n_ * 8, (void**) &trace_h_, (void**) &trace_m_)) {
-            (void) cudaGetLastError();
-            trace_h_ = trace_m_ = nullptr;
-            trace_n_ = 0;
-        }
-#if defined(STRATA_USE_HIP)
-        auto shown = [](const char* name) {
-            const char* v = strata::settings().text(name);
-            return v != nullptr ? v : "-";
-        };
-        std::fprintf(stderr, "strata verify trace (#649): on; coherent words %s, HIP_HOST_COHERENT=%s "
-                             "HSA_ENABLE_SDMA=%s GPU_MAX_HW_QUEUES=%s\n", g_coherent ? "explicit" : "default",
-                     shown("HIP_HOST_COHERENT"), shown("HSA_ENABLE_SDMA"), shown("GPU_MAX_HW_QUEUES"));
-#else
-        std::fprintf(stderr, "strata verify trace (#649): on\n");
-#endif
-    }
     prof_on_ = strata::settings().is_on("verify-profile", false);
     if (strata::settings().is_on("route-stats", false)) {
         const size_t nrs = (size_t) 17 * (size_t) g.n_layers * 16;   // [T 0..16][layer][row 0..15]
@@ -1235,7 +1097,6 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
     const bool sidem = side_mixer && !batch_rec_;
     auto stamp = [&](int64_t l, int i, int grp) {
         if (prof_on_ && grp == 0) gpu_stamp(prof_, (int) (l * kProfPer + i), cs);
-        if (trace_m_ != nullptr) gpu_stamp(trace_m_, (int) ((l * kProfPer + i) * 2 + grp), cs);   // #649
     };
     const int tb_[2] = {0, (T + 1) / 2}, te_[2] = {G == 2 ? (T + 1) / 2 : T, T};
     // S26 STRATA_LFUSE=1: where the shared expert's gate / scale fusions apply (the paths they replace are the ones taken)
@@ -1493,16 +1354,11 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                     else if (strata::kernels::cpu::expert_layout().native) a.q8_mixed = nat_xq_ + (size_t) t * (N / 32) * 36;
                 }
             }
-            if (strata::kernels::fused_gr_read_persist(fa, n, cs)) return false;   // STRATA_HC_PERSIST=1; q8_mixed is never set there
             return fused_gr_read_multi(fa, n, xn_ + (size_t) tb * HC * N, cs, (prof_on_ && grp == 0) ? prof_ : nullptr,
                                 (int) (l * kProfPer + (half == 0 ? 27 : 30)));
         };
         const bool q8_attn = gr_read_group(0, pending, inj2_, inj_);   // true: xq_ holds mixed's q8_1 (STRATA_QFUSE)
         copy_route_log_rows(l, 0, tb, n, cs);
-        {   // measurement only: STRATA_DUMMY_NODES=k adds k empty kernel nodes per layer (what one node costs in a window)
-            static const int dummy = strata::settings().int_or("dummy-nodes", 0);
-            for (int d = 0; d < dummy; ++d) gpu_noop(cs);
-        }
         if (inputs_pending) {   // the window's steps and positions, before the first mixer reads them
             join(1);
             inputs_pending = false;
@@ -1591,12 +1447,11 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                     native_mmvq(wg->native_type, wg->native_data, xq_, z_ + (size_t) tb * ZV, (int) N, (int) ZV, n,
                                 df_side_[1]);
                 }
-                const bool fuse_ab = fuse_convab_on() && !br && one_chain && !prof_on_ && !sidem;
                 strata::dispatch::notef("gdn layer: side_gates=%ld side_proj=%ld df_branch=%ld", (long) sidem, (long) side_proj, (long) br);
-                strata::dispatch::notef("gdn layer: conv+ab fused=%ld batch_rows=%ld", (long) fuse_ab, (long) batch_rec_);
+                strata::dispatch::notef("gdn layer: batch_rows=%ld", (long) batch_rec_);
                 if (!side_proj) mm(wqkv, qkv + (size_t) tb * C, (int) N, (int) C);   // with side_proj: above, first
                 stamp(l, 2, grp);
-                if (batch_rec_ && !fuse_ab) {   // contiguous rows may be proposals for the same slot
+                if (batch_rec_) {   // contiguous rows may be proposals for the same slot
                     for_each_slot_group(brow_, tb, te, [&](int first, int t) {
                         SessionState& sx = slot_ss(first);
                         const float* cx = sx.gdn_state + (size_t) (gi - sx.gdn_ord0) * gdn_floats +
@@ -1605,23 +1460,17 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                                           hb + (size_t) first * C, (int) C, (int) (2 * HK), EPS, t - first, cs, 0,
                                           keep_rows);
                     });
-                } else
-                // a one-token window keeps its token: it advances the conv history and the state itself (commit)
-                if (fuse_ab)   // 143-amdk: the conv and the a/b projections in one launch
-                    gdn_conv_ab_multi(conv, qkv, (const float*) wc->data, hb, (int) C, (int) (2 * HK), EPS, n, tb,
-                                      self_commit || keep_rows,
-                                      xm, (const uint16_t*) wa->data, (const uint16_t*) wb->data, (const float*) wdt->data,
-                                      (const float*) wsa->data, gate + (size_t) tb * HV, beta + (size_t) tb * HV, (int) N,
-                                      (int) HV, cs);
-                else
-                gdn_conv_l2_multi(conv, qkv, (const float*) wc->data, hb, (int) C, (int) (2 * HK), EPS, n, cs, tb,
-                                  self_commit);
+                } else {
+                    // a one-token window keeps its token: it advances the conv history and the state itself (commit)
+                    gdn_conv_l2_multi(conv, qkv, (const float*) wc->data, hb, (int) C, (int) (2 * HK), EPS, n, cs, tb,
+                                      self_commit);
+                }
                 stamp(l, 3, grp);
                 if (br) {   // gate, beta and z, before the recurrence reads them
                     join(0);
                     join(1);
                 } else {
-                if (!fuse_ab && !sidem)   // the gates: the HIP fused conv kernel (143-amdk) or the side mixer's branch, else here
+                if (!sidem)
                 gdn_ab_multi(xm, (const uint16_t*) wa->data, (const uint16_t*) wb->data, (const float*) wdt->data,
                              (const float*) wsa->data, gate + (size_t) tb * HV, beta + (size_t) tb * HV, (int) N, (int) HV,
                              n, cs);
@@ -1796,13 +1645,6 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                         }
                 };
                 auto idx_select = [&](cudaStream_t ns) {
-                    if (sel_long_) {   // STRATA_SELECT_LONG: the long-context window graphs (the same ids)
-                        qsa_block_scores_long(st.idx_pooled, st.idx_dead, qidx_ + tb * IQ * ID, step_ + tb * kStepCount, n,
-                                              max_blocks_, s, scores_ + (size_t) tb * max_blocks_, ns, -1, st.units);
-                        qsa_block_topk_long(scores_ + (size_t) tb * max_blocks_, step_ + tb * kStepCount, n, max_blocks_,
-                                            cap_, s, sel_ + (size_t) tb * cap_, ns, -1, topk_scratch_);
-                        return;
-                    }
                     qsa_block_scores(st.idx_pooled, st.idx_dead, qidx_ + tb * IQ * ID, step_ + tb * kStepCount, n, max_blocks_,
                                      s, scores_ + (size_t) tb * max_blocks_, ns, -1, st.units);
                     qsa_block_topk(scores_ + (size_t) tb * max_blocks_, step_ + tb * kStepCount, n, max_blocks_, cap_, s,
@@ -2041,17 +1883,9 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 stamp(l, 12, grp);
                 if (qbr) join(0);   // the query, for attention
                 const QsaAttnPools pools = qsa_attn_pools(st);
-                // STRATA_QSA_SPLIT_ATTN=1: the split tensor-core attention where it applies (int8 KV, sm_80+)
-                static const bool split_attn = strata::settings().is_on("qsa-split-attn", false);
-                if (!(split_attn && qsa_decode_attn_split(qcur_ + tb * NH * HD, pools, sel,
-                                                          step_ + tb * kStepCount, cap_, s,
-                                                          attn_scratch_ + (size_t) tb * attn_scratch_floats_,
-                                                          (uint64_t) n * (uint64_t) attn_scratch_floats_, attn_ + tb * NH * HD, n, cs)))
-                {
-                strata::dispatch::notef("qsa layer: decode attention batch kernels (split tensor-core attention off or declined) kv_rot=%ld", (long) st.kv_rot);
+                strata::dispatch::notef("qsa layer: decode attention batch kernels kv_rot=%ld", (long) st.kv_rot);
                 qsa_decode_attn_batch(qcur_ + tb * NH * HD, pools, sel, step_ + tb * kStepCount, cap_,
                                       s, attn_scratch_ + (size_t) tb * attn_scratch_floats_, attn_ + tb * NH * HD, n, cs);
-                }
                 }
                 stamp(l, 13, grp);
                 if (st.kv_rot || st.kv_hybrid) fwht256_inplace_cuda(attn_ + tb * NH * HD, (int64_t) n * NH, cs);   // back: H^-1 = H
@@ -2297,16 +2131,9 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         // `vram`: the groups point into this GPU's expert slots - a layer STRATA_EXPERT_NIBBLE converted holds its
         // gate/up there as 4-bit codes (expert_nibble.hpp); the PCIe share's blobs (host memory, staging) never do.
         auto grouped = [&](const unsigned long long* gp, const int32_t* gs, const int32_t* gn, int64_t gy, float* dst_buf,
-                           bool vram) {
+                           bool /*vram*/) {
             const auto& f = lay.fmt[(size_t) l];
-#if STRATA_EXPERT_NIBBLE_BUILT
-            NativeExpertLayout L = vram && strata::core::nibble::layer(l).on
-                                       ? native_expert_layout_nib(f.gu_type, f.d_type, f.n_embd, f.n_ff)
-                                       : native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff);
-#else
-            (void) vram;
             NativeExpertLayout L = native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff);
-#endif
             if (f.had_d) { L.had_block = f.had_block; L.d_signs = had_sh_; }   // APR: h is rotated in there
             native_expert_grouped(L, gp, gs, gn, p_dst, p_tok, cap, cap,
                                   nat_xq_ + (size_t) tb * (N / 32) * 36, hit_scratch_, dst_buf, cs, gy);
@@ -2662,7 +2489,6 @@ bool Verifier::handoff_failed(std::string& err) const {
     err = "verify: layer split: the hand-off into layer " + std::to_string(lb_) + " did not arrive within " +
           std::to_string(g_split_wait_ns / 1000000ull) + " ms (STRATA_SPLIT_WAIT_MS); the window was not used. "
           "STRATA_SPLIT_OVERLAP=0 runs the serial order";
-    trace_ev("HANDOFF-TIMEOUT", -1, lb_, (int64_t) (g_split_wait_ns / 1000000ull));
     return true;
 }
 
@@ -2842,7 +2668,6 @@ bool Verifier::record_batch(const int* rows, int S, int hbase, std::string& err)
     batch_rec_ = true;
     row_base_ = hbase;
     for (int t = 0; t < S; ++t) brow_[t] = rows[t];
-    sel_long_ = 0;   // batch rows: the one-CTA select
     const strata::kernels::MropeTableScope image_table(
         slot_image_tables_.empty() ? strata::kernels::mrope_table() : batch_image_table_);
     const bool ok = record_window(S, cs_, err);

@@ -162,30 +162,6 @@ void Model::Impl::prof_collect() {
     prof_marks = std::move(retry);
 }
 
-void Model::Impl::dump_layer(Dev& d, const float* h, int il, int64_t p0, int T) {
-    std::vector<float> v((size_t) T * g.hc * g.dim);
-    cudaSetDevice(d.id);
-    gpu::copy_async(v.data(), h, v.size() * 4, cudaMemcpyDeviceToHost, d.st);
-    gpu::synchronize_stream(d.st);
-    std::lock_guard<std::mutex> lk(dump_mu);
-    const int64_t hdr[3] = {il, p0, T};
-    std::fwrite(hdr, 8, 3, dump_l);
-    std::fwrite(v.data(), 4, v.size(), dump_l);
-    std::fflush(dump_l);
-}
-
-void Model::Impl::dump_sub_host(const char* name, int il, int64_t p0, int T, const void* host, size_t nbytes) {
-    if (!dump_s_on(il) || !dump_s_name(name)) return;
-    std::lock_guard<std::mutex> lk(dump_mu);
-    char nm[16] = {};
-    std::strncpy(nm, name, 15);
-    const int64_t hdr[4] = {il, p0, T, (int64_t) nbytes};
-    std::fwrite(nm, 1, 16, dump_s);
-    std::fwrite(hdr, 8, 4, dump_s);
-    std::fwrite(host, 1, nbytes, dump_s);
-    std::fflush(dump_s);
-}
-
 Model::Impl::~Impl() {
     quit.store(true);
     if (warm_bg.joinable()) warm_bg.join();   // (the warm-up uses the BLAS handles destroyed below)
@@ -590,7 +566,7 @@ float Model::get_default_cum() const {
     static const double cum = strata::settings().double_or("ds4-dspark-cum",
                                                          std::numeric_limits<double>::lowest());
     const bool has = cum != std::numeric_limits<double>::lowest();
-    return dspark_cum_value(has, has ? (float) cum : 0.0f, p_->rdna4(), defaults_026());
+    return dspark_cum_value(has, has ? (float) cum : 0.0f, p_->rdna4());
 }
 bool Model::draft(int y, std::vector<int>& d, std::vector<float>& c, std::string& err, float t, float tp, int tk,
                   float mp, uint64_t seed, uint64_t counter) {

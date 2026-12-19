@@ -1612,122 +1612,12 @@ __global__ void __launch_bounds__(kThreads) dq_rows_kernel2(const uint8_t* __res
     }
 }
 
-// The row-per-lane dq_rows_kernel is only for a type its staging serves: a codebook-free type whose 32 sub-blocks (4 blocks of 256 values) are
-// at most the 44-uint4 (704 byte) shared buffer a warp has and a multiple of 16 bytes (Q4_K 576, Q5_K 704, Q2_K 336).  Q6_K (840) overflowed the
-// buffer into the next warp's and gave wrong, run-to-run varying rows on a gfx11 device (UD-IQ1_S: garbage on every chunked prompt); every
-// other type reads through dq_rows_kernel2, whatever the device or STRATA_DS4_DQ_OLD says.
-template <int T>
-__host__ __device__ constexpr bool dq_old_ok() {
-    return Ty<T>::TAB == 0 && (kQK<T> == 32 ? 32 : 4) * Ty<T>::B <= 44 * 16 && ((kQK<T> == 32 ? 32 : 4) * Ty<T>::B) % 16 == 0;
-}
-
-template <int T>
-__global__ void __launch_bounds__(kThreads) dq_rows_kernel(const uint8_t* __restrict__ raw, size_t ld, int k, int n,
-                                                           uint16_t* __restrict__ dst, bool bf16) {
-    __shared__ uint32_t tab[Ty<T>::TAB > 0 ? Ty<T>::TAB : 1];
-    load_tab<T>(tab);
-    __syncthreads();
-    const int nsb = k / 32;
-    const size_t total = (size_t) n * (size_t) nsb;
-    // A warp stages its 32 sub-blocks in shared through contiguous uint4 loads and decodes from there: a lane reading its own
-    // 176-byte block at that stride touched 32 scattered sectors per instruction - the dequant's remaining cost once the stores
-    // were vectorised (15.4 s of a 4K prompt, 23 GB of quantised input at ~1.5 GB/s).  Each lane decodes with the index relative
-    // to the staged buffer (kb - kb0), which is exactly equivalent because kb0 is a multiple of the 8 sub-blocks in a block.
-    constexpr int kQKv = kQK<T>;
-    constexpr int kSpan = (kQKv == 32 ? 32 : 4) * Ty<T>::B;      // bytes of a warp's 32 sub-blocks
-    // (a codebook table already fills shared for the i-quants.  The staging buffer is 44 uint4 a warp (704 bytes) and is read as uint4:
-    // Q6_K's 4 blocks are 840 bytes, which overflowed it into the next warp's and gave NaN rows on a gfx11 device (UD-IQ1_S, whose dense
-    // attention is Q6_K: garbage on every chunked prompt) - a type whose span does not fit or is not 16-byte sized reads its own blocks)
-    constexpr bool kCanStage = dq_old_ok<T>();
-    const bool staged = (nsb % 32 == 0) && kCanStage;
-    __shared__ uint4 sin4[kCanStage ? (kThreads / 32) * 44 : 1];
-    const int lane32 = threadIdx.x & 31, wq = threadIdx.x >> 5;
-    for (size_t i = (size_t) blockIdx.x * blockDim.x + threadIdx.x; i < total; i += (size_t) gridDim.x * blockDim.x) {
-        const size_t r = i / (size_t) nsb;
-        const int kb = (int) (i - r * (size_t) nsb);
-        Sub sb;
-        sb.m0 = sb.m1 = 0.0f;
-        if (staged) {
-            const size_t wbase = i - (size_t) lane32;   // (uniform in the warp: blockDim and the stride are multiples of 32)
-            const size_t r0 = wbase / (size_t) nsb;
-            const int kb0 = (int) (wbase - r0 * (size_t) nsb);
-            const uint8_t* srcp = raw + r0 * ld + (size_t) (kb0 * Ty<T>::B) / (kQKv / 32);
-            uint4* st = sin4 + wq * 44;
-            for (int c = lane32; c < kSpan / 16; c += 32) st[c] = ((const uint4*) srcp)[c];
-            __threadfence_block();
-            __syncwarp();
-            decode<T>((const uint8_t*) st, kb - kb0, tab, sb);
-        } else
-            decode<T>(raw + r * ld, kb, tab, sb);
-        const float d0 = __fmul_rn(sb.d, (float) sb.s0), d1 = __fmul_rn(sb.d, (float) sb.s1);
-        uint16_t* o = dst + r * (size_t) k + (size_t) kb * 32;
-        // (the 32 halves packed into four 16-byte stores: 32 two-byte stores a lane, each lane 64 bytes from the next, write
-        // ~16x the bytes they carry in DRAM sectors - measured as the dense dequant's whole cost: 6.6 GB to FP16 in 20.0 s)
-        uint32_t hw[16];
-#pragma unroll
-        for (int j = 0; j < 16; ++j) {
-            const int q0 = (int) (int8_t) ((uint32_t) sb.q[j >> 1] >> (8 * ((2 * j) & 3)));
-            const int q1 = (int) (int8_t) ((uint32_t) sb.q[j >> 1] >> (8 * ((2 * j + 1) & 3)));
-            const bool lo = (2 * j) < 16;
-            const float v0 = lo ? __fsub_rn(__fmul_rn(d0, (float) q0), sb.m0) : __fsub_rn(__fmul_rn(d1, (float) q0), sb.m1);
-            const bool lo1 = (2 * j + 1) < 16;
-            const float v1 = lo1 ? __fsub_rn(__fmul_rn(d0, (float) q1), sb.m0) : __fsub_rn(__fmul_rn(d1, (float) q1), sb.m1);
-            const uint32_t h0 = bf16 ? strata::ds4::bf16_rn(v0) : __half_as_ushort(__float2half_rn(v0));
-            const uint32_t h1 = bf16 ? strata::ds4::bf16_rn(v1) : __half_as_ushort(__float2half_rn(v1));
-            hw[j] = h0 | (h1 << 16);
-        }
-        uint4* o4 = (uint4*) o;
-        o4[0] = make_uint4(hw[0], hw[1], hw[2], hw[3]);
-        o4[1] = make_uint4(hw[4], hw[5], hw[6], hw[7]);
-        o4[2] = make_uint4(hw[8], hw[9], hw[10], hw[11]);
-        o4[3] = make_uint4(hw[12], hw[13], hw[14], hw[15]);
-    }
-}
-
 }  // namespace
-
-// Which dense dequantizer: dq_rows_kernel2 (the coalesced transpose, 0.2.7 DS Support: 566 -> 592 ppts on the R9700, ids identical) or the
-// row-per-lane dq_rows_kernel, which main's fd33cb6ee gave 16-byte stores and a staged input.  That kernel gave different dense weights on
-// every run on a gfx11 device (Strix Halo: layer 0 of a 200-token prompt differed by 27% between two runs of the same engine on the 2.25
-// pack, 26% on UD-IQ1_S, where its Q6_K matrices also overflowed the staging buffer), so a gfx11 device no longer defaults to it - it
-// was picked there for speed (4K prompt 79.5 -> 88.5 tok/s) - and STRATA_DEFAULTS=026 does not reach it there either.  STRATA_DS4_DQ_OLD=1 still
-// forces it, and only for the types its staging serves (dq_old_ok); anywhere else STRATA_DS4_DQ_OLD=0 forces kernel2 and STRATA_DEFAULTS=026 /
-// STRATA_DS4_DQ_OLD=1 keep 0.2.6's kernel.  The detection is the device's gcnArchName (HIP only; a CUDA build has no gfx11).
-static bool dq_device_is_gfx11() {
-#if defined(STRATA_USE_HIP)
-    static std::atomic<int> cache[64];   // 0 unknown, 1 no, 2 yes
-    int dev = 0;
-    cudaGetDevice(&dev);
-    if (dev < 0 || dev >= 64) return false;
-    int c = cache[dev].load();
-    if (c == 0) {
-        cudaDeviceProp prop{};
-        const bool yes = cudaGetDeviceProperties(&prop, dev) == cudaSuccess && std::strncmp(prop.gcnArchName, "gfx11", 5) == 0;
-        c = yes ? 2 : 1;
-        cache[dev].store(c);
-    }
-    return c == 2;
-#else
-    return false;
-#endif
-}
-static bool dq_use_old_kernel() {
-    const int env = strata::settings().tri("ds4-dq-old");
-    if (dq_device_is_gfx11()) return env == 1;
-    const bool v026 = strata::ds4::defaults_026();   // STRATA_DEFAULTS=026: 0.2.6's row-per-lane dequantizer (the same values, bit for bit)
-    return strata::ds4::dq_old_default(env, false, v026);
-}
 
 bool dequant_rows(int type, const void* raw, size_t ld, int k, int n, uint16_t* dst, bool bf16, cudaStream_t s) {
     if (raw == nullptr || k % 256 != 0 || n <= 0) return false;
     const unsigned blocks = (unsigned) std::min<size_t>(((size_t) n * (size_t) (k / 32) + kThreads - 1) / kThreads, 65535);
-    const bool old = dq_use_old_kernel();
-#define DS4_DQ(T) do {                                                                                    \
-        if (old && dq_old_ok<T>())                                                                        \
-            strata_ds4_launch(dq_rows_kernel<T>, blocks, kThreads, 0, s, (const uint8_t*) raw, ld, k, n, dst, bf16);      \
-        else                                                                                              \
-            strata_ds4_launch(dq_rows_kernel2<T>, blocks, kThreads, 0, s, (const uint8_t*) raw, ld, k, n, dst, bf16);     \
-    } while (0)
+#define DS4_DQ(T) strata_ds4_launch(dq_rows_kernel2<T>, blocks, kThreads, 0, s, (const uint8_t*) raw, ld, k, n, dst, bf16)
     switch (type) {
         case kIQ2_XXS: DS4_DQ(kIQ2_XXS); break;
         case kIQ2_XS: DS4_DQ(kIQ2_XS); break;

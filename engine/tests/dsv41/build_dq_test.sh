@@ -30,7 +30,6 @@ if [ "$MODE" = cuda ]; then
     A=${CUDA_ARCH:?CUDA_ARCH, e.g. 86}
     NVCC=${NVCC:-nvcc}
     FL="-O2 -std=c++20 --generate-code=arch=compute_$A,code=sm_$A -Xcompiler -ffp-contract=off -Xcompiler -fPIC $DEFS $INC"
-    if [ "$A" -lt 70 ]; then FL="$FL -include $SRC/tests/dsv41/dq_pascal_shim.h"; fi   # Pascal: no __dp4a (< 61), no wmma (< 70)
     cmds=()
     n=0
     for f in tests/dsv41/dq_dense_test.cpp $FILES; do

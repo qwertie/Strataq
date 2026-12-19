@@ -214,14 +214,6 @@ public:
     /// Slots filled so far, for the startup report.
     int64_t fills() const { return fills_; }
 
-    /// STRATA_EXPERT_NIBBLE=1 (strata/common/kernels/expert_nibble.hpp): called once the startup fill has written every slot
-    /// (some of them as 4-bit codes, not GGUF blocks) and checked them.  From then on no slot may be written through
-    /// this class: the fill_slot calls stop the engine (they would write GGUF bytes, possibly into a 4-bit slot, and a
-    /// wrong expert gives a plausible token, never an error), and `admit` claims nothing.  Never called with the switch
-    /// off: an unsealed cache is the one above.
-    void seal() { sealed_ = true; }
-    bool sealed() const { return sealed_; }
-
     /// Byte offset of slot `s` in the arena (s == slots(): the end).
     uint64_t slot_offset(int64_t s) const { return off_.empty() ? (uint64_t) s * (uint64_t) blob_ : off_[(size_t) s]; }
     /// The arena bytes of slot `s` (its blob, any slack and the guard).
@@ -272,7 +264,6 @@ private:
     std::vector<int32_t> layer_next_;   ///< [n_layers] -> that layer's next free slot
     std::vector<uint64_t> off_;         ///< plan v0.3 P6: slot offsets (slots + 1 entries) when sized
     int64_t admitted_ = 0;
-    bool sealed_ = false;               ///< STRATA_EXPERT_NIBBLE: `seal` was called (no slot is written after it)
 };
 
 }  // namespace strata::core

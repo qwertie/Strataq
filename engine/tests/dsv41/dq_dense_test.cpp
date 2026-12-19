@@ -347,8 +347,8 @@ void note_fail(Tally& t, const std::string& what) {
 std::string key(const char* path, const char* type, const char* kernel) { return std::string(type) + " " + path + " " + kernel; }
 
 // ------------------------------------------------------------------------------------------------ rows: iq::dequant_rows
-struct Kern { const char* name; const char* env; };
-const Kern kKerns[] = {{"new", "0"}, {"old", "1"}, {"default", nullptr}};
+struct Kern { const char* name; };
+const Kern kKerns[] = {{"default"}};
 
 // compare an n x k output with the reference, element by element
 void compare_rows(Tally& t, const std::string& tag, const std::vector<uint16_t>& out, const std::vector<float>& ref, bool have_ref, bool bf16) {
@@ -405,7 +405,6 @@ void run_rows(const TypeInfo& ty, const Kern& kn, bool quick) {
                     uint16_t* d_buf;
                     CK(hipMalloc(&d_buf, (cnt + 2 * guard) * 2));
                     fill16(d_buf, cnt + 2 * guard, 0xFFFFu);
-                    strata::settings().set("ds4-dq-old", kn.env);
                     const bool ok = iq::dequant_rows(ty.id, d_raw + (size_t) off * rb, rb, k, n, d_buf + guard, bf16, 0);
                     hipError_t e = hipDeviceSynchronize();
                     ++t.cases;
@@ -432,24 +431,9 @@ void run_rows(const TypeInfo& ty, const Kern& kn, bool quick) {
                             for (int r = 0; r < n; ++r) decode_row(ty.id, &raw[(size_t) (r + off) * rb], k, &ref[(size_t) r * k]);
                         }
                         compare_rows(t, tag, out, ref, ty.ref, bf16);
-                        // old against new on the same bytes: the values are meant to be the same bit for bit
-                        if (!std::strcmp(kn.name, "old") || !std::strcmp(kn.name, "default")) {
-                            strata::settings().set("ds4-dq-old", "0");
-                            uint16_t* d_b2;
-                            CK(hipMalloc(&d_b2, cnt * 2 + 64));
-                            fill16(d_b2, cnt, 0xFFFFu);
-                            iq::dequant_rows(ty.id, d_raw + (size_t) off * rb, rb, k, n, d_b2, bf16, 0);
-                            CK(hipDeviceSynchronize());
-                            const auto o2 = down(d_b2, cnt);
-                            size_t nd = 0;
-                            for (size_t i = 0; i < cnt; ++i) nd += o2[i] != out[i];
-                            if (nd) { ++t.diff; note_fail(t, std::string(tag) + ": differs from kernel2 in " + std::to_string(nd) + " elements"); }
-                            CK(hipFree(d_b2));
-                        }
                     }
                     CK(hipFree(d_buf));
                     CK(hipFree(d_raw));
-                    strata::settings().set("ds4-dq-old", nullptr);
                 }
             }
         }
@@ -482,7 +466,6 @@ void run_repeat(const TypeInfo& ty, const Kern& kn, bool quick) {
             std::vector<float> ref(cnt);
             for (int r = 0; r < n; ++r) decode_row(ty.id, &raw[(size_t) r * rb], k, &ref[(size_t) r * k]);
             std::vector<uint16_t> first;
-            strata::settings().set("ds4-dq-old", kn.env);
             for (int rep = 0; rep < reps; ++rep) {
                 fill16(d_out, cnt, 0xFFFFu);
                 const bool ok = iq::dequant_rows(ty.id, d_raw, rb, k, n, d_out, bf16, 0);
@@ -500,7 +483,6 @@ void run_repeat(const TypeInfo& ty, const Kern& kn, bool quick) {
                     if (nd) { ++t.diff; note_fail(t, std::string(tag) + ": " + std::to_string(nd) + " elements differ from run 1, first at " + std::to_string(at) + " (row " + std::to_string(at / k) + ", col " + std::to_string(at % k) + ")"); break; }
                 }
             }
-            strata::settings().set("ds4-dq-old", nullptr);
             CK(hipFree(d_out));
             CK(hipFree(d_raw));
         }
@@ -724,7 +706,6 @@ void run_gguf(const TypeInfo& ty, const Kern& kn, bool quick) {
                 uint16_t* d_o;
                 CK(hipMalloc(&d_o, (size_t) n * k * 2 + 64));
                 fill16(d_o, (size_t) n * k, 0xFFFFu);
-                strata::settings().set("ds4-dq-old", kn.env);
                 const int e0 = gg::launch_errors();
                 // whole, then in views of 128-row runs the way gemm() does
                 for (int c0 = 0; c0 < n; c0 += 128) {
@@ -741,7 +722,6 @@ void run_gguf(const TypeInfo& ty, const Kern& kn, bool quick) {
                 for (int r = 0; r < n; ++r) decode_row(ty.id, &raw[(size_t) r * rb], k, &ref[(size_t) r * k]);
                 compare_rows(t, tag, out, ref, true, bf16);
                 CK(hipFree(d_o)); CK(hipFree(d_raw));
-                strata::settings().set("ds4-dq-old", nullptr);
             }
         }
     }
@@ -870,7 +850,6 @@ void run_gemm(const TypeInfo& ty, const Kern& kn, bool quick) {
             CK(hipMalloc(&d_y, (size_t) s.rows * s.n * 4));
             std::vector<float> nanv((size_t) s.rows * s.n, NAN);
             CK(hipMemcpy(d_y, nanv.data(), nanv.size() * 4, hipMemcpyHostToDevice));
-            strata::settings().set("ds4-dq-old", kn.env);
             bool taken = true;
             for (int c0 = 0; c0 < s.n; c0 += cols) {
                 const int nc = std::min(cols, s.n - c0);
@@ -898,7 +877,6 @@ void run_gemm(const TypeInfo& ty, const Kern& kn, bool quick) {
 #endif
             }
             CK(hipDeviceSynchronize());
-            strata::settings().set("ds4-dq-old", nullptr);
             char tag[160];
             std::snprintf(tag, sizeof tag, "%s chunk gemm (%s) kernel=%s rows=%d n=%d k=%d", ty.name, path == 0 ? "library" : "wmma", kn.name, s.rows, s.n, s.k);
             if (!taken) { std::printf("  note: %s: the engine's WMMA kernel declined (device or shape), the library GEMM runs instead\n", tag); continue; }

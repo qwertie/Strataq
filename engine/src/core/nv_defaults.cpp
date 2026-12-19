@@ -2,7 +2,6 @@
 #include "strata/base/settings.hpp"
 #include "strata/core/nv_defaults.hpp"
 
-#include "strata/core/defaults_026.hpp"
 #include "strata/base/gpu/emulate.hpp"
 
 #include <cstdio>
@@ -28,16 +27,6 @@ std::vector<std::pair<std::string, std::string>> nv_default_env(int major, int m
             // 2 starts x 2 reads: 1K prompt RTX 3080 365 -> 387 tok/s, RTX 3060 89 -> 93; 4K-16K within 1%.
             {"pf-fused", "1"},
         };
-    } else if (mj == 6 && mn == 0) {
-        if (!strata::settings().is_on("sm60-perf", true)) return t;
-        t = {
-            // 148-nv, Tesla P100 (IQ3_XXS, default flags, 8 pairs): the stack +17.8% (8/8), identity gate IDENTICAL.
-            {"side-mixer", "2"},          // -1.8
-            {"fuse-wait", "2"},           // -1.6
-            {"b6-mmvq-rows", "1"},        // -1.3
-            {"fuse-decode", "1"},         // -1.3
-            {"gr-up75", "1"},             // -1.2
-        };
     }
     return t;
 }
@@ -50,10 +39,8 @@ std::vector<std::string> apply_nv_defaults(int major, int minor) {
         set.push_back(kv.first);
     }
     if (!set.empty()) {
-        const bool sm86 = strata::cc_major_of(major) == 8;
-        std::fprintf(stderr, "strata: %s: %zu speed switches on by default (%s=0 turns them off; a switch you set is kept): ",
-                     sm86 ? "sm_86 (Ampere)" : "sm_60 (Pascal)", set.size(),
-                     strata::get_variable_name(sm86 ? "sm86-perf" : "sm60-perf").c_str());
+        std::fprintf(stderr, "strata: sm_86 (Ampere): %zu speed switches on by default (%s=0 turns them off; a switch you set is kept): ",
+                     set.size(), strata::get_variable_name("sm86-perf").c_str());
         for (size_t i = 0; i < set.size(); ++i) std::fprintf(stderr, "%s%s", i ? " " : "", set[i].c_str());
         std::fprintf(stderr, "\n");
     }
@@ -61,13 +48,8 @@ std::vector<std::string> apply_nv_defaults(int major, int minor) {
 }
 
 std::vector<std::pair<std::string, std::string>> nv_kq_default_env(int min_major, int min_minor) {
-    return nv_kq_default_env(min_major, min_minor, strata::defaults_026());
-}
-
-std::vector<std::pair<std::string, std::string>> nv_kq_default_env(int min_major, int min_minor, bool defaults026) {
     std::vector<std::pair<std::string, std::string>> t;
-    if (defaults026) return t;
-    if (strata::cc_major_of(min_major) < 8) return t;   // Volta / Turing / Pascal: not measured, keep the FP16 prompt path
+    if (strata::cc_major_of(min_major) < 8) return t;   // Turing: not measured, keep the FP16 prompt path
     const int sw = strata::settings().tri("nv-kq-default");
     if (sw == 0) return t;
     if (!kNvKqDefaultOn && sw != 1) return t;

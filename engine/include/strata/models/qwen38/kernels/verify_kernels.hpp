@@ -30,11 +30,6 @@ void gdn_conv_l2_multi(const float* history, const float* qkv, const float* conv
 /// history <- the last 3 entries of [history | qkv_0 .. qkv_{n-1}], n = *n_keep (0 leaves it as it was).
 void gdn_conv_commit(float* history, const float* qkv, int channels, const int32_t* n_keep, void* stream);
 /// alpha/beta for T columns of x (T, n_embd): gate (T, h_v), beta (T, h_v).  Bitwise `fused_gdn_ab` per column.
-/// gdn_conv_l2_multi and gdn_ab_multi in one launch (143-amdk)
-void gdn_conv_ab_multi(const float* history, const float* qkv, const float* conv_w, float* h, int channels, int qk_heads,
-                       float eps, int n_tok, int t_begin, bool commit, const float* x, const uint16_t* w_alpha,
-                       const uint16_t* w_beta, const float* dt, const float* ssm_a, float* gate, float* beta, int n_embd,
-                       int h_v, void* stream);
 void gdn_ab_multi(const float* x, const uint16_t* w_alpha, const uint16_t* w_beta, const float* dt, const float* ssm_a,
                   float* gate, float* beta, int n_embd, int h_v, int n_tok, void* stream);
 /// The recurrence + output norm for T tokens (h = (T, conv_channels) as q|k|v, gate/beta (T, h_v), z/y
@@ -99,8 +94,6 @@ void wait_turn(uint32_t* turns, const uint32_t* opened, uint32_t* err, unsigned 
 /// out. For rows a window holds but its step does not use (Verifier's early launch with drafts).
 void drop_unused_routes(int32_t* ids, float* weights, int32_t* own_ids, int n_tok, int k, const int32_t* live,
                         void* stream);
-/// Provides an empty graph node for measuring launch overhead.
-void gpu_noop(void* stream);
 /// dst[r][0, w) = src[r][0, w) for `rows` rows of source stride `src_w` floats (the query half of each q/gate head
 /// pair): the strided device-to-device cudaMemcpy2DAsync as a kernel, so the window's chain stays kernel to kernel.
 /// w and src_w multiples of 4 floats, both pointers 16-byte aligned.

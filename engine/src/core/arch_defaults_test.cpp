@@ -3,7 +3,7 @@
 #include "strata/core/arch_defaults.hpp"
 #include "strata/base/gpu/gfx12_platform_defaults.hpp"
 #include "strata/base/gpu/sm120_series.hpp"
-#include "strata/core/defaults_026.hpp"
+#include "strata/core/pcie_share_rule.hpp"
 #include "strata/core/spill_gate.hpp"
 
 #include <cstdio>
@@ -46,7 +46,7 @@ int main() {
         for (const auto& kv : t) {
             CHECK(strata::is_setting_name(kv.first));
             for (const char* bits : {"pf-gemm", "pf-fused", "hc-upmix", "pa-fast", "hip-wmma",
-                                     "select-wmma", "hc-q8", "pf-hcdown", "wmma-gemm"})
+                                     "select-wmma", "hc-q8"})
                 CHECK(kv.first != bits);
         }
     }
@@ -58,20 +58,14 @@ int main() {
             return static_cast<const std::string*>(nullptr);
         };
         for (const char* a : {"gfx1151", "gfx1151:sramecc-:xnack-"}) {
-            const auto lin = arch_default_env(a, false, false);
-            const auto win = arch_default_env(a, false, true);
-            const auto lin26 = arch_default_env(a, true, false);
-            const auto win26 = arch_default_env(a, true, true);
+            const auto lin = arch_default_env(a, false);
+            const auto win = arch_default_env(a, true);
             const std::string* l = find(lin, "sh-stream");
             CHECK(l != nullptr && *l == "1");                      // Linux gfx1151: unchanged, the fork is on
             CHECK(find(win, "sh-stream") == nullptr);       // Windows gfx1151: not in the table, so the HIP default (off) applies
-            CHECK(find(win26, "sh-stream") != nullptr);     // STRATA_DEFAULTS=026: v0.2.6's table on Windows too
-            CHECK(find(lin26, "sh-stream") != nullptr);
-            CHECK(win26 == lin26 && win26 == lin);                 // under 026 and on Linux the whole table is the same
             CHECK(win.size() == lin.size() + 1);                   // Windows loses SH_STREAM and gains the two round-0215 decode switches
             CHECK(find(win, "small-unr") != nullptr && *find(win, "small-unr") == "3" && find(lin, "small-unr") == nullptr);
             CHECK(find(win, "gr-q8-pfs") != nullptr && *find(win, "gr-q8-pfs") == "1" && find(lin, "gr-q8-pfs") == nullptr);
-            CHECK(find(win26, "small-unr") == nullptr && find(win26, "gr-q8-pfs") == nullptr);   // STRATA_DEFAULTS=026 keeps v0.2.6's table
             for (const auto& kv : win) {
                 if (kv.first == "small-unr" || kv.first == "gr-q8-pfs") continue;
                 CHECK(find(lin, kv.first.c_str()) != nullptr && *find(lin, kv.first.c_str()) == kv.second);
@@ -79,17 +73,15 @@ int main() {
         }
         // other architectures: the platform changes nothing
         for (const char* a : {"gfx1100", "gfx1030", "gfx1103", "gfx1150", "gfx1152", "gfx1201", "gfx1200", ""}) {
-            CHECK(arch_default_env(a, false, true) == arch_default_env(a, false, false));
-            CHECK(arch_default_env(a, true, true) == arch_default_env(a, true, false));
+            CHECK(arch_default_env(a, true) == arch_default_env(a, false));
         }
-        CHECK(arch_default_env(nullptr, false, true).empty());
-        // the build's own platform answers like the explicit form (the one-argument form reads STRATA_DEFAULTS, unset here)
-        unset_env("defaults");
+        CHECK(arch_default_env(nullptr, true).empty());
+        // the build's own platform answers like the explicit form
 #if defined(_WIN32)
-        CHECK(arch_default_env("gfx1151") == arch_default_env("gfx1151", false, true));
+        CHECK(arch_default_env("gfx1151") == arch_default_env("gfx1151", true));
         CHECK(find(arch_default_env("gfx1151"), "sh-stream") == nullptr);
 #else
-        CHECK(arch_default_env("gfx1151") == arch_default_env("gfx1151", false, false));
+        CHECK(arch_default_env("gfx1151") == arch_default_env("gfx1151", false));
         CHECK(find(arch_default_env("gfx1151"), "sh-stream") != nullptr);
 #endif
         // applying the table: an explicit STRATA_SH_STREAM=1 stays 1, an explicit 0 stays 0, and the Windows table does not set it
@@ -120,11 +112,10 @@ int main() {
     unset_env("gfx12-defaults");
     for (const char* a : {"gfx1201", "gfx1200", "gfx1201:sramecc-:xnack-", "gfx1151", "gfx1150", "gfx1103", "gfx1100",
                           "gfx1030", "gfx90a", ""}) {
-        CHECK(amd_prefill_share_default(a, false));
-        CHECK(!amd_prefill_share_default(a, true));   // STRATA_DEFAULTS=026
+        CHECK(amd_prefill_share_default(a));
     }
     set_env("gfx12-defaults", "0");   // gfx12's own switch, which leaves the others on
-    CHECK(!amd_prefill_share_default("gfx1201", false) && amd_prefill_share_default("gfx1151", false));
+    CHECK(!amd_prefill_share_default("gfx1201") && amd_prefill_share_default("gfx1151"));
     unset_env("gfx12-defaults");
     // gfx12: the four prompt switches and seven bit-identical decode switches, no bit-changing one
     unset_env("gfx12-defaults");
@@ -246,7 +237,7 @@ int main() {
                 for (const auto& kv : t) found = found || (kv.first == w && kv.second == "1");
                 CHECK(found);
             }
-            for (const auto& kv : t) CHECK(kv.first != "hc-q8" && kv.first != "pf-hcdown");
+            for (const auto& kv : t) CHECK(kv.first != "hc-q8");
             if (!halo_win) { for (const auto& kv : t) CHECK(kv.first != "pf-fused"); }
         }
         if (!m.expect_on) std::printf("  (not on) %s\n", m.name);
@@ -347,179 +338,139 @@ int main() {
     }
 #endif
     // both platforms: no Windows guard on the iGPU set (the owner wants it there too; untested on Windows is only said in the log)
-    // ---- STRATA_DEFAULTS=026 (defaults_026.hpp): every 0.2.7 Qwen default gives v0.2.6's answer; an explicit variable is decided by the caller first
     {
         const double GiB = 1073741824.0;
         using namespace strata;
-        CHECK(is_026_token("026") && is_026_token("0.2.6") && is_026_token("v0.2.6"));
-        CHECK(!is_026_token(nullptr) && !is_026_token("") && !is_026_token("0") && !is_026_token("027"));
-        // residency-biased routing: 0 with the master switch on or off (0.2.8: off by default on every card, 026 or not)
-        CHECK(route_prior_default(false, false, 12.0 * GiB, false) == 0.0f);
-        CHECK(route_prior_default(false, false, 12.0 * GiB, true) == 0.0f);
-        CHECK(route_prior_default(false, false, 8.0 * GiB, true) == 0.0f);
-        // an explicit STRATA_ROUTE_PRIOR=1.5 wins over 026 as well
-        CHECK(route_prior_resolve("1.5", false, false, 12.0 * GiB, true) == 1.5f);
-        // the wide HC up read: on for a 12.0 card on CUDA, off under 026, off in HIP, off on sm_86 / sm_121
+        // residency-biased routing: off by default on every card; an explicit STRATA_ROUTE_PRIOR=1.5 wins
+        CHECK(route_prior_default(false, false, 12.0 * GiB) == 0.0f);
+        CHECK(route_prior_resolve("1.5", false, false, 12.0 * GiB) == 1.5f);
+        // the wide HC up read: on for a 12.0 card on CUDA, off in HIP, off on sm_86 / sm_121
         CHECK(gr_up_wide_default(false, 12, 0));
-        CHECK(!gr_up_wide_default(false, 12, 0, true));
         CHECK(!gr_up_wide_default(true, 12, 0));
         CHECK(!gr_up_wide_default(false, 8, 6));
         CHECK(!gr_up_wide_default(false, 12, 1));
-        // #3453: the sm_89 MMVQ-IL tables: on by default for compute capability 8.9 only, off under 026 and in HIP; "1" and "0" win
+        // #3453: the sm_89 MMVQ-IL tables: on by default for compute capability 8.9 only, off in HIP; "1" and "0" win
         CHECK(mmvq_il_89_default(false, 89));
         CHECK(!mmvq_il_89_default(false, 86) && !mmvq_il_89_default(false, 80) && !mmvq_il_89_default(false, 90) &&
-              !mmvq_il_89_default(false, 120) && !mmvq_il_89_default(false, 75) && !mmvq_il_89_default(false, 70) &&
-              !mmvq_il_89_default(false, 60) && !mmvq_il_89_default(false, 0));
+              !mmvq_il_89_default(false, 120) && !mmvq_il_89_default(false, 75) && !mmvq_il_89_default(false, 0));
         CHECK(!mmvq_il_89_default(true, 89));
-        CHECK(!mmvq_il_89_default(false, 89, true));                       // STRATA_DEFAULTS=026
-        CHECK(mmvq_il_89_resolve(-1, false, 89, false));              // unset: the rule
-        CHECK(!mmvq_il_89_resolve(-1, false, 89, true));              // unset + 026: off
-        CHECK(!mmvq_il_89_resolve(-1, false, 86, false));             // another card: off
-        CHECK(!mmvq_il_89_resolve(0, false, 89, false));                 // STRATA_MMVQ_IL_89=0 turns it off
-        CHECK(mmvq_il_89_resolve(1, false, 89, true));                   // an explicit =1 wins over the master switch
-        // (the tables are only looked up for cc 89 anyway)
-        CHECK(mmvq_il_89_resolve(1, false, 86, false));
-        // #3779: the two sm_80-only defaults (wide dequant, MMVQ-IL sm_80 tables): on unless STRATA_DEFAULTS=026; "1" and "0" win
-        CHECK(sm80_default_on(-1, false) && !sm80_default_on(-1, true));
-        CHECK(!sm80_default_on(0, false) && sm80_default_on(1, true));
+        CHECK(mmvq_il_89_resolve(-1, false, 89));
+        CHECK(!mmvq_il_89_resolve(-1, false, 86));
+        CHECK(!mmvq_il_89_resolve(0, false, 89));
+        CHECK(mmvq_il_89_resolve(1, false, 86));
+        // #3779: the sm_80 defaults: on unless explicitly set to 0
+        CHECK(sm80_default_on(-1) && sm80_default_on(1) && !sm80_default_on(0));
         // GR_V3 and IMMA
-        CHECK(gr_v3_default(false, 12, 0, false, 72.0 * GiB, false));
-        CHECK(!gr_v3_default(false, 12, 0, false, 72.0 * GiB, true));
-        CHECK(prompt_attn_imma_default(false, 86, false));
-        CHECK(!prompt_attn_imma_default(false, 86, true));
-        CHECK(!prompt_attn_imma_default(false, 120, true));
-        // the gfx12 decode switches: the arch table is v0.2.6's four prompt switches under 026, eleven otherwise; gfx1151 and the others do not move
+        CHECK(gr_v3_default(false, 12, 0, false, 72.0 * GiB));
+        CHECK(prompt_attn_imma_default(false, 86));
+        // the gfx12 decode switches: 11 entries total
         {
-            const auto t26 = strata::core::arch_default_env("gfx1201", true);
-            const auto t27 = strata::core::arch_default_env("gfx1201", false);
+            const auto t27 = strata::core::arch_default_env("gfx1201");
             auto has = [](const std::vector<std::pair<std::string, std::string>>& t, const char* k) {
                 for (const auto& kv : t) if (kv.first == k) return true;
                 return false;
             };
-            CHECK(t26.size() == 4 && t27.size() == 11);
-            CHECK(has(t26, "gdn-head") && has(t26, "gdn-noy"));
-            CHECK(!has(t26, "attn-lanecell") && !has(t26, "attn-merge-v2") && !has(t26, "tsum") && !has(t26, "expdec"));
+            CHECK(t27.size() == 11);
+            CHECK(has(t27, "gdn-head") && has(t27, "gdn-noy"));
             CHECK(has(t27, "attn-lanecell") && has(t27, "attn-merge-v2") && has(t27, "tsum") && has(t27, "expdec"));
-            CHECK(has(t27, "small-unr") && has(t27, "gr-q32-g") && has(t27, "gr-q8-pfs"));   // AMD-Q: bitwise load-ordering switches
-            CHECK(!has(t26, "small-unr") && !has(t26, "gr-q32-g") && !has(t26, "gr-q8-pfs"));
-            CHECK(strata::core::arch_default_env("gfx1200", true).size() == 4);
-            CHECK(strata::core::arch_default_env("gfx1151", true) == strata::core::arch_default_env("gfx1151", false));
-            CHECK(strata::core::arch_default_env("gfx1100", true).empty() && strata::core::arch_default_env("gfx1100", false).empty());
+            CHECK(has(t27, "small-unr") && has(t27, "gr-q32-g") && has(t27, "gr-q8-pfs"));
+            CHECK(strata::core::arch_default_env("gfx1100").empty());
         }
-        // the decode miss split start value: 0.15 on gfx12 native packs, 0.55 under 026 or STRATA_PCIE_FRAC_DEFAULT=old; the others do not move
-        CHECK(pcie_start_frac(false, true, true, false, false) == 0.15);
-        CHECK(pcie_start_frac(false, true, true, false, true) == 0.55);
-        CHECK(pcie_start_frac(false, true, true, true, false) == 0.55);
-        CHECK(pcie_start_frac(false, true, false, false, false) == 0.55);
-        CHECK(pcie_start_frac(true, true, true, false, true) == 0.25);
-        CHECK(pcie_start_frac(true, true, true, false, false) == 0.25);
-        CHECK(pcie_start_frac(false, false, true, false, true) == 0.2);
-        CHECK(pcie_start_frac(false, false, true, false, false) == 0.2);
+        // the decode miss split start value: 0.15 on gfx12 native packs, 0.55 under STRATA_PCIE_FRAC_DEFAULT=old
+        CHECK(pcie_start_frac(false, true, true, false) == 0.15);
+        CHECK(pcie_start_frac(false, true, true, true) == 0.55);
+        CHECK(pcie_start_frac(false, true, false, false) == 0.55);
+        CHECK(pcie_start_frac(true, true, true, false) == 0.25);
+        CHECK(pcie_start_frac(false, false, true, false) == 0.2);
     }
     std::printf(fails ? "arch_defaults_test: %d FAILED\n" : "arch_defaults_test: OK\n", fails);
-    // ---- 0.2.7 CUDA defaults (sm120_series.hpp): which cards get which, and which never do
+    // ---- CUDA defaults (sm120_series.hpp): which cards get which, and which never do
     {
         const double GiB = 1073741824.0;
         using namespace strata;
-        // residency-biased routing (owner decision of 2026-10-29, #4402): OFF by default on every card, the 0.2.6 / STRATA_ROUTE_PRIOR=0 answer.
-        // 0.2.7 gave 1.5 to a discrete CUDA card of 13 GiB or less; the same cards are listed so the table says where the default went.
         const double cards[] = {0.0, 4.0 * GiB, 8.0 * GiB, 11.9 * GiB, 12.0 * GiB, 13.0 * GiB, 13.5 * GiB, 15.7 * GiB, 24.0 * GiB, 31.4 * GiB, 48.0 * GiB, 72.0 * GiB};
         for (const double bytes : cards)
             for (const bool hip : {false, true})
-                for (const bool integrated : {false, true})
-                    for (const bool v026 : {false, true}) {
-                        CHECK(route_prior_default(hip, integrated, bytes, v026) == 0.0f);
-                        CHECK(route_prior_resolve(nullptr, hip, integrated, bytes, v026) == 0.0f);   // nothing set: off, = STRATA_ROUTE_PRIOR=0
-                        CHECK(route_prior_resolve(nullptr, hip, integrated, bytes, v026) == route_prior_resolve("0", hip, integrated, bytes, v026));
-                    }
-        CHECK(route_prior_default(false, false, 11.9 * GiB) == 0.0f);       // RTX 3060 / 5070 12 GB: was 1.5 in 0.2.7
-        CHECK(route_prior_default(false, false, 13.0 * GiB) == 0.0f);       // the old boundary
+                for (const bool integrated : {false, true}) {
+                    CHECK(route_prior_default(hip, integrated, bytes) == 0.0f);
+                    CHECK(route_prior_resolve(nullptr, hip, integrated, bytes) == 0.0f);
+                    CHECK(route_prior_resolve(nullptr, hip, integrated, bytes) == route_prior_resolve("0", hip, integrated, bytes));
+                }
+        CHECK(route_prior_default(false, false, 11.9 * GiB) == 0.0f);
+        CHECK(route_prior_default(false, false, 13.0 * GiB) == 0.0f);
         // the explicit opt-in still works: any set value wins on every card (the Expert-settings row writes 1.5)
-        CHECK(strata::kRoutePriorSmallCard == 1.5f);                          // the one place the opt-in value lives
+        CHECK(strata::kRoutePriorSmallCard == 1.5f);
         CHECK(route_prior_resolve("1.5", false, false, 12.0 * GiB) == 1.5f);
         CHECK(route_prior_resolve("1.5", false, false, 12.0 * GiB) == strata::kRoutePriorSmallCard);
-        CHECK(route_prior_resolve("1.5", false, false, 8.0 * GiB, true) == 1.5f);   // also under STRATA_DEFAULTS=026
-        CHECK(route_prior_resolve("1.5", false, false, 72.0 * GiB) == 1.5f);        // and on a card the 0.2.7 default never touched
-        CHECK(route_prior_resolve("1.5", true, false, 12.0 * GiB) == 1.5f);         // the variable is the user's own on any build
+        CHECK(route_prior_resolve("1.5", false, false, 72.0 * GiB) == 1.5f);
+        CHECK(route_prior_resolve("1.5", true, false, 12.0 * GiB) == 1.5f);
         CHECK(route_prior_resolve("2.0", false, false, 12.0 * GiB) == 2.0f);
         CHECK(route_prior_resolve("0.5", false, false, 12.0 * GiB) == 0.5f);
         CHECK(route_prior_resolve("0", false, false, 12.0 * GiB) == 0.0f);
-        CHECK(route_prior_resolve("", false, false, 12.0 * GiB) == 0.0f);           // set but empty reads as 0, as atof always did here
+        CHECK(route_prior_resolve("", false, false, 12.0 * GiB) == 0.0f);
         CHECK(route_prior_resolve("off", false, false, 12.0 * GiB) == 0.0f);
         // the stream-split hyper-connection read: a discrete 12.0 card above 13 GiB (RTX PRO 5000 72 GB, RTX 5090 32 GB), nothing else
         CHECK(gr_v3_default(false, 12, 0, false, 72.0 * GiB));
-        CHECK(gr_v3_default(false, 12, 0, false, 31.4 * GiB));              // RTX 5090
-        CHECK(!gr_v3_default(false, 12, 0, false, 11.9 * GiB));             // RTX 5070 12 GB: streams most experts, unmeasured
-        CHECK(gr_v3_default(false, 12, 0, false, 15.6 * GiB));               // a 16 GB sm_120 card (RTX 5060 Ti / 5070 Ti): above 13 GiB, on (unmeasured size, same arch)
-        CHECK(!gr_v3_default(false, 8, 6, false, 15.7 * GiB));              // 2x RTX A4000 (sm_86): measured -3.0% / -5.9%
-        CHECK(!gr_v3_default(false, 8, 6, false, 72.0 * GiB));              // any sm_86
-        CHECK(!gr_v3_default(false, 8, 9, false, 24.0 * GiB));              // sm_89
-        CHECK(!gr_v3_default(false, 12, 1, false, 128.0 * GiB));            // sm_121 (DGX Spark class): not 12.0
-        CHECK(!gr_v3_default(false, 12, 0, true, 128.0 * GiB));             // integrated
-        CHECK(!gr_v3_default(true, 12, 0, false, 32.0 * GiB));              // a HIP build: gfx1201 reports 12.0 too
-        CHECK(!gr_v3_default(false, 6, 0, false, 16.0 * GiB));              // P100
+        CHECK(gr_v3_default(false, 12, 0, false, 31.4 * GiB));
+        CHECK(!gr_v3_default(false, 12, 0, false, 11.9 * GiB));
+        CHECK(gr_v3_default(false, 12, 0, false, 15.6 * GiB));
+        CHECK(!gr_v3_default(false, 8, 6, false, 15.7 * GiB));
+        CHECK(!gr_v3_default(false, 8, 6, false, 72.0 * GiB));
+        CHECK(!gr_v3_default(false, 8, 9, false, 24.0 * GiB));
+        CHECK(!gr_v3_default(false, 12, 1, false, 128.0 * GiB));
+        CHECK(!gr_v3_default(false, 12, 0, true, 128.0 * GiB));
+        CHECK(!gr_v3_default(true, 12, 0, false, 32.0 * GiB));
     }
     {
         using namespace strata;
-        // the prompt attention on int8 tensor cores: every CUDA card from sm_80 on, not Turing / Volta / Pascal, not HIP
-        CHECK(prompt_attn_imma_default(false, 120));                        // RTX PRO 5000 / RTX 50: measured +1.6-1.8%
-        CHECK(prompt_attn_imma_default(false, 86));                         // 2x RTX A4000 / RTX 3060: measured +1.1-1.3%
+        // the prompt attention on int8 tensor cores: every CUDA card from sm_80 on, not Turing, not HIP
+        CHECK(prompt_attn_imma_default(false, 120));
+        CHECK(prompt_attn_imma_default(false, 86));
         CHECK(prompt_attn_imma_default(false, 80));
         CHECK(prompt_attn_imma_default(false, 89));
-        CHECK(!prompt_attn_imma_default(false, 75));                        // Turing (also a forced STRATA_QSA_WARP=1 card)
-        CHECK(!prompt_attn_imma_default(false, 70));                        // Volta
-        CHECK(!prompt_attn_imma_default(false, 60));                        // Pascal (P100)
-        CHECK(!prompt_attn_imma_default(true, 120));                        // HIP
+        CHECK(!prompt_attn_imma_default(false, 75));
+        CHECK(!prompt_attn_imma_default(true, 120));
     }
     {
         using namespace strata;
         // the small-card prompt path: one CUDA card, a native pack, a default prompt chunk below 8,192 tokens
-        auto sc = [](long long chunk, bool hip = false, int stages = 1, bool native = true, bool v026 = false, bool fe = false, bool le = false) {
-            return small_card_prompt_path(chunk, hip, stages, native, v026, fe, le);
+        auto sc = [](long long chunk, bool hip = false, int stages = 1, bool native = true, bool fe = false, bool le = false) {
+            return small_card_prompt_path(chunk, hip, stages, native, fe, le);
         };
-        CHECK(sc(2048).fused_off && sc(2048).layer_major);                  // ~1.3K engine slots (measured -29% / -44% / -50%)
+        CHECK(sc(2048).fused_off && sc(2048).layer_major);
         CHECK(sc(3840).fused_off && sc(3840).layer_major);
-        CHECK(sc(5888).fused_off && sc(5888).layer_major);                  // ~1.9K slots: still a win (-9..-16%)
-        CHECK(sc(8191).any());                                              // the boundary: below 8,192 ...
-        CHECK(!sc(8192).any());                                             // ... and not at it (the default is the faster path from there: +7..+25%)
+        CHECK(sc(5888).fused_off && sc(5888).layer_major);
+        CHECK(sc(8191).any());
+        CHECK(!sc(8192).any());
         CHECK(!sc(16384).any());
-        CHECK(!sc(0).any());                                                // no chunk (no borrowing, or an explicit --prefill): nothing to decide on
+        CHECK(!sc(0).any());
         CHECK(!sc(-1).any());
-        CHECK(!sc(2048, true).any());                                       // a HIP build: no layer-major, the fused experts differ
-        CHECK(!sc(2048, false, 2).any());                                   // a layer split: the owner has not decided that one
+        CHECK(!sc(2048, true).any());
+        CHECK(!sc(2048, false, 2).any());
         CHECK(!sc(2048, false, 4).any());
-        CHECK(sc(2048, false, 0).any());                                    // (stages 0 = not counted: one card)
-        CHECK(!sc(2048, false, 1, false).any());                            // a non-native (Q2_0) pack: not measured
-        CHECK(!sc(2048, false, 1, true, true).any());                       // STRATA_DEFAULTS=026
-        CHECK(!sc(2048, false, 1, true, false, true).any());                // STRATA_PF_FUSED named by the user (either value): the user's path
-        CHECK(sc(2048, false, 1, true, false, false, true).fused_off);      // STRATA_PREFILL_LAYER_MAJOR named: the walk is theirs ...
-        CHECK(!sc(2048, false, 1, true, false, false, true).layer_major);   // ... the expert path still follows the rule
-        CHECK(!sc(2048, false, 1, true, false, true, true).any());          // both named: nothing changes
+        CHECK(sc(2048, false, 0).any());
+        CHECK(!sc(2048, false, 1, false).any());
+        CHECK(!sc(2048, false, 1, true, true).any());
+        CHECK(sc(2048, false, 1, true, false, true).fused_off);
+        CHECK(!sc(2048, false, 1, true, false, true).layer_major);
+        CHECK(!sc(2048, false, 1, true, true, true).any());
     }
     {
         using namespace strata;
-        // the layer-major prompt walk (#3976): off by default on every build (owner's yes 2026-11-02: a layer split reads 32K 37-55% sooner chunk-major on
-        // 2x A6000, 8K level); it was on for a CUDA layer split
-        CHECK(!prefill_layer_major_default(false, 2));                      // 2x RTX A4000 / A6000 (was on)
+        CHECK(!prefill_layer_major_default(false, 2));
         CHECK(!prefill_layer_major_default(false, 4));
-        CHECK(!prefill_layer_major_default(false, 1));                      // one GPU: opt-in only
+        CHECK(!prefill_layer_major_default(false, 1));
         CHECK(!prefill_layer_major_default(false, 0));
-        CHECK(!prefill_layer_major_default(true, 2));                       // HIP builds
-        CHECK(!prefill_layer_major_default(false, 2, true));                // STRATA_DEFAULTS=026
-        CHECK(!prefill_layer_major_default(true, 1, true));
+        CHECK(!prefill_layer_major_default(true, 2));
         // a set switch (Settings::tri 1 or 0) wins in both directions, whatever the rule says
-        CHECK(!prefill_layer_major_resolve(0, false, 2));                 // the off switch
-        CHECK(prefill_layer_major_resolve(1, false, 1));                  // the opt-in of the first ports: one GPU too
-        CHECK(prefill_layer_major_resolve(1, false, 2, true));            // explicit beats STRATA_DEFAULTS=026
-        CHECK(!prefill_layer_major_resolve(0, false, 2, false));
+        CHECK(!prefill_layer_major_resolve(0, false, 2));
+        CHECK(prefill_layer_major_resolve(1, false, 1));
         CHECK(!prefill_layer_major_resolve(0, true, 2));
         // unset (-1): the rule
-        CHECK(!prefill_layer_major_resolve(-1, false, 2));             // unset on a layer split: chunk-major
-        CHECK(prefill_layer_major_resolve(1, false, 2));                  // by hand it still turns it on on a split
-        CHECK(prefill_layer_major_resolve(1, false, 4, true));            // and beats STRATA_DEFAULTS=026
+        CHECK(!prefill_layer_major_resolve(-1, false, 2));
+        CHECK(prefill_layer_major_resolve(1, false, 2));
         CHECK(!prefill_layer_major_resolve(0, false, 3));
         CHECK(!prefill_layer_major_resolve(-1, false, 1));
-        CHECK(!prefill_layer_major_resolve(-1, false, 2, true));
         CHECK(!prefill_layer_major_resolve(-1, true, 2));
     }
     {   // STRATA_PLE_BATCH: on everywhere but an engine built with CUDA 12.8 on a compute capability 12.0 card (issues #220, #224)

@@ -1,7 +1,6 @@
 // src/core/arch_defaults.cpp - see include/strata/core/arch_defaults.hpp.
 #include "strata/base/settings.hpp"
 #include "strata/core/arch_defaults.hpp"
-#include "strata/core/defaults_026.hpp"
 #include "strata/core/amd_community.hpp"
 #include "strata/core/gfx12_extra.hpp"
 
@@ -14,18 +13,14 @@
 namespace strata::core {
 
 std::vector<std::pair<std::string, std::string>> arch_default_env(const char* gcn_arch) {
-    return arch_default_env(gcn_arch, strata::defaults_026());
-}
-
-std::vector<std::pair<std::string, std::string>> arch_default_env(const char* gcn_arch, bool defaults026) {
 #if defined(_WIN32)
-    return arch_default_env(gcn_arch, defaults026, true);
+    return arch_default_env(gcn_arch, true);
 #else
-    return arch_default_env(gcn_arch, defaults026, false);
+    return arch_default_env(gcn_arch, false);
 #endif
 }
 
-std::vector<std::pair<std::string, std::string>> arch_default_env(const char* gcn_arch, bool defaults026, bool windows) {
+std::vector<std::pair<std::string, std::string>> arch_default_env(const char* gcn_arch, bool windows) {
     std::vector<std::pair<std::string, std::string>> t;
     if (strata::kernels::gfx_arch_is_gfx12(gcn_arch)) {
         // gfx1200 / gfx1201 (RDNA4): the PROMPT half of the gfx1151 table (reported exact on an R9700 in #1478, re-checked
@@ -44,19 +39,18 @@ std::vector<std::pair<std::string, std::string>> arch_default_env(const char* gc
             {"gdn-pp", "2"},
             {"gdn-convl2", "1"},
             {"gdn-noy", "1"},
+            // decode (bit-identical on the R9700 measurement above)
+            {"attn-lanecell", "1"},
+            {"attn-merge-v2", "1"},
+            {"tsum", "1"},
+            {"expdec", "1"},
+            // AMD-Q (p620, R9700, IQ3_S, serve, interleaved pairs): the constant-trip loads of Blackwell's BW-DENSE
+            // (bit 0 the router-shaped bf16 read, bit 1 the GDN a/b projection) and two load-ordering variants of the
+            // Q8 hyper-connection read; each is the same arithmetic in the same order (kernel hashes equal).
+            {"small-unr", "3"},
+            {"gr-q32-g", "2"},
+            {"gr-q8-pfs", "1"},
         };
-        if (defaults026) return t;   // STRATA_DEFAULTS=026: v0.2.6's table, the prompt half only
-        // decode (bit-identical on the R9700 measurement above)
-        t.push_back({"attn-lanecell", "1"});
-        t.push_back({"attn-merge-v2", "1"});
-        t.push_back({"tsum", "1"});
-        t.push_back({"expdec", "1"});
-        // AMD-Q (p620, R9700, IQ3_S, serve, interleaved pairs): the constant-trip loads of Blackwell's BW-DENSE (bit 0 the router-shaped bf16 read,
-        // bit 1 the GDN a/b projection) and two load-ordering variants of the Q8 hyper-connection read (2 rows a warp loaded together in the
-        // up read, the down read's staging loads of all tokens together); each is the same arithmetic in the same order (kernel hashes equal).
-        t.push_back({"small-unr", "3"});
-        t.push_back({"gr-q32-g", "2"});
-        t.push_back({"gr-q8-pfs", "1"});
         return t;
     }
     if (!strata::kernels::gfx_arch_is_gfx1151(gcn_arch)) return t;
@@ -88,7 +82,7 @@ std::vector<std::pair<std::string, std::string>> arch_default_env(const char* gc
     // IQ3_S, engine 0.1.51, 9 chat answers each, 4K prompt): decode 43.9 / 43.6 / 43.2 tok/s with it, 48.3 / 46.0 / 46.6 without
     // (+6.9% median), prompts unchanged, the token ids identical either way.  Linux gfx1151 keeps the
     // fork on until it is measured there.  STRATA_SH_STREAM=1 turns it back on; STRATA_DEFAULTS=026 keeps v0.2.6's table.
-    if (windows && !defaults026) {
+    if (windows) {
         for (auto it = t.begin(); it != t.end(); ++it) {
             if (it->first == "sh-stream") { t.erase(it); break; }
         }
@@ -102,14 +96,8 @@ std::vector<std::pair<std::string, std::string>> arch_default_env(const char* gc
     return t;
 }
 
-bool amd_prefill_share_default(const char* gcn_arch, bool defaults026) {
-    if (defaults026)
-        return false;
-    return !strata::kernels::gfx_arch_is_gfx12(gcn_arch) || strata::settings().is_on("gfx12-defaults", true);
-}
-
 bool amd_prefill_share_default(const char* gcn_arch) {
-    return amd_prefill_share_default(gcn_arch, strata::defaults_026());
+    return !strata::kernels::gfx_arch_is_gfx12(gcn_arch) || strata::settings().is_on("gfx12-defaults", true);
 }
 
 bool igpu_prompt_defaults_arch(const char* gcn_arch) {

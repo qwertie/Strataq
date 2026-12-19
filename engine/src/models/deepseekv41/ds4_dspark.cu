@@ -29,17 +29,6 @@ bool Model::Impl::seed_drafter(int64_t p0, int n, int row0, std::string& err) {
         }
     if (!drafter_loaded)
         return true;
-    if (dump_d != nullptr) {   // STRATA_DS4_DSPARK_DUMP: 'S', the first position, the rows, then the taps
-        for (Dev& e : devs) {
-            cudaSetDevice(e.id);
-            CK(gpu::synchronize_stream(e.st));
-        }
-        cudaSetDevice(d.id);
-        const int64_t hdr[4] = {'S', p0, n, (int64_t) nt * D};
-        std::fwrite(hdr, 8, 4, dump_d);
-        std::fwrite(h_taps + (size_t) row0 * nt * D, 4, (size_t) n * nt * D, dump_d);
-        std::fflush(dump_d);
-    }
     for (int a = 0; a < n; a += kWin) {   // (a chunk's last 128 rows: 16 a GEMV)
         const int na = std::min(kWin, n - a);
         CK(gpu::copy_async(d.xe, h_taps + (size_t) (row0 + a) * nt * D, (size_t) na * nt * D * 4,
@@ -141,21 +130,9 @@ bool Model::Impl::draft_(int y, std::vector<int>& out, std::vector<float>& conf,
         const int il = g.nl + i;
         dp.seq[il] = ++seq_issued;
     }
-    const size_t hs = (size_t) T * H * D, rs = (size_t) g.win * g.hd;
-    if (dump_d != nullptr && h_dump == nullptr &&
-        (!halloc(h_dump, (size_t) g.n_mtp * kWin * H * D, err) || !halloc(h_dump_ring, (size_t) g.n_mtp * rs, err)))
-        return false;
     for (int i = 0; i < g.n_mtp; ++i) {
         Layer& l = L[(size_t) (g.nl + i)];
-        if (dump_d != nullptr) {   // (stream order: the ring the block reads - as BF16 rows - the stream it leaves)
-            ring_to_ext(l.win, d.ext, g.win, g.win, g.hd, d.st);
-            CK(gpu::copy_async(h_dump_ring + (size_t) i * rs, d.ext, rs * 2, cudaMemcpyDeviceToHost, d.st));
-        }
         if (!layer(l, 0, p0, T, dp, err)) return false;
-        if (dump_d != nullptr) {
-            cudaSetDevice(d.id);
-            CK(gpu::copy_async(h_dump + (size_t) i * hs, d.h, hs * 4, cudaMemcpyDeviceToHost, d.st));
-        }
     }
     cudaSetDevice(d.id);
     hc_pre_norm(d.h, d.pre, nullptr, D, H, T, g.eps, d.x, d.st);   // (the confidence head reads it before the norm)
@@ -184,23 +161,6 @@ bool Model::Impl::draft_(int y, std::vector<int>& out, std::vector<float>& conf,
     float cf[kWin];
     for (int i = 0; i <= T; ++i) tok[i] = h_idx[i];
     for (int i = 0; i < T; ++i) cf[i] = h_w[i];
-    if (dump_d != nullptr) {   // 'D', the block's position, y, T, then the drafts, their confidences, the hidden
-        std::vector<float> xs((size_t) T * D);   // rows before the final norm; then each block's ring and stream
-        CK(gpu::copy(xs.data(), hd.x, xs.size() * 4, cudaMemcpyDeviceToHost));
-        cudaSetDevice(d.id);
-        CK(gpu::synchronize_stream(d.st));
-        const int64_t hdr[4] = {'D', p0, y, T};
-        std::fwrite(hdr, 8, 4, dump_d);
-        std::fwrite(tok + 1, 4, (size_t) T, dump_d);
-        std::fwrite(cf, 4, (size_t) T, dump_d);
-        std::fwrite(xs.data(), 4, xs.size(), dump_d);
-        for (int i = 0; i < g.n_mtp; ++i) {
-            std::fwrite(h_dump_ring + (size_t) i * rs, 2, rs, dump_d);
-            std::fwrite(h_dump + (size_t) i * hs, 4, hs, dump_d);
-        }
-        std::fflush(dump_d);
-        cudaSetDevice(hd.id);
-    }
     for (int i = 0; i < T; ++i) {
         out.push_back(tok[i + 1]);
         conf.push_back(cf[i]);
@@ -380,10 +340,7 @@ bool Model::Impl::sample_draft_rows(int row0, int y, int T, std::string& err, in
     }
     for (int i = 0; i < T; ++i) {   // the markov bias of the token before, then that position's draft
         float* row = hd.logits + (size_t) (row0 + i) * V;
-        if (d_mk_head_q8 != nullptr)
-            markov_add_q8(row, d_mk_embed, d_mk_head_q8, ints + i, V, R, hd.st);
-        else
-            markov_add(row, d_mk_embed, d_mk_head, ints + i, V, R, hd.st);
+        markov_add_q8(row, d_mk_embed, d_mk_head_q8, ints + i, V, R, hd.st);
         if (drafts_q) {
             sp.counter = dq_counter + (uint64_t) i;
             strata::dsv41k::sample_draft(row, 1, V, sp, d_specq + row0 + i, ints + i + 1, hd.st);

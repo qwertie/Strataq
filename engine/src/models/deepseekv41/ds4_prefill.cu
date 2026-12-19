@@ -26,50 +26,6 @@ void free_node_memory(void* p, size_t bytes) {
     platform::anon_free(p, bytes);
 }
 
-// STRATA_DS4_PRED_DUMP: a fixed +-1 random projection of the router input (D -> 256), one block a token
-__global__ void pred_proj_k(const float* x, int D, float* out) {
-    const int t = blockIdx.x, j = threadIdx.x;   // 256 threads
-    const float* xr = x + (size_t) t * D;
-    float a = 0.0f;
-    for (int d = 0; d < D; ++d) {
-        unsigned h = (unsigned) d * 2654435761u ^ ((unsigned) j + 1u) * 40503u;
-        h ^= h >> 15; h *= 2246822519u; h ^= h >> 13; h *= 3266489917u; h ^= h >> 16;
-        a += (h & 1u) ? xr[d] : -xr[d];
-    }
-    out[(size_t) t * 256 + j] = a * rsqrtf((float) D);
-}
-
-// STRATA_DS4_UNPICKED_STAT=1: for each size of chunk a prompt runs, how many of a layer's experts none of the chunk's rows picked
-// (the experts a chunk that streams all of them reads for nothing, Project Maya #691's "streams only the experts it
-// picks"), printed at exit
-struct UnpickedStat {
-    std::mutex mu;
-    std::map<int, std::array<double, 3>> by_rows;   // rows -> {chunk-layers, unpicked experts, experts}
-    void add(int rows, int picked, int n_exp) {
-        std::lock_guard<std::mutex> lk(mu);
-        auto& v = by_rows[rows];
-        v[0] += 1;
-        v[1] += n_exp - picked;
-        v[2] += n_exp;
-    }
-    ~UnpickedStat() {
-        for (const auto& kv : by_rows)
-            std::fprintf(stderr, "ds4 unpicked: chunks of %d rows: %.0f chunk-layers, %.2f%% of a layer's experts picked by none of them\n",
-                         kv.first, kv.second[0], kv.second[2] > 0 ? 100.0 * kv.second[1] / kv.second[2] : 0.0);
-    }
-};
-UnpickedStat g_unpicked_stat;
-// STRATA_DS4_SKIP_UNPICKED_ROWS: the streamed experts a skipping chunk copied and left out, printed at exit
-struct SkipCount {
-    std::atomic<size_t> skipped{0}, copied{0};
-    ~SkipCount() {
-        if (skipped + copied > 0)
-            std::fprintf(stderr, "ds4 skip unpicked: %zu streamed experts copied, %zu left out (%.1f%%)\n", copied.load(), skipped.load(),
-                         100.0 * (double) skipped / (double) (skipped + copied));
-    }
-};
-SkipCount g_skip_count;
-
 }  // namespace
 
 // ---- a Stop or a yield
@@ -153,7 +109,7 @@ size_t Model::Impl::ring_mb_auto() const {
         cudaDeviceProp ip{};
         if (cudaGetDeviceProperties(&ip, d.id) == cudaSuccess && ip.integrated != 0) unified = true;
     }
-    const size_t mb = (size_t) strata::ds4::staging_ring_mb(exp_b > 0 ? share : 0.0, room, (int) devs.size(), unified, rdna4(), defaults_026());
+    const size_t mb = (size_t) strata::ds4::staging_ring_mb(exp_b > 0 ? share : 0.0, room, (int) devs.size(), unified, rdna4());
     return mb;
 }
 
@@ -297,7 +253,7 @@ bool Model::Impl::alloc_chunks(std::string& err) {
             const int mb = strata::settings().int_or("ds4-a-mb", INT_MIN);
             return mb != INT_MIN ? (size_t) std::max(1, mb) : size_t{0};
         }();
-        const size_t a_mb = strata::ds4::attn_slab_base_mb(unified, a_mb_env, defaults_026());
+        const size_t a_mb = strata::ds4::attn_slab_base_mb(unified, a_mb_env);
         c.A = std::max(64, (int) ((a_mb << 20) / (size_t) c.HQ) / 64 * 64);
         // STRATA_DS4_ATTN_SLAB=N: the attention slab's rows.  The dense projections (q_b, wo_a/b) are dequantized and GEMM'd
         // once a slab, so a slab of 256 rows dequantizes the same weights 32 times for an 8K prompt (measured: the
@@ -319,7 +275,7 @@ bool Model::Impl::alloc_chunks(std::string& err) {
             const int base = c.A;
             // one rule (ds4_experts_rule.hpp: attn_slab_rows): the chunk's whole slab (<= 1024 rows) where the cards hold half the
             // experts or more (4 x R9700, +9% prompt), up to 2048 rows where the VRAM is spare, the base otherwise
-            c.A = strata::ds4::attn_slab_rows(env, chunk, base, spare, bpr, rdna4() ? share : 0.0, defaults_026());
+            c.A = strata::ds4::attn_slab_rows(env, chunk, base, spare, bpr, rdna4() ? share : 0.0);
             if (env < 0 && c.A > base) {
                 slab_auto_grew_ = true;
             }
@@ -383,8 +339,7 @@ bool Model::Impl::gemm(Dev& d, Chunk& c, const x3::Mat& m, const uint16_t* x16, 
                        float beta, std::string& err) {
     if (rows <= 0) return true;
 #if defined(STRATA_USE_HIP)   // (wmma_gemm.cu is part of the AMD builds only: a CUDA build has no such kernel and keeps cuBLAS)
-    static const bool pf = strata::ds4::dense_pfgemm_default(strata::settings().tri("dense-pfgemm"),
-                                                          defaults_026());
+    static const bool pf = strata::ds4::dense_pfgemm_default(strata::settings().tri("dense-pfgemm"));
 #endif
     const int cols = std::max(128, (int) std::min<size_t>((size_t) m.n, c.w16_elems / (size_t) m.k) / 128 * 128);
     for (int c0 = 0; c0 < m.n; c0 += cols) {
@@ -451,16 +406,8 @@ bool Model::Impl::stream_expert(const Layer& l, int m, int e, uint8_t* dst, cuda
     return ok;
 }
 
-int Model::Impl::skip_unpicked_rows() {
-    static const int n = [] {
-        if (strata::settings().is_on("ds4-skip-unpicked", false)) return INT_MAX;
-        return std::max(0, strata::settings().int_or("ds4-skip-unpicked-rows", 0));
-    }();
-    return n;
-}
-
 void Model::Impl::read_ahead(const Streamer& S, int di, const std::atomic<bool>& stop) const {
-    static const double cap = strata::settings().double_or("ds4-readahead-mb", 2048.0) * 1048576.0;
+    constexpr double cap = 2048.0 * 1048576.0;
     std::deque<std::pair<size_t, double>> issued;   // (batch, bytes) not yet copied
     double ahead = 0;
     for (size_t q = 0; q < S.b.size() && !stop.load(std::memory_order_relaxed);) {
@@ -476,10 +423,6 @@ void Model::Impl::read_ahead(const Streamer& S, int di, const std::atomic<bool>&
         const Batch& bt = S.b[q];
         const Layer& l0 = L[(size_t) bt.il];
         double nb = 0;
-        if (S.skips(bt.k)) {   // (the picked ones only are read, once the layer is routed)
-            issued.push_back({q++, 0.0});
-            continue;
-        }
         if (l0.dev == di)
             for (int i = 0; i < bt.n; ++i) {
                 const int e = l0.host_list[(size_t) (bt.j0 + i)];
@@ -496,16 +439,8 @@ bool Model::Impl::copy_ahead(Chunk& c, Streamer& S, int di, std::string& err) {
     const int P = Chunk::kParts;
     while (S.cp < S.b.size() && S.cp < S.kp + P) {
         const Batch& bt = S.b[S.cp];
-        // a chunk that streams only its picks waits for its layer's routing
-        const bool skip_unpicked = S.skips(bt.k);
-        if (skip_unpicked && (bt.il != S.routed_layer || bt.k != S.routed_chunk)) break;
         const int half = (int) (S.cp % P);
         const Layer& l0 = L[(size_t) bt.il];
-        const auto picked = [&](int i) {
-            if (!skip_unpicked) return true;
-            const size_t v = (size_t) l0.n_slots + (size_t) bt.j0 + (size_t) i;   // (the streamed ones' virtual slots)
-            return S.routed_bounds[v + 1] > S.routed_bounds[v];
-        };
         int mi = 0;
         for (int m = 0; m < l0.nm; ++m)
             if (member(l0, m).dev == di) mi = m;
@@ -519,7 +454,6 @@ bool Model::Impl::copy_ahead(Chunk& c, Streamer& S, int di, std::string& err) {
             std::atomic<bool> bad{false};
             const double t_st = now_ms();
             c.readers->run(bt.n, [&](int i) {
-                if (!picked(i)) return;   // (an expert no row of the chunk routed to)
                 const int e = l0.host_list[(size_t) (bt.j0 + i)];
                 if (!read_mx_file(l0, e, sb + (size_t) i * c.stage_stride))
                     bad.store(true);
@@ -532,15 +466,6 @@ bool Model::Impl::copy_ahead(Chunk& c, Streamer& S, int di, std::string& err) {
         }
         const double t_dma = now_ms();
         for (int i = 0; i < bt.n; ++i) {
-            if (!picked(i)) {
-                ++S.skipped;
-                g_skip_count.skipped.fetch_add(1, std::memory_order_relaxed);
-                continue;
-            }
-            if (skip_unpicked) {
-                ++S.copied;
-                g_skip_count.copied.fetch_add(1, std::memory_order_relaxed);
-            }
             uint8_t* dst = c.ring + ((size_t) half * (c.ring_n / P) + i) * c.ring_stride;
             if (!stream_expert(l0, mi, l0.host_list[(size_t) (bt.j0 + i)], dst, c.cs, err,
                                sb != nullptr ? sb + (size_t) i * c.stage_stride : nullptr))
@@ -869,7 +794,7 @@ bool Model::Impl::run_set(Dev& d, Chunk& c, const Layer& l, const uint8_t* wbase
             sa.limit = g.lim;
             // gate / up read the layer's F16 copy of the activations (the same rounding the tiles make for their
             // shared tile): with 18-36 column blocks an expert the F32 rows were read that many times
-            sa.x16 = strata::ds4::gate_up_x16_default(defaults_026()) ? c.x16 : nullptr;
+            sa.x16 = c.x16;
             EkMark ek{};
             const bool ekp = prof_chunk;
             if (ekp) {
@@ -893,22 +818,6 @@ bool Model::Impl::run_set(Dev& d, Chunk& c, const Layer& l, const uint8_t* wbase
                 gpu::record_event(ek.e2, d.st);
                 std::lock_guard<std::mutex> lk(prof_mu);
                 ek_marks.push_back(ek);
-            }
-            if (dump_y != nullptr && (dump_y_layer < 0 || l.il == dump_y_layer)) {
-                std::vector<int> bb(b + i0, b + j + 1);
-                std::vector<uint16_t> hv((size_t) nrows * FF);
-                std::vector<float> yv((size_t) nrows * D);
-                CK(gpu::synchronize_stream(d.st));
-                CK(gpu::copy(hv.data(), c.h16, hv.size() * 2, cudaMemcpyDeviceToHost));
-                CK(gpu::copy(yv.data(), c.y, yv.size() * 4, cudaMemcpyDeviceToHost));
-                std::lock_guard<std::mutex> lk(dump_mu);
-                const int64_t hdr[6] = {l.il, a, nrows, j - i0, wbase == c.ring || (wbase > c.ring &&
-                                        wbase < c.ring + (size_t) c.ring_n * c.ring_stride) ? 1 : 0, max_rows};
-                std::fwrite(hdr, 8, 6, dump_y);
-                std::fwrite(bb.data(), 4, bb.size(), dump_y);
-                std::fwrite(hv.data(), 2, hv.size(), dump_y);
-                std::fwrite(yv.data(), 4, yv.size(), dump_y);
-                std::fflush(dump_y);
             }
             moe_combine(c.acc, c.y, c.pos, c.rw, T, l.k_exp, a, a + nrows, D, d.st);
         }
@@ -951,13 +860,7 @@ bool Model::Impl::layer_chunk(Layer& L0, int mi, int64_t p0, int T, const WinPla
     // attention
     if (!hc_mix_chunk(d, c, c.h, l.hca_fn, T, c.mix, err)) return false;
     hc_split(c.mix, l.hca_scale, l.hca_base, H, g.sinkhorn, g.hc_eps, T, c.a_pre, c.a_post, c.a_comb, s);
-    dump_sub(d, "mix0", l.il, p0, T, c.mix, (size_t) T * 32 * 4);
     hc_pre_norm(c.h, c.pre, l.attn_norm, D, H, T, g.eps, c.x, s);
-    dump_sub(d, "a_mix", l.il, p0, T, c.mix, (size_t) T * 32 * 4);
-    dump_sub(d, "a_pre", l.il, p0, T, c.a_pre, (size_t) T * 8 * 4);
-    dump_sub(d, "a_post", l.il, p0, T, c.a_post, (size_t) T * 8 * 4);
-    dump_sub(d, "a_comb", l.il, p0, T, c.a_comb, (size_t) T * 64 * 4);
-    dump_sub(d, "attn_x", l.il, p0, T, c.x, (size_t) T * D * 4);
     x3::rows_f16(c.x, D, nullptr, T, D, c.x16, s);
     prof_mark(d, 5);
     if (!kv_only && (!gemm(d, c, l.wq_a, c.x16, D, T, c.qr, g.q_lora, 0.0f, err) ||
@@ -968,8 +871,6 @@ bool Model::Impl::layer_chunk(Layer& L0, int mi, int64_t p0, int T, const WinPla
     prof_mark(d, 6);
     const bool snap = !kv_only && wp.snap_n > 0 && mi == 0;
     if (!kv_only) {
-        dump_sub(d, "qr_raw", l.il, p0, T, c.qr, (size_t) T * g.q_lora * 4);
-        dump_sub(d, "kvr_raw", l.il, p0, T, c.kvr, (size_t) T * HD * 4);
         Finish fq;
         fq.w = l.q_norm;
         fq.eps = g.eps;
@@ -1133,7 +1034,6 @@ bool Model::Impl::layer_chunk(Layer& L0, int mi, int64_t p0, int T, const WinPla
         fr.freqs = freqs;
         finish(c.q, na * NHL, HD, HD, fr, s);
         prof_mark(d, 8);
-        if (a0 == 0 && na == T) dump_sub(d, "q", l.il, p0, T, c.q, (size_t) T * HQ * 4);
         AttnRows ar;
         ar.gen = 1;
         ar.p0 = p0;
@@ -1144,7 +1044,6 @@ bool Model::Impl::layer_chunk(Layer& L0, int mi, int64_t p0, int T, const WinPla
         sparse_attn(c.q, c.ext, ckv, c.topk + (size_t) a0 * topk_stride(), (int) topk_stride(), ar, l.sink, NHL, HD,
                     na, 1.0f / std::sqrt((float) HD), c.o, s, kKvFp4, 0, &d.attn_scr);   // (a short last slab)
         prof_mark(d, 9);
-        if (a0 == 0 && na == T) dump_sub(d, "o", l.il, p0, T, c.o, (size_t) T * HQ * 4);
         Finish fo;
         fo.rd = g.rd;
         fo.pos = (int) (p0 + a0);
@@ -1153,7 +1052,6 @@ bool Model::Impl::layer_chunk(Layer& L0, int mi, int64_t p0, int T, const WinPla
         fo.inverse = 1;
         fo.quant = 1;
         finish(c.o, na * NHL, HD, HD, fo, s);
-        if (a0 == 0 && na == T) dump_sub(d, "o_fin", l.il, p0, T, c.o, (size_t) T * HQ * 4);
         x3::rows_f16(c.o, HQ, nullptr, na, HQ, c.o16, s);
         const int per = HQ / OG;
         for (int gi = 0; gi < OG; ++gi)
@@ -1162,11 +1060,8 @@ bool Model::Impl::layer_chunk(Layer& L0, int mi, int64_t p0, int T, const WinPla
                 return false;
         x3::rows_f16(c.oa, OG * g.o_lora, nullptr, na, OG * g.o_lora, c.oa16, s);
         if (!gemm(d, c, l.wo_b, c.oa16, OG * g.o_lora, na, c.acc + (size_t) a0 * D, D, 0.0f, err)) return false;
-        if (a0 == 0 && na == T) dump_sub(d, "ao", l.il, p0, T, c.acc, (size_t) T * D * 4);
     }
-    dump_sub(d, "h_in", l.il, p0, T, c.h, (size_t) T * H * D * 4);
     hc_post_inplace(c.acc, c.h, c.a_post, c.a_comb, D, H, T, s);
-    if (dump_l != nullptr && mi == 0) dump_layer(d, c.h, 1000 + l.il, p0, T);   // (after the attention, as the window path)
     prof_mark(d, 1);
     // the MoE
     if (!hc_mix_chunk(d, c, c.h, l.hcf_fn, T, c.mix, err)) return false;
@@ -1198,82 +1093,16 @@ bool Model::Impl::layer_chunk(Layer& L0, int mi, int64_t p0, int T, const WinPla
     prof_mark(d, 2);
     // the expert stream's copies keep going while the device runs this layer's attention, routing and shared expert:
     // the next items (this layer's likely experts, queued when the layer before routed) go out as they are ready and
-    // ring slots free, not only once the bounds are back (Project Maya #360; STRATA_DS4_FLOW_PUMP_WAIT=0: wait as before)
-    static const bool pump_wait = strata::settings().is_on("ds4-flow-pump-wait", true);
-    if (c.flow && pump_wait)
+    // ring slots free, not only once the bounds are back (Project Maya #360)
+    if (c.flow)
         while (gpu::query_stream(s) == cudaErrorNotReady) {
             if (!flow_pump(c, err)) return false;
             std::this_thread::yield();
         }
     CK(gpu::synchronize_stream(s));
     std::vector<int> b(c.bounds_pin, c.bounds_pin + n_vs + 1);
-    if (dump_r != nullptr && mi == 0) {
-        const size_t nk = (size_t) T * l.k_exp, np = (size_t) T * kPicks;
-        std::vector<int> ri(np), rt(nk);
-        std::vector<float> gl((size_t) T * l.n_exp), gb((size_t) l.n_exp);
-        CK(gpu::copy(ri.data(), c.ridx, np * 4, cudaMemcpyDeviceToHost));
-        CK(gpu::copy(rt.data(), c.row_tok, nk * 4, cudaMemcpyDeviceToHost));
-        CK(gpu::copy_2d(gl.data(), (size_t) l.n_exp * 4, c.glog, 1024 * 4, (size_t) l.n_exp * 4, (size_t) T,
-                        cudaMemcpyDeviceToHost));
-        CK(gpu::copy(gb.data(), l.gate_bias, gb.size() * 4, cudaMemcpyDeviceToHost));
-        std::lock_guard<std::mutex> lk(dump_mu);
-        const int64_t hdr[8] = {l.il, p0, T, l.k_exp, l.n_exp, n_vs, L0.pv_n, kPicks};
-        std::fwrite(hdr, 8, 8, dump_r);
-        std::fwrite(ri.data(), 4, np, dump_r);
-        std::fwrite(L0.vs_pin, 4, (size_t) l.n_exp, dump_r);
-        std::fwrite(b.data(), 4, b.size(), dump_r);
-        std::fwrite(rt.data(), 4, nk, dump_r);
-        std::fwrite(gl.data(), 4, gl.size(), dump_r);
-        std::fwrite(gb.data(), 4, gb.size(), dump_r);
-        std::fflush(dump_r);
-    }
-    if (mi == 0 && !l.mtp && (pred_f != nullptr || xin_f != nullptr)) {
-        std::lock_guard<std::mutex> lk(dump_mu);
-        if (pred_f != nullptr) {
-            float* dp = nullptr;
-            CK(strata::core::allocate_device(&dp, (size_t) T * 256 * 4,
-                {"other", "Device allocations", "DeepSeek working buffers"}));
-            strata_ds4_launch(pred_proj_k, T, 256, 0, s, c.x, (int) D, dp);
-            std::vector<float> hp((size_t) T * 256), hl((size_t) T * l.n_exp);
-            CK(gpu::copy_async(hp.data(), dp, hp.size() * 4, cudaMemcpyDeviceToHost, s));
-            CK(gpu::copy_2d_async(hl.data(), (size_t) l.n_exp * 4, c.glog, 1024 * 4, (size_t) l.n_exp * 4, (size_t) T,
-                                  cudaMemcpyDeviceToHost, s));
-            CK(gpu::synchronize_stream(s));
-            CK(strata::core::release_device(dp));
-            std::vector<uint16_t> o(hp.size() + hl.size());
-            for (size_t i = 0; i < hl.size(); ++i) o[i] = strata::kernels::f16_from_f32(hl[i]);
-            for (size_t i = 0; i < hp.size(); ++i) o[hl.size() + i] = strata::kernels::f16_from_f32(hp[i]);
-            const uint8_t hd[3] = {(uint8_t) l.il, (uint8_t) (T & 255), (uint8_t) (T >> 8)};
-            std::fwrite(hd, 1, 3, pred_f);
-            std::fwrite(o.data(), 2, o.size(), pred_f);
-        }
-        if (xin_f != nullptr && xin_got[(size_t) l.il] < xin_n) {   // up to 32 evenly spaced tokens of the chunk
-            const int tk = std::min(std::min(T, 32), xin_n - xin_got[(size_t) l.il]);
-            const int stride = std::max(1, T / tk);
-            std::vector<float> hx((size_t) T * D);
-            CK(gpu::copy_async(hx.data(), c.x, hx.size() * 4, cudaMemcpyDeviceToHost, s));
-            CK(gpu::synchronize_stream(s));
-            const uint8_t hd[3] = {(uint8_t) l.il, (uint8_t) (tk & 255), (uint8_t) (tk >> 8)};
-            std::fwrite(hd, 1, 3, xin_f);
-            for (int i = 0; i < tk; ++i) std::fwrite(hx.data() + (size_t) std::min(T - 1, i * stride) * D, 4, (size_t) D, xin_f);
-            xin_got[(size_t) l.il] += tk;
-        }
-    }
-    if (mi == 0 && trace_f != nullptr && !l.mtp) {   // STRATA_DS4_TRACE: a chunk's picks, u8 (layer | 0x80), u16 T, T x k int16 ids
-        std::vector<int> ri((size_t) T * kPicks);
-        CK(gpu::copy(ri.data(), c.ridx, ri.size() * 4, cudaMemcpyDeviceToHost));
-        std::lock_guard<std::mutex> lk(dump_mu);
-        const uint8_t hd[3] = {(uint8_t) (l.il | 0x80), (uint8_t) (T & 255), (uint8_t) (T >> 8)};
-        std::fwrite(hd, 1, 3, trace_f);
-        for (int t = 0; t < T; ++t)
-            for (int i = 0; i < l.k_exp; ++i) {
-                const int16_t v = (int16_t) ri[(size_t) t * kPicks + i];
-                std::fwrite(&v, 2, 1, trace_f);
-            }
-    }
     if (mi == 0) {   // the profile (the CPU lane's experts: by the plan's order)
         uint32_t* pr = prof.data() + (size_t) l.il * g.n_exp;
-        int n_picked = 0;
         // Swaps stay within a layer, so fully resident layers need no prompt counts.
         const bool lacking = !usage.empty() && !l.mtp &&
                              std::any_of(l.slot.begin(), l.slot.end(), [](int s) { return s < 0; });
@@ -1283,14 +1112,9 @@ bool Model::Impl::layer_chunk(Layer& L0, int mi, int64_t p0, int T, const WinPla
             const int v = L0.vs_pin[e];
             const int cnt = b[(size_t) v + 1] - b[(size_t) v];
             pr[e] += (uint32_t) cnt;
-            if (cnt > 0) {
-                ++n_picked;
-                if (lacking)
-                    count_usage(l, e, per * (float) cnt);
-            }
+            if (cnt > 0 && lacking)
+                count_usage(l, e, per * (float) cnt);
         }
-        static const bool ustat = strata::settings().is_on("ds4-unpicked-stat", false);
-        if (ustat && !l.mtp) g_unpicked_stat.add(T, n_picked, l.n_exp);
         st.experts += (int64_t) T * l.k_exp;
     }
     if (c.flow) {
@@ -1305,12 +1129,6 @@ bool Model::Impl::layer_chunk(Layer& L0, int mi, int64_t p0, int T, const WinPla
     const int di = l.dev, P = Chunk::kParts;
     int nb = 0;
     for (size_t q = S.kp; q < S.b.size() && S.b[q].il == L0.il && S.b[q].k == wp.k; ++q) ++nb;
-    if (S.skips(wp.k) && nb > 0) {   // (this layer routed: its picked experts are the ones to copy)
-        S.routed_layer = L0.il;
-        S.routed_chunk = wp.k;
-        S.routed_bounds = b;
-        if (!copy_ahead(c, S, di, err)) return false;
-    }
     int v_done = 0;
     for (int bi = 0; bi < nb; ++bi) {
         const Batch& bt = S.b[S.kp];
@@ -1468,7 +1286,6 @@ bool Model::Impl::run_dev_layers(int di, const Run& run, std::string& err) {
             }
             const bool kvo = run.kv_only(k, il);
             if (!run_layer(L0, 0, p0, T, wp, S, err, run, k, il)) return false;
-            if (dump_l != nullptr) dump_layer(d, c.h, il, p0, T);
             if (kvo) continue;   // (no layer after it reads this chunk's state)
             if (!last_l) {   // the chunk's state kept for the next layer
                 const Xfer x = chunk_xfer(c.lm_state + (size_t) k * hb, c, T, true);
@@ -1560,10 +1377,6 @@ bool Model::Impl::run_dev_chunks(int di, const Run& run, std::string& err) {
             for (int j0 = 0; j0 < (int) L0.host_list.size(); j0 += B)
                 S.b.push_back({k, il, j0, std::min(B, (int) L0.host_list.size() - j0)});
         }
-    if (skip_unpicked_rows() > 0) {   // (before the read-ahead thread starts: it reads skip_k)
-        S.skip_k.assign((size_t) nk, 0);
-        for (int k = 0; k < nk; ++k) S.skip_k[(size_t) k] = run.T[(size_t) k] <= skip_unpicked_rows();
-    }
     if (!S.b.empty() && c.ring == nullptr) {
         err = "no slots to stream experts into on CUDA" + std::to_string(d.id);
         return false;
@@ -1667,7 +1480,6 @@ bool Model::Impl::run_dev_chunks(int di, const Run& run, std::string& err) {
                 }
             }
             if (!run_layer(L0, mi, p0, T, wp, S, err, run, k, il)) return false;
-            if (dump_l != nullptr && mi == 0) dump_layer(d, c.h, il, p0, T);
             const bool last = il + 1 == g.nl || L[(size_t) il + 1].grp != L0.grp;
             if (last && mi == 0 && il + 1 < g.nl) {   // the hand-off, once the next group took the chunk before last
                 const int nnext = L[(size_t) il + 1].nm;
@@ -1862,9 +1674,6 @@ bool Model::Impl::forward_chunks(const int* tk, int n, int logits_rows, std::str
     const int skip = std::min(n - 1, n + after - keep);   // (at least the last row through every layer)
     const int a = yl > 0 && skip >= kYocoMin ? skip : 0;
     const int nc = (n + chunk - 1) / chunk, per = (n + nc - 1) / nc;
-    if (strata::settings().is_on("ds4-chunk-log", false))
-        std::fprintf(stderr, "forward_chunks n %d nc %d per %d yoco %d keep %d skip_rows %d (after %d)\n", n, nc,
-                     per, yl, keep, a, after);
     Run run;
     for (int x = 0; x < n; x += per) {
         run.p0.push_back(pos + x);
@@ -2046,29 +1855,6 @@ bool Model::Impl::forward_chunks(const int* tk, int n, int logits_rows, std::str
         }
         for (double& v : cprof_ms) v = 0;
         prof_chunk = false;
-    }
-    if (strata::settings().is_on("ds4-flow-stats", false)) {
-        const double ms = now_ms() - tl;
-        for (size_t di = 0; di < chunks.size(); ++di) {
-            const Chunk& c = *chunks[di];
-            if (!c.flow) continue;
-            const double db = (double) (c.io->direct_bytes() - c.io_d0) / 1e9;
-            const double bb = (double) (c.io->buffered_bytes() - c.io_b0) / 1e9;
-            const double fb = db + bb, rb = (double) c.it_ram * (double) L[0].blob / 1e9;   // (a member: its parts)
-            char lcs[160] = "";
-            if (c.lm)
-                std::snprintf(lcs, sizeof lcs, ", %llu again from the layer cache (layer-major, %d chunks, %.1f GB "
-                              "of RAM)", (unsigned long long) c.it_lc, (int) run.T.size(), (double) c.lc_bytes / 1e9);
-            std::fprintf(stderr,
-                         "ds4 prompt stream, CUDA%d: %d tokens in %.0f ms; %llu experts streamed: %llu from the files "
-                         "(%.1f GB, %.2f GB/s: %.1f GB from the disk unbuffered, %.1f GB through the page cache), %llu "
-                         "from RAM (%.1f GB)%s; %llu likely ones queued early, %llu of them unpicked; the compute waited "
-                         "%.0f ms for reads\n",
-                         devs[di].id, n, ms, (unsigned long long) (c.it_file + c.it_ram + c.it_lc),
-                         (unsigned long long) c.it_file, fb, fb / std::max(1e-3, ms / 1000.0), db, bb,
-                         (unsigned long long) c.it_ram, rb, lcs, (unsigned long long) c.it_spec,
-                         (unsigned long long) c.it_spec_unused, c.wait_ms);
-        }
     }
     if (logits_all) n_logits = (T_last - 1) % kWin + 1;   // (sample() takes the last row of d.logits)
     if (took < n) {   // (a yield: the rest of the tokens are a later feed's; no logits)

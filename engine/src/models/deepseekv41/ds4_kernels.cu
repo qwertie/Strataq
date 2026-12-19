@@ -12,7 +12,6 @@
 #include "ds4_numerics.cuh"
 #include "ds4_q6k.cuh"
 #include "ds4_engram_rows.hpp"
-#include "ds4_attn_split.cuh"
 #include "ds4_wmma.cuh"
 #include "ds4_experts_rule.hpp"
 #include "strata/base/gpu/traffic.hpp"
@@ -1587,33 +1586,7 @@ __global__ void iota_rows_kernel(int* out, int n, int stride) {
     for (int i = threadIdx.x; i < n; i += blockDim.x) out[(size_t) t * stride + i] = i;
 }
 
-// a warp a vocabulary row: E[*tok] (shared memory) . H[v]
-__global__ void __launch_bounds__(kThreads) markov_kernel(float* __restrict__ logits, const uint16_t* __restrict__ E,
-                                                          const uint16_t* __restrict__ H, const int* __restrict__ tok,
-                                                          int V, int R) {
-    extern __shared__ float er[];
-    const uint16_t* erow = E + (size_t) (*tok) * R;
-    for (int i = threadIdx.x; i < R; i += blockDim.x) er[i] = bf16f(erow[i]);
-    __syncthreads();
-    const int lane = threadIdx.x & 31;
-    const int v = blockIdx.x * (kThreads / 32) + (threadIdx.x >> 5);
-    if (v >= V) return;
-    const uint16_t* hr = H + (size_t) v * R;
-    float a = 0.0f;
-    for (int c = lane * 8; c < R; c += 32 * 8) {
-        const uint4 q = *(const uint4*) (hr + c);
-        const __half2* hp = (const __half2*) &q;
-#pragma unroll
-        for (int i = 0; i < 4; ++i) {
-            const float2 f = __half22float2(hp[i]);
-            a += f.x * er[c + 2 * i] + f.y * er[c + 2 * i + 1];
-        }
-    }
-    a = warp_sum(a);
-    if (lane == 0) logits[v] += a;
-}
-
-// the same bias with the head quantised to Q8_0 blocks of 32 (34 B: an F16 d and 32 int8): half the bytes read for the same sums.
+// the markov bias with the head quantised to Q8_0 blocks of 32 (34 B: an F16 d and 32 int8): half the bytes read for the same sums.
 // A lane's 8 values sit inside one block (8 divides 32), so a lane reads one d and 8 codes; the sums are the same terms, in the
 // block's own order, with the quantisation's error the only difference.
 __global__ void __launch_bounds__(kThreads) markov_kernel_q8(float* __restrict__ logits, const uint16_t* __restrict__ E,
@@ -2015,13 +1988,6 @@ int cdiv(int a, int b) { return (a + b - 1) / b; }
 
 namespace {
 
-// ---- the split-KV attention's scratch: a device allocation a (device, stream), made on first use and kept
-constexpr int kSplitG = 4, kSplitR = 40, kSplitCap = 24, kSplitMaxT = 5;
-bool split_enabled() {
-    // opt-in: no gain measured on 4x R9700 (21.8 vs 21.9 tok/s)
-    static const bool on = strata::settings().is_on("ds4-attn-split", false);
-    return on;
-}
 // STRATA_DS4_FAST_ATTN: the chunked prompt's packed-KV attention on the matrix cores (sparse_attn_wmma_kernel).  The
 // QK/PV sums are the matrix cores' order, so the outputs differ from the scalar kernel's in the last places (the owner
 // approved the trade for the prefill; the decode path stays on the scalar kernels).
@@ -2069,43 +2035,18 @@ bool fast_attn_enabled() {
     static const int env = strata::settings().tri("ds4-fast-attn");
 #if defined(STRATA_USE_HIP)
 #if defined(_WIN32)
-    return strata::ds4::fast_attn_default(env, device_is_gfx12(), device_is_gfx1151win(), strata::ds4::defaults_026());
+    return strata::ds4::fast_attn_default(env, device_is_gfx12(), device_is_gfx1151win());
 #else
-    return strata::ds4::fast_attn_default(env, device_is_gfx12(), false, strata::ds4::defaults_026());
+    return strata::ds4::fast_attn_default(env, device_is_gfx12(), false);
 #endif
 #else
-    return strata::ds4::fast_attn_default(env, false, false, strata::ds4::defaults_026());
+    return strata::ds4::fast_attn_default(env, false, false);
 #endif
 }
 /// Checks whether sparse_attn can use its decoded-row buffer instead of a packed-row kernel.
 bool can_use_attn_scratch(int T, int sel_stride, int heads_per_block, const AttnScratch* scr) {
     const bool few = heads_per_block == -1 || (heads_per_block == 0 && T <= kAttnScratchT);
     return few && scr != nullptr && scr->rows != nullptr && T <= scr->max_t && sel_stride <= scr->cap;
-}
-
-attnsplit::AttnSplitScratch split_scratch(cudaStream_t s, int heads) {
-    static std::mutex mu;
-    static std::map<std::pair<int, cudaStream_t>, attnsplit::AttnSplitScratch> m;
-    int dev = 0;
-    cudaGetDevice(&dev);
-    std::lock_guard<std::mutex> lk(mu);
-    auto it = m.find({dev, s});
-    if (it != m.end()) return it->second;
-    attnsplit::AttnSplitScratch sc;
-    sc.nsplit = kSplitCap;
-    sc.max_t = kSplitMaxT;
-    const size_t np = (size_t) kSplitMaxT * heads * kSplitCap;
-    if (strata::core::allocate_device((void**) &sc.part, np * 512 * sizeof(float),
-        {"other", "Device allocations", "ds4 kernels buffers"}) != cudaSuccess ||
-        strata::core::allocate_device((void**) &sc.ml, np * 2 * sizeof(float),
-            {"other", "Device allocations", "ds4 kernels buffers"}) != cudaSuccess) {
-        cudaGetLastError();
-        if (sc.part != nullptr)
-            strata::core::release_device(sc.part);
-        sc = attnsplit::AttnSplitScratch{};
-    }
-    m[{dev, s}] = sc;
-    return sc;
 }
 }  // namespace
 
@@ -2308,21 +2249,6 @@ void sparse_attn(const float* q, const uint16_t* win, const KvRows& ckv, const i
                           sel, sel_stride, a, sink, heads, d, scale, out);
         return;
     }
-    // a decode step / short verify window of packed rows: the split-KV kernel (Strata's CUDA lab, ds4_attn_split.cuh; 2.9x at
-    // one query on an A4000).  The same inputs; the merge sums the chunks in another order, so the bits differ in the last
-    // place (4e-7 against a double reference).  STRATA_DS4_ATTN_SPLIT=1 turns it on (off by default: no measurable decode gain on the R9700 box, the decode is bound elsewhere).
-    if (ckv_fmt == kKvFp4 && a.gen == 0 && T >= 1 && T <= kSplitMaxT && heads % kSplitG == 0 && split_enabled()) {
-        int total_max = 0;
-        for (int t = 0; t < T; ++t) total_max = std::max(total_max, a.nwin[t] + a.nsel[t]);
-        if (total_max > 0 && total_max <= kSplitCap * kSplitR) {
-            const attnsplit::AttnSplitScratch sc = split_scratch(s, heads);
-            if (sc.part != nullptr) {
-                attnsplit::sparse_attn_split<kSplitG, kSplitR>(q, win, ckv, sel, sel_stride, a, sink, heads, T, scale,
-                                                               out, sc, total_max, s);
-                return;
-            }
-        }
-    }
     // a few queries (a decode step, a short window): their selected rows decoded once a query into the scratch, then
     // the BF16 rows' kernel itself (heads_per_block -1: this way at any T)
     if (can_use_attn_scratch(T, sel_stride, heads_per_block, scr)) {
@@ -2364,7 +2290,7 @@ bool can_sparse_attn_use_fast(const AttnRows& a, int heads, int T, int sel_strid
 }
 
 bool can_sparse_attn_unpack(int T, int sel_stride, const AttnScratch& scr) {
-    return !split_enabled() && scr.rows != nullptr && T <= scr.max_t && sel_stride <= scr.cap;
+    return scr.rows != nullptr && T <= scr.max_t && sel_stride <= scr.cap;
 }
 void sparse_attn_unpack(const KvRows& ckv, const int* sel, int sel_stride, const AttnRows& a, int T,
                         const AttnScratch& scr, int t0, cudaStream_t s) {
@@ -2422,9 +2348,6 @@ void hc_mean(const float* h, int T, int hc, int dim, float* out, long long out_s
 }
 void iota_rows(int* out, int T, int n, int stride, cudaStream_t s) {
     strata_ds4_launch(iota_rows_kernel, T, 64, 0, s, out, n, stride);
-}
-void markov_add(float* logits, const uint16_t* E, const uint16_t* H, const int* tok, int V, int R, cudaStream_t s) {
-    strata_ds4_launch(markov_kernel, cdiv(V, kThreads / 32), kThreads, (size_t) R * sizeof(float), s, logits, E, H, tok, V, R);
 }
 void markov_add_q8(float* logits, const uint16_t* E, const uint8_t* Hq, const int* tok, int V, int R, cudaStream_t s) {
     strata_ds4_launch(markov_kernel_q8, cdiv(V, kThreads / 32), kThreads, (size_t) R * sizeof(float), s, logits, E, Hq, tok, V, R);

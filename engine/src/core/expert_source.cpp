@@ -3,7 +3,6 @@
 #include "strata/base/settings.hpp"
 #include "strata/core/expert_source.hpp"
 #include "strata/common/experts/expert_files.hpp"
-#include "strata/common/kernels/expert_nibble.hpp"
 #include "strata/common/state/conversation_memory.hpp"
 #include "strata/base/gpu/on_device.hpp"
 #include "strata/base/platform/aux_cpus.hpp"

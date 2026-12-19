@@ -11,7 +11,6 @@
 #include "strata/common/experts/split_walk.hpp"
 #include "strata/common/kernels/cpu/expert_layout.hpp"
 #include "strata/common/kernels/mrope.hpp"
-#include "strata/core/defaults_026.hpp"
 #include "strata/models/qwen38/stage_reserve.hpp"
 
 #include <cuda_runtime.h>
@@ -151,7 +150,7 @@ int Model::skip_split_if_fits(LoadState& ls) {
             int64_t pairs_bytes = 0;
             for (const auto& pr : prof)
                 pairs_bytes += native_pack ? strata::core::ExpertCache::slot_stride(
-                                                 (int64_t) nib::slot_bytes(pr.first), ls.slot_guard)
+                                                 (int64_t) lay.blob_bytes(pr.first), ls.slot_guard)
                                            : (int64_t) lay.max_blob;
             size_t fb = 0, tb = 0;
             cudaMemGetInfo(&fb, &tb);
@@ -376,7 +375,7 @@ int Model::place_layer_split(LoadState& ls) {
         for (const auto& pr : profile)
             problem.ranked_layers.push_back(pr.first);
         problem.expert_bytes = [&](int64_t l) -> int64_t {
-            return native_pack ? strata::core::ExpertCache::slot_stride((int64_t) nib::slot_bytes(l), ls.slot_guard)
+            return native_pack ? strata::core::ExpertCache::slot_stride((int64_t) lay.blob_bytes(l), ls.slot_guard)
                                : (int64_t) lay.max_blob;
         };
         problem.room = stage_left;
@@ -429,7 +428,7 @@ int Model::place_layer_split(LoadState& ls) {
             return strata::prefill::Prefill::bytes_needed_no_ring(g, ss, c);
         };
         auto can_start = [&](const std::vector<strata::core::SplitFill>& parts) -> bool {
-            const int64_t kMaxBlob = (int64_t) nibble_max_slot_bytes();   // max_blob (or a larger 4-bit slot)
+            const int64_t kMaxBlob = (int64_t) lay.max_blob;
             auto slots_est_of = [&](int i, uint64_t cn) -> int64_t {
                 if (parts[i].held <= 0) return -1;
                 const uint64_t avg = (parts[i].used > 0)
@@ -603,8 +602,6 @@ int Model::load_late_weights(LoadState& ls) {
 }
 
 int Model::open_stage_caches(LoadState& ls) {
-    nib_st.reserve(stages.size());   // (a stage's fill holds a reference to its entry)
-
     for (auto& stp : stages) {
         GpuStage& st = *stp;
         const auto& lay = strata::kernels::cpu::expert_layout();
@@ -641,11 +638,11 @@ int Model::open_stage_caches(LoadState& ls) {
         int64_t used = 0;
         for (const auto& pr : st.profile) {
             const int64_t b = native_pack ? strata::core::ExpertCache::slot_stride(
-                                               (int64_t) nib::slot_bytes(pr.first), ls.slot_guard)
+                                               (int64_t) lay.blob_bytes(pr.first), ls.slot_guard)
                                           : (int64_t) lay.max_blob;
             if (used + b > room) break;
             used += b;
-            sized.push_back((int64_t) nib::slot_bytes(pr.first));
+            sized.push_back((int64_t) lay.blob_bytes(pr.first));
         }
         // #841: a stage's cache can fail to open with the VRAM free (the card's allocation is also charged to the
         // Windows commit, or the free figure ran high): it is tried again with 90% of the slots, up to 3 times, each
@@ -672,56 +669,24 @@ int Model::open_stage_caches(LoadState& ls) {
         }
         if (!open_stage_pages) {
             int64_t filled = 0;
-            strata::core::NibbleCache& nib_c = nib_st.emplace_back();   // STRATA_EXPERT_NIBBLE: this stage's converted slots
-            if (nib::any_on()) {
-                int64_t conv = 0;
-                for (const auto& pr : st.profile) conv += nib::layer(pr.first).on ? 1 : 0;
-                if (conv > 0 && !nib_c.begin(st.cache, conv, err)) {
-                    std::fprintf(stderr, "error: strata generate: STRATA_EXPERT_NIBBLE: CUDA%d: %s\n", st.dev, err.c_str());
-                    return 1;
-                }
-            }
             for (const auto& pr : st.profile) {
                 if (filled >= st.cache.slots()) break;
                 const int32_t slot = st.cache.admit(pr.first, pr.second);
                 if (slot == strata::core::kNotResident) break;
                 const uint8_t* b = srcp->blob_stable(pr.first, pr.second);
-                const bool nib_pair = nib_c.active() && nib::layer(pr.first).on;   // STRATA_EXPERT_NIBBLE
-                if (b == nullptr || !(nib_pair ? nib_c.add(pr.first, pr.second, slot, b, err)
-                                               : st.cache.fill_slot_blocking(slot, b, err, (int64_t) lay.blob_bytes(pr.first)))) {
+                if (b == nullptr || !st.cache.fill_slot_blocking(slot, b, err, (int64_t) lay.blob_bytes(pr.first))) {
                     std::fprintf(stderr, "error: strata generate: layer split, CUDA%d profile fill failed at pair %lld: %s\n",
                                  st.dev, (long long) filled, err.c_str());
                     return 1;
                 }
                 ++filled;
             }
-            if (nib_c.active() && !nib_c.finish(err)) {
-                std::fprintf(stderr, "error: strata generate: STRATA_EXPERT_NIBBLE: CUDA%d: %s\n", st.dev, err.c_str());
-                return 1;
-            }
-            // (STRATA_EXPERT_NIBBLE: a converted slot holds 4-bit codes, not the blob's bytes - the 4-bit check below is its check)
-            if (filled == 0 || (!nib::layer(st.profile[0].first).on &&
-                                !st.cache.verify_slot(st.cache.slot_of(st.profile[0].first, st.profile[0].second),
-                                                      srcp->blob_stable(st.profile[0].first, st.profile[0].second), err,
-                                                      (int64_t) lay.blob_bytes(st.profile[0].first)))) {
+            if (filled == 0 || !st.cache.verify_slot(st.cache.slot_of(st.profile[0].first, st.profile[0].second),
+                                                     srcp->blob_stable(st.profile[0].first, st.profile[0].second), err,
+                                                     (int64_t) lay.blob_bytes(st.profile[0].first))) {
                 std::fprintf(stderr, "error: strata generate: layer split, CUDA%d expert cache: %s\n", st.dev,
                              filled == 0 ? "nothing filled" : err.c_str());
                 return 1;
-            }
-            if (nib_c.active() && nib_c.n > 0) {   // STRATA_EXPERT_NIBBLE: as CUDA0's above
-                size_t c = 0;
-                while (c < st.profile.size() && !nib::layer(st.profile[c].first).on) ++c;
-                const auto& pc = st.profile[c];
-                if (!nib_c.check(pc.first, pc.second, srcp->blob_stable(pc.first, pc.second), err)) {
-                    std::fprintf(stderr, "error: strata generate: STRATA_EXPERT_NIBBLE: CUDA%d: %s\n", st.dev, err.c_str());
-                    return 1;
-                }
-                std::set<int32_t> ls;
-                for (const auto& pr : nib_c.pairs) ls.insert(pr.first);
-                std::fprintf(stderr, "strata generate: STRATA_EXPERT_NIBBLE: CUDA%d: %lld slots of %zu layers transcoded to "
-                                     "4-bit codes (%.2f s; every item round-tripped, every slot's GGUF blocks rebuilt and "
-                                     "compared, slot hashes recorded); layer %d expert %d read back\n", st.dev,
-                             (long long) nib_c.n, ls.size(), nib_c.seconds, (int) pc.first, (int) pc.second);
             }
             std::fprintf(stderr, "strata generate: layer split: CUDA%d runs layers %lld-%lld, expert cache %lld slots "
                                  "(%.2f GiB), %lld of its %zu profiled pairs; slot 0 verified\n",
@@ -825,7 +790,7 @@ int64_t Model::get_stage_room(int dev, bool later, bool drafter, bool search) co
     const int64_t pf = search ? 0 : split_pf_mib;
     // what a later stage allocates after its cache and nothing prices (cuBLAS, the modules and the MMQ pool the prompt path warms up, ~250 MiB measured): the single card prices
     // it (kLateAllocMib, #4474); a stage did not, and two 16 GB cards ended a start with 131 MiB free and ran out of memory in the first long prompt.  Not under STRATA_DEFAULTS=026.
-    const int64_t late_alloc = later && !strata::defaults_026() ? strata::program::split_walk::kStageLateAllocMib : 0;
+    const int64_t late_alloc = later ? strata::program::split_walk::kStageLateAllocMib : 0;
     const int64_t base_reserve =
         (later && o.vram_reserve_later_mib >= 0 ? o.vram_reserve_later_mib : o.vram_reserve_mib) + late_alloc;
     strata::program::stage_reserve::Inputs rin;

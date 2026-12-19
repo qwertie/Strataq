@@ -597,7 +597,7 @@ bool Model::Impl::load(const Options& opt, std::string& err) {
     const bool hip_build = false;
 #endif
     const int rule_chunk = prefill_chunk_default(own_default, gpu_expert_share(), gguf_copy, true, hip_build,
-                                                 vmin_bytes, kVlRows, multi_tp, defaults_026());
+                                                 vmin_bytes, kVlRows, multi_tp);
     chunk = prompt_par ? (o.prefill_chunk >= 0 ? o.prefill_chunk : rule_chunk) : 0;
     if (prompt_par && o.prefill_chunk < 0 && rule_chunk == 4096 && gguf_copy)
         std::fprintf(stderr, "ds4: prompts in chunks of 4096 tokens (the experts are copied into RAM, %.0f GiB of graphics memory; --prefill-chunk N changes it)\n",
@@ -670,7 +670,7 @@ bool Model::Impl::load(const Options& opt, std::string& err) {
                 // two or more RDNA4 cards holding at least half of the experts (the 4 x R9700 class): Faster by default too
                 const bool multi_rdna4 = rdna4() && devs.size() >= 2 && gpu_expert_share() >= 0.5;
                 const bool single_rdna4 = rdna4() && devs.size() == 1;   // one R9700 / RX 9000 card: the CPU lane does most of the experts
-                const int n = experts_test_override(experts_per_word(o.experts, vram_all, l.k_exp, integrated, multi_rdna4, defaults_026(), single_rdna4), l.k_exp);
+                const int n = experts_test_override(experts_per_word(o.experts, vram_all, l.k_exp, integrated, multi_rdna4, single_rdna4), l.k_exp);
                 experts_used = n;
                 if (n < l.k_exp)
                     std::fprintf(stderr, "ds4: experts per word: %d (%s; full quality: --experts %d)\n", n,
@@ -1419,9 +1419,7 @@ bool Model::Impl::load_dense(int di, std::string& err, bool drafter_only, int la
                 return false;
             }
             if (!dalloc(d, d_mk_embed, te->bytes / 2, err, acct) || !upload(d, *te, d_mk_embed, err) ||
-                (strata::ds4::markov_head_q8_default(defaults_026())
-                     ? !mk_head_q8(d, Z + "markov_head.head.weight", d_mk_head_q8, err, acct)
-                     : !f16raw(d, Z + "markov_head.head.weight", d_mk_head, err, acct)))   // (0.2.6: the head as F16)
+                !mk_head_q8(d, Z + "markov_head.head.weight", d_mk_head_q8, err, acct))
                 return false;
         }
     }

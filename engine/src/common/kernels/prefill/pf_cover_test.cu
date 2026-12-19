@@ -4,9 +4,7 @@
 // failure class halo-box/strix-llama.cpp #213 fixed in its own WMMA kernels: a tile variant that covers only part of its
 // output (a skipped second 16-token fragment, a 128-column tile that stops at 64) - which a few-row parity sample at a
 // shape that picks another variant does not see.  Covered:
-//   strata_wmma_gemm_f16 / _bf16       the 16x16 (1 wave) and 64x64 (4 waves) kernels       (T, N, K from tails to 8191)
 //   strata_pf_gemm_f16_ld              kernel_bk64 (N >= 1024), kernel<256,64>, kernel<128,32> (N < 1024), padded strides
-//   strata_pf_hcdown_bf16              the HC down + inject GEMM (nd 320 + ni 4, K 10240)
 //   strata_pf_hcdown_exact_bf16        the hipBLASLt-order HC down GEMM
 // Exit 77 without a gfx11 GPU.   pf_cover_test           the checks (a few minutes of GPU time at most)
 #include "strata/common/kernels/prefill/wmma_gemm.h"
@@ -143,26 +141,8 @@ int main() {
     };
     bool any_ran = false;
 
-    // ---- the generic WMMA GEMMs (T x K) . (N x K)^T, FP16 and BF16
-    struct S { int64_t T, N, K; };
-    const S generic[] = {{1, 16, 32}, {17, 40, 64}, {31, 31 + 1, 48}, {32, 32, 16}, {33, 96, 128}, {100, 130, 256},
-                         {513, 200, 192}, {1000, 576, 512}, {4093, 2560, 256}, {8191, 512, 128}};
-    for (bool bf : {false, true}) {
-        for (const S& s : generic) {
-            Mat X = make(s.T, s.K, s.K, bf, rng, 1.0f), W = make(s.N, s.K, s.K, bf, rng, 1.0f);
-            ck(cudaMemset(dy, 0xff, (size_t) s.T * s.N * 4), "poison");
-            const bool ran = bf ? strata_wmma_gemm_bf16(X.dev, W.dev, dy, s.T, s.N, s.K, s.N, 0.0f, nullptr)
-                                : strata_wmma_gemm_f16(X.dev, W.dev, dy, s.T, s.N, s.K, s.N, 0.0f, nullptr);
-            if (!ran) { std::printf("%s T %lld N %lld K %lld: not run (no gfx11 device?)\n", bf ? "wmma bf16" : "wmma f16", (long long) s.T, (long long) s.N, (long long) s.K); continue; }
-            any_ran = true;
-            fetch(s.T, s.N);
-            report(bf ? "wmma_gemm_bf16" : "wmma_gemm_f16", s.T, s.N, s.K, check_out(y, s.T, s.N, X, W, 0, s.N, s.K, 0));
-            cudaFree(X.dev);
-            cudaFree(W.dev);
-        }
-    }
-
     // ---- the S23 128-row GEMM: bk64 (N >= 1024, K % 64), <256,64> (N >= 1024, K % 32 only), <128,32> (N < 1024); padded strides
+    struct S { int64_t T, N, K; };
     const S pf[] = {{64, 512, 64}, {100, 640, 128}, {513, 1000 - 1000 + 768, 192}, {1000, 1024, 256}, {4093, 1280, 96},
                     {4093, 2560, 2048}, {8191, 2560, 2048}, {8191, 1024, 4096}, {8191, 768, 2560}, {8191, 4096, 32 * 5}};
     for (const S& s : pf) {
@@ -192,24 +172,12 @@ int main() {
         }
     }
 
-    // ---- HC down + inject (nd 320 + ni 4, K 10240) and the hipBLASLt-order down (N 320): BF16, token stride 10240 + 64
+    // ---- the hipBLASLt-order HC down (N 320, K 10240): BF16, token stride 10240 + 64
     const int64_t HK = 10240, HLD = HK + 64;
     for (int64_t T : {64, 100, 513, 1000, 4093, 8191}) {
-        Mat X = make(T, HK, HLD, true, rng, 1.0f), Wd = make(320, HK, HK, true, rng, 0.05f), Wi = make(4, HK, HK, true, rng, 0.05f);
-        float *dlo = nullptr, *dinj = nullptr;
+        Mat X = make(T, HK, HLD, true, rng, 1.0f), Wd = make(320, HK, HK, true, rng, 0.05f);
+        float* dlo = nullptr;
         ck(cudaMalloc(&dlo, (size_t) T * 320 * 4), "malloc");
-        ck(cudaMalloc(&dinj, (size_t) T * 4 * 4), "malloc");
-        ck(cudaMemset(dlo, 0xff, (size_t) T * 320 * 4), "poison");
-        ck(cudaMemset(dinj, 0xff, (size_t) T * 4 * 4), "poison");
-        if (strata_pf_hcdown_bf16(X.dev, HLD, Wd.dev, Wi.dev, 320, 4, dlo, dinj, T, HK, nullptr)) {
-            any_ran = true;
-            ck(cudaDeviceSynchronize(), "sync");
-            std::vector<float> lo((size_t) T * 320), inj((size_t) T * 4);
-            ck(cudaMemcpy(lo.data(), dlo, lo.size() * 4, cudaMemcpyDeviceToHost), "down");
-            ck(cudaMemcpy(inj.data(), dinj, inj.size() * 4, cudaMemcpyDeviceToHost), "down");
-            report("hcdown lo", T, 320, HK, check_out(lo, T, 320, X, Wd, 0, 320, HK, 0));
-            report("hcdown inj", T, 4, HK, check_out(inj, T, 4, X, Wi, 0, 4, HK, 0));
-        } else std::printf("hcdown T %lld: not run\n", (long long) T);
         ck(cudaMemset(dlo, 0xff, (size_t) T * 320 * 4), "poison");
         if (strata_pf_hcdown_exact_bf16(X.dev, HLD, Wd.dev, dlo, T, 320, HK, nullptr)) {
             any_ran = true;
@@ -219,10 +187,8 @@ int main() {
             report("hcdown_exact", T, 320, HK, check_out(lo, T, 320, X, Wd, 0, 320, HK, 0));
         } else std::printf("hcdown_exact T %lld: not run\n", (long long) T);
         cudaFree(dlo);
-        cudaFree(dinj);
         cudaFree(X.dev);
         cudaFree(Wd.dev);
-        cudaFree(Wi.dev);
     }
     if (!any_ran) {
         std::printf("SKIP: no gfx11 WMMA device\n");

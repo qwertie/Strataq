@@ -73,82 +73,67 @@ constexpr float kRoutePriorSmallCard = 1.5f;
 /// STRATA_ROUTE_PRIOR when the user set nothing: 0 on every card (residency-biased routing changes which experts run, so it is only on when asked for:
 /// STRATA_ROUTE_PRIOR=1.5, or the Expert-settings row).  The same answer as v0.2.6 and as 0.2.7 with STRATA_ROUTE_PRIOR=0 or STRATA_DEFAULTS=026.
 /// The arguments are kept so a caller and the table test (arch_defaults_test) still ask the same question per card; none of them changes the answer.
-inline float route_prior_default(bool /*hip*/, bool /*integrated*/, double /*total_bytes*/, bool /*v026*/ = false) { return 0.0f; }
+inline float route_prior_default(bool /*hip*/, bool /*integrated*/, double /*total_bytes*/) { return 0.0f; }
 
 /// The lambda the engine uses given the text of STRATA_ROUTE_PRIOR (nullptr = unset): any set value is the user's own and wins on every card
 /// (atof; "0" and text that reads as 0 are off; "1.5" is what the Expert-settings row writes), unset is route_prior_default (0).
-inline float route_prior_resolve(const char* env, bool hip, bool integrated, double total_bytes, bool v026 = false) {
-    return env != nullptr ? (float) std::atof(env) : route_prior_default(hip, integrated, total_bytes, v026);
+inline float route_prior_resolve(const char* env, bool hip, bool integrated, double total_bytes) {
+    return env != nullptr ? (float) std::atof(env) : route_prior_default(hip, integrated, total_bytes);
 }
 
 /// STRATA_GR_V3 (the stream-split hyper-connection read, another summation order) when the user set nothing: ON for a discrete compute capability
 /// 12.0 card (STRATA_SM120_PERF=0 turns the set off) with more than 13 GiB, CUDA builds only.  Measured: RTX PRO 5000 72 GB +1.2% decode clean,
 /// -3.0% / -5.9% on 2x RTX A4000 (sm_86), +1.0% / -3.4% on an RTX 3060 (sm_86): so not those; a 12 GB sm_120 card is unmeasured.
-inline bool gr_v3_default(bool hip, int major, int minor, bool integrated, double total_bytes, bool v026 = false) {
-    return !v026 && !hip && !integrated && sm120_default(major, minor) && total_bytes / 1073741824.0 > kSmallCardGiB;
+inline bool gr_v3_default(bool hip, int major, int minor, bool integrated, double total_bytes) {
+    return !hip && !integrated && sm120_default(major, minor) && total_bytes / 1073741824.0 > kSmallCardGiB;
 }
 
 /// STRATA_PROMPT_ATTN_IMMA (the prompt attention on int8 tensor cores, another summation order) when the user set nothing: ON for every CUDA card of
-/// compute capability 8.0 or newer (the int8 m16n8k32 MMA), not Turing / Volta / Pascal, not HIP.  `cc` = 10 * major + minor as the engine
+/// compute capability 8.0 or newer (the int8 m16n8k32 MMA), not Turing, not HIP.  `cc` = 10 * major + minor as the engine
 /// resolves it (an emulated or forced Turing counts as 75).  Measured on sm_120 (RTX PRO 5000) and sm_86 (2x RTX A4000): +1.1 .. +1.8% prompt.
-inline bool prompt_attn_imma_default(bool hip, int cc, bool v026 = false) { return !v026 && !hip && cc >= 80; }
+inline bool prompt_attn_imma_default(bool hip, int cc) { return !hip && cc >= 80; }
 
 /// STRATA_MMVQ_IL_89 (#3453: the decode kernel row tables of an Ada card, the cells where an RTX 4070 and an RTX 4080 agreed; bitwise the same
 /// output, only the rows-a-warp split differs) when the user set nothing: ON for compute capability 8.9 only (owner decision, 26 October: not yet
-/// measured on an Ada card by us), off under STRATA_DEFAULTS=026 and in HIP builds.  `cc` = 10 * major + minor as the engine resolves it.
-inline bool mmvq_il_89_default(bool hip, int cc, bool v026 = false) { return !v026 && !hip && cc == 89; }
+/// measured on an Ada card by us), off in HIP builds.  `cc` = 10 * major + minor as the engine resolves it.
+inline bool mmvq_il_89_default(bool hip, int cc) { return !hip && cc == 89; }
 
 /// Resolves the sm_80 wide-dequant and MMVQ-IL defaults from a Settings::tri choice (1 on, 0 off, -1 unset).
-/// Unset is on unless STRATA_DEFAULTS=026. Both defaults are bitwise the old output, measured on a CMP 170HX only.
-inline bool sm80_default_on(int choice, bool v026 = false) { return choice >= 0 ? choice != 0 : !v026; }
+/// Unset is on. Both defaults are bitwise the old output, measured on a CMP 170HX only.
+inline bool sm80_default_on(int choice) { return choice != 0; }
 
 /// Resolves STRATA_MMVQ_IL_89 from a Settings::tri choice (1 on, 0 off, -1 unset), using the card's rule when unset.
-inline bool mmvq_il_89_resolve(int choice, bool hip, int cc, bool v026 = false) {
-    return choice >= 0 ? choice != 0 : mmvq_il_89_default(hip, cc, v026);
+inline bool mmvq_il_89_resolve(int choice, bool hip, int cc) {
+    return choice >= 0 ? choice != 0 : mmvq_il_89_default(hip, cc);
 }
 
 /// STRATA_GR_UP_WIDE (the hyper-connection up projection, one warp a row; bitwise the old kernel) when the user set nothing: ON for a compute
 /// capability 12.0 card (STRATA_SM120_PERF=0 turns the set off), CUDA builds only.
-inline bool gr_up_wide_default(bool hip, int major, int minor, bool v026 = false) { return !v026 && !hip && sm120_default(major, minor); }
+inline bool gr_up_wide_default(bool hip, int major, int minor) { return !hip && sm120_default(major, minor); }
 
 /// STRATA_PREFILL_LAYER_MAJOR (#3976: the layer-major prompt walk, which reads each layer's streamed experts once per super-chunk instead of once
 /// per chunk; another summation order of the routed experts, so KL-checked, not bitwise) when the user set nothing: OFF everywhere (owner's yes 2026-11-02).
-/// It was ON for a CUDA layer split (`stages` = the number of GPUs the prompt path runs on, 2 or more; measured 2026-10-24 on 2x RTX A4000 with IQ3_XXS and
-/// streamed experts only), but on 2x RTX A6000 (IQ3_S, MTP, three residency levels) the chunk-major path reads a 32K prompt 37-55% sooner and is level at 8K
-/// (DF2-MGPU, boston).  The one place the walk wins by default is the single-card small-cache rule (small_card_prompt_path below), which sets
-/// STRATA_PREFILL_LAYER_MAJOR=1 itself.  STRATA_PREFILL_LAYER_MAJOR=1 still turns it on, "0" off, by hand, on any build that has it.  The parameters stay so that
-/// the callers and the resolve rule below keep their shape.  The engine adds its own per-prompt declines (image prompts, KVA, a batch read that yields,
-/// a peer GPU, no VRAM for a super-chunk): those read the chunk-major path as before.
-inline bool prefill_layer_major_default(bool /*hip*/, int /*stages*/, bool /*v026*/ = false) { return false; }
+inline bool prefill_layer_major_default(bool /*hip*/, int /*stages*/) { return false; }
 
 /// The answer for STRATA_PREFILL_LAYER_MAJOR given its Settings::tri choice (1 on, 0 off, -1 unset): a set switch wins
 /// over everything; unset is the rule above.  An explicit 1 is honoured on one GPU too (the opt-in of the first ports);
 /// a HIP build still declines at run time.
-inline bool prefill_layer_major_resolve(int choice, bool hip, int stages, bool v026 = false) {
-    return choice >= 0 ? choice != 0 : prefill_layer_major_default(hip, stages, v026);
+inline bool prefill_layer_major_resolve(int choice, bool hip, int stages) {
+    return choice >= 0 ? choice != 0 : prefill_layer_major_default(hip, stages);
 }
 
 
-/// The small-card prompt path (owner's yes 2026-11-02; DF2-MEM, phaseA-tests/blackwell/RESULTS-DF2MEM.md sections 5-10).  On one CUDA card whose expert
-/// cache is small, the default prompt path has to read prompts in chunks below 8,192 tokens and streams every expert again for every chunk; reading them
-/// with the unfused experts (STRATA_PF_FUSED=0) and, from two chunks on, the layer-major walk (each layer's experts once per super-chunk) is faster:
-/// IQ3_S on an RTX PRO 5000 with the cache held to ~1.3K / ~1.6K / ~1.9K engine slots (default chunks 2048 / 3840 / 5888): time to first token of a 20K / 32K
-/// prompt -44% / -50%, -41% / -42%, -14% / -12% (and -26% on a real 12 GB RTX 5070 at 20K); from a default chunk of 8,192 on (2.3K slots and up) the default
-/// path wins and the same change costs +1..+25%.  Not bitwise (first-token KL against the FP16 prompt path 0.012-0.018 for every path including the default;
-/// top-1 47 of 48), hence the owner's yes.  `default_chunk` is the chunk the DEFAULT path got from the cache sizing (0: none, e.g. no borrowing or an explicit
-/// --prefill).  One GPU, CUDA, a native (IQ) pack only (what was measured), not under STRATA_DEFAULTS=026.  The user's own variables win both ways:
-/// `fused_env_set` (STRATA_PF_FUSED named, either value) leaves the expert path alone and with it the walk (a fused layout declines it anyway);
-/// `lm_env_set` (STRATA_PREFILL_LAYER_MAJOR named) leaves the walk alone.
+/// The small-card prompt path (owner's yes 2026-11-02; DF2-MEM, phaseA-tests/blackwell/RESULTS-DF2MEM.md sections 5-10).
 struct SmallCardPromptPath {
     bool fused_off = false;     ///< read the prompt with the unfused experts (STRATA_PF_FUSED=0 as far as the engine is concerned)
     bool layer_major = false;   ///< and take the layer-major walk for a prompt of two chunks or more (STRATA_PREFILL_LAYER_MAJOR=1)
     bool any() const { return fused_off || layer_major; }
 };
 inline constexpr long long kSmallCardChunkBelow = 8192;
-inline SmallCardPromptPath small_card_prompt_path(long long default_chunk, bool hip, int stages, bool native_pack, bool v026, bool fused_env_set,
+inline SmallCardPromptPath small_card_prompt_path(long long default_chunk, bool hip, int stages, bool native_pack, bool fused_env_set,
                                                   bool lm_env_set) {
     SmallCardPromptPath r;
-    if (hip || v026 || !native_pack || stages > 1 || default_chunk <= 0 || default_chunk >= kSmallCardChunkBelow) return r;
+    if (hip || !native_pack || stages > 1 || default_chunk <= 0 || default_chunk >= kSmallCardChunkBelow) return r;
     if (fused_env_set) return r;
     r.fused_off = true;
     r.layer_major = !lm_env_set;

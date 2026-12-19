@@ -209,7 +209,7 @@ bool Model::Impl::compute_logits(Dev& d, const float* xn, int rows, std::string&
     // for a whole one, each pass reading the whole share; a GGUF's: 8, so that every window the engine can build (rows
     // <= kWin = 8) walks the head once instead of twice - measured on the drafter's fixed T=5: 4.55 -> 2.83 ms, its
     // round 14.49 -> 13.46; the verify window's head 3.48 -> 2.68 ms, the same logits.  STRATA_DS4_HEAD_PER overrides.)
-    const int per = strata::settings().int_or("ds4-head-per", strata::ds4::head_per_default(defaults_026()));
+    const int per = strata::settings().int_or("ds4-head-per", 8);
     for (int c = 0; c < rows; c += per)
         if (!mv(d, {job(d.head, xn + (size_t) c * D, d.logits + (size_t) c * V, std::min(per, rows - c), D, V)},
                 err))
@@ -274,8 +274,8 @@ bool Model::Impl::forward(const int* tk, int T, int logits_rows, std::string& er
         std::memcpy(h_emb + (size_t) t * D, emb_row(p0 + t, tk[t]), (size_t) D * 2);
     const bool graph_pre = decode_graph_on && !decode_graph.disabled && T == 1 && !par && devs.size() == 1 &&
                            head_dev == 0 && !sync_decode && moe_token_path && !spec_win && !select_row &&
-                           g.n_mtp == 0 && !prof_on && dump_h == nullptr && dump_l == nullptr && dump_s == nullptr &&
-                           g.nl > 0 && g.nl < kRing && strata::models::get_route_log() == nullptr;
+                           g.n_mtp == 0 && !prof_on && g.nl > 0 && g.nl < kRing &&
+                           strata::models::get_route_log() == nullptr;
     if (graph_pre && decode_graph.warm && lane_box.ready()) {
         while (!lane.answered(0, seq_issued))
             std::this_thread::yield();
@@ -557,8 +557,7 @@ void Model::Impl::clear_decode_graph() {
 bool Model::Impl::can_use_decode_graph(int T, const WinPlan& wp) const {
     if (!decode_graph_on || decode_graph.disabled || T != 1 || par || devs.size() != 1 || head_dev != 0 ||
         !wp.async || !moe_token_path || spec_win || select_row || wp.vl != 0 || g.n_mtp != 0 || prof_window ||
-        dump_h != nullptr || dump_l != nullptr || dump_s != nullptr || g.nl <= 0 || g.nl >= kRing ||
-        strata::models::get_route_log() != nullptr)
+        g.nl <= 0 || g.nl >= kRing || strata::models::get_route_log() != nullptr)
         return false;
     int ix_ratio = 0;
     for (int il = 0; il < g.nl; ++il) {
@@ -727,8 +726,6 @@ bool Model::Impl::forward_serial(int64_t p0, int T, std::string& err) {
         embed(d.emb_rows, T, d.h, D, H, d.st);
         init_pre(d.pre, T, d.st);
     }
-    std::vector<float> dump;
-    if (dump_h != nullptr) dump.resize((size_t) T * g.nl * H * D);
     for (int il = 0; il < g.nl; ++il) {
         Layer& l = L[(size_t) il];
         if (l.dev != cur) {
@@ -755,18 +752,7 @@ bool Model::Impl::forward_serial(int64_t p0, int T, std::string& err) {
         }
         if (!tap(devs[(size_t) l.dev], il, T, err)) return false;
         if (!layer(l, 0, p0, T, wplan, err)) return false;
-        if (dump_h != nullptr) {   // STRATA_DS4_DUMP_H: every layer's residual stream, for tools/ds4/compare.py --layers
-            Dev& dd = devs[(size_t) l.dev];
-            std::vector<float> hv((size_t) T * H * D);
-            cudaSetDevice(dd.id);
-            CK(gpu::copy_async(hv.data(), dd.h, hv.size() * 4, cudaMemcpyDeviceToHost, dd.st));
-            CK(gpu::synchronize_stream(dd.st));
-            for (int t = 0; t < T; ++t)
-                std::memcpy(dump.data() + ((size_t) t * g.nl + l.il) * H * D, hv.data() + (size_t) t * H * D,
-                            (size_t) H * D * 4);
-        }
     }
-    if (dump_h != nullptr) std::fwrite(dump.data(), 4, dump.size(), dump_h);
     if (cur != head_dev) {
         err = "the head is not on the last layer's GPU";
         return false;
@@ -841,7 +827,6 @@ bool Model::Impl::run_dev(int di, int64_t p0, int T, const WinPlan& wp, std::str
         }
         if (mi == 0 && !tap(d, il, T, err)) return false;
         if (!layer(L0, mi, p0, T, wp, err)) return false;
-        if (dump_l != nullptr && mi == 0) dump_layer(d, d.h, il, p0, T);
         const bool last = il + 1 == g.nl || L[(size_t) il + 1].grp != L0.grp;
         if (last && mi == 0 && il + 1 < g.nl)
             xfer_put(hand_xfer(d.hand, d, T, true), d.hand_flag, wp.win, d.xcnt, s, d.id);
@@ -950,29 +935,15 @@ bool Model::Impl::run_attention(Layer& L0, int mi, int64_t p0, int T, const WinP
                                (size_t) cols * (ehd / 32), cudaMemcpyHostToDevice, s));
         strata::core::count_gpu_traffic(d.id, (uint64_t) T * per, 0);
         engram_dequant(d.eg_rows, sc, T * cols, ehd, eg_row, d.eg_x, s, (int) eg_fmt[(size_t) l.eg]);
-        dump_sub(d, "eg_rows", l.il, p0, T, d.eg_rows, (size_t) T * codes);
-        dump_sub(d, "eg_x", l.il, p0, T, d.eg_x, (size_t) T * cols * ehd * 4);
         if (!mv(d, {job(l.eg_wkv, d.eg_x, d.eg_kv, T, (size_t) cols * ehd, (size_t) (H + 1) * D)}, err)) return false;
-        dump_sub(d, "eg_kv", l.il, p0, T, d.eg_kv, (size_t) T * (H + 1) * D * 4);
-        dump_sub(d, "eg_h0", l.il, p0, T, d.h, (size_t) T * H * D * 4);
-        dump_sub(d, "eg_w", l.il, p0, 1, l.eg_w, (size_t) H * D * 4);
         engram_gate(d.h, d.eg_kv, l.eg_w, H, D, T, g.eps, s);
-        dump_sub(d, "eg_h", l.il, p0, T, d.h, (size_t) T * H * D * 4);
     }
-    dump_sub(d, "h_in", l.il, p0, T, d.h, (size_t) T * H * D * 4);
-    dump_sub(d, "ring_in", l.il, p0, T, l.win, (size_t) g.win * kv_row_bytes(kKvFp8, HD));
     // attention
     hc_mix_split(d.h, l.hca_fn, H * D, (2 + H) * H, T, g.eps, d.mix, d.hccnt, l.hca_scale, l.hca_base, H, g.sinkhorn, g.hc_eps,
                  d.a_pre, d.a_post, d.a_comb, s);
-    dump_sub(d, "a_mix", l.il, p0, T, d.mix, (size_t) T * 32 * 4);
-    dump_sub(d, "a_pre", l.il, p0, T, d.a_pre, (size_t) T * 8 * 4);
-    dump_sub(d, "a_post", l.il, p0, T, d.a_post, (size_t) T * 8 * 4);
-    dump_sub(d, "a_comb", l.il, p0, T, d.a_comb, (size_t) T * 64 * 4);
     hc_pre_norm(d.h, d.pre, l.attn_norm, D, H, T, g.eps, d.x, s);
     if (mi == 0)
         log_route_input(d, l, 0, wp, p0, T);
-    dump_sub(d, "pre_in", l.il, p0, T, d.pre, (size_t) T * 8 * 4);
-    dump_sub(d, "attn_x", l.il, p0, T, d.x, (size_t) T * D * 4);
     {
         x3::MvJob j[4];
         int nj = 0;
@@ -982,13 +953,10 @@ bool Model::Impl::run_attention(Layer& L0, int mi, int64_t p0, int T, const WinP
         if (l.kv_src && l.ratio > 1) j[nj++] = job(l.c_wgate, d.x, d.cgr, T, D, HD);
         if (!mv_n(d, j, nj, err)) return false;
     }
-    dump_sub(d, "qr_raw", l.il, p0, T, d.qr, (size_t) T * g.q_lora * 4);
-    dump_sub(d, "kvr_raw", l.il, p0, T, d.kvr, (size_t) T * HD * 4);
     Finish fq;
     fq.w = l.q_norm;
     fq.eps = g.eps;
     finish(d.qr, T, g.q_lora, g.q_lora, fq, s);
-    dump_sub(d, "qr", l.il, p0, T, d.qr, (size_t) T * g.q_lora * 4);
     if (NHL > 0) {
         if (!mv(d, {job(l.wq_b, d.qr, d.q, T, g.q_lora, HQ)}, err)) return false;
     }
@@ -1058,7 +1026,6 @@ bool Model::Impl::run_attention(Layer& L0, int mi, int64_t p0, int T, const WinP
         }
     }
     if (NHL > 0) {
-        dump_sub(d, "o_fin", l.il, p0, T, d.o, (size_t) T * HQ * 4);
         x3::MvJob j[16];
         const int per = HQ / OG;
         for (int gi = 0; gi < OG; ++gi)
@@ -1069,11 +1036,8 @@ bool Model::Impl::run_attention(Layer& L0, int mi, int64_t p0, int T, const WinP
         if (!mv(d, {job(l.wo_b, d.oa, d.ao, T, (size_t) OG * g.o_lora, D)}, err))
             return false;
     } else CK(gpu::set_bytes_async(d.ao, 0, (size_t) T * D * sizeof(*d.ao), s));   // (no heads: nothing to add)
-    dump_sub(d, "ao", l.il, p0, T, d.ao, (size_t) T * D * 4);
     hc_post(d.ao, d.h, d.a_post, d.a_comb, D, H, T, d.h2, s);
     std::swap(d.h, d.h2);
-    if (dump_l != nullptr && mi == 0) dump_layer(d, d.h, 1000 + l.il, p0, T);   // (STRATA_DS4_DUMP_L: after the attention)
-    dump_sub(d, "h_attn", l.il, p0, T, d.h, (size_t) T * H * D * 4);
     prof_mark(d, 1);
     return true;
 }
@@ -1088,7 +1052,6 @@ bool Model::Impl::run_attention_state(Layer& L0, int mi, int64_t p0, int T, cons
     const float* freqs = l.ratio ? d.freqs_comp : d.freqs_win;
     if (NHL > 0 && batch == nullptr)   // (batch: run_attention rotates every run's queries)
         finish(d.q, T * NHL, HD, HD, get_rope(l, d, l.ahn, p0, T, nullptr), s);
-    if (NHL > 0) dump_sub(d, "q", l.il, p0, T, d.q, (size_t) T * HQ * 4);
     // the window rows: the ring's (positions p0 - win ..) then this window's, each query its own 128.  A DSpark
     // block's ring holds the trunk's main KV (positions <= p0 - 1, seeded); its block of drafts attends to all of
     // that ring and to the whole block, and leaves the ring as it was
@@ -1109,8 +1072,6 @@ bool Model::Impl::run_attention_state(Layer& L0, int mi, int64_t p0, int T, cons
     if (!l.mtp)
         ext_to_ring(d.ext, l.win, p0, g.win, T, HD, s, spec_win ? l.ring_bak : nullptr,
                     graph_capturing ? d.d_pos : nullptr);
-    dump_sub(d, "kv_win", l.il, p0, T, d.ext + (size_t) g.win * HD, (size_t) T * HD * 2);
-    dump_sub(d, "ext", l.il, p0, T, d.ext, ((size_t) g.win + T) * HD * 2);   // (BF16 rows: the ring's, then this window's)
     AttnRows ar;
     for (int t = 0; t < T; ++t) {
         if (l.mtp) {
@@ -1150,8 +1111,6 @@ bool Model::Impl::run_attention_state(Layer& L0, int mi, int64_t p0, int T, cons
                 }
                 compress_win(d.ckr, d.cgr, l.c_kv, l.c_score, R, (int) p0, T, HD, l.c_norm, g.eps, d.latent, s,
                              graph_capturing ? d.d_pos : nullptr);
-                dump_sub(d, "ckr", l.il, p0, T, d.ckr, (size_t) T * HD * 4);
-                dump_sub(d, "cgr", l.il, p0, T, d.cgr, (size_t) T * HD * 4);
             }
         }
         Rows lim;
@@ -1278,8 +1237,6 @@ bool Model::Impl::run_attention_state(Layer& L0, int mi, int64_t p0, int T, cons
             if (wp.par && mi == 0 && sr.remote)   // the new rows for the other groups' readers
                 put_new_rows(sr, l, g_first, ng, sr.x_stage, sr.x_flag, wp.win, d.xcnt, s);
         }
-        if (ng > 0) dump_sub(d, "latent", l.il, p0, ng, d.latent, (size_t) ng * HD * 4);
-        dump_sub(d, "topk", l.il, p0, T, d.topk, (size_t) T * topk_stride() * 4);
         for (int t = 0; t < T; ++t) ar.nsel[t] = lim.n[t] > 0 ? wp.topk[l.il][r + t] : 0;
         ckv = sr.ckv[(size_t) l.dev];
     }
@@ -1307,7 +1264,6 @@ bool Model::Impl::run_attention_state(Layer& L0, int mi, int64_t p0, int T, cons
         }
         sparse_attn(d.q, d.ext, ckv, d.topk, (int) topk_stride(), ar, l.sink, NHL, HD, T,
                     1.0f / std::sqrt((float) HD), d.o, s, ckv_fmt, 0, &d.attn_scr);
-        dump_sub(d, "o", l.il, p0, T, d.o, (size_t) T * HQ * 4);
         finish_attention(l, d, d.o, p0, T);
     }
     return true;
@@ -1370,10 +1326,6 @@ bool Model::Impl::run_moe(Layer& L0, int mi, int64_t p0, int T, const WinPlan& w
     hc_mix_split(d.h, l.hcf_fn, H * D, (2 + H) * H, T, g.eps, d.mix, d.hccnt, l.hcf_scale, l.hcf_base, H, g.sinkhorn, g.hc_eps,
                  d.f_pre, d.f_post, d.f_comb, s);
     hc_pre_norm(d.h, d.a_pre, l.ffn_norm, D, H, T, g.eps, d.x, s);
-    dump_sub(d, "f_pre", l.il, p0, T, d.f_pre, (size_t) T * 8 * 4);
-    dump_sub(d, "f_post", l.il, p0, T, d.f_post, (size_t) T * 8 * 4);
-    dump_sub(d, "f_comb", l.il, p0, T, d.f_comb, (size_t) T * 64 * 4);
-    dump_sub(d, "ffn_x", l.il, p0, T, d.x, (size_t) T * D * 4);
     if (wp.async) {
         // the routing goes to the service thread through the mailbox (a group's lead publishes it, the members
         // make the same plan) while the device runs the shared expert and the VRAM experts (from the plan the
@@ -1494,10 +1446,6 @@ bool Model::Impl::run_moe(Layer& L0, int mi, int64_t p0, int T, const WinPlan& w
     const double tw = now_ms();
     CK(gpu::synchronize_event(d.ev));
     st.gpu_wait_ms += now_ms() - tw;
-    dump_sub(d, "glog", l.il, p0, T, d.glog, (size_t) T * 1024 * 4);
-    dump_sub_host("ridx", l.il, p0, T, h_idx, (size_t) T * kPicks * 4);
-    dump_sub_host("rw", l.il, p0, T, h_w, (size_t) T * kPicks * 4);
-    dump_sub(d, "sh_out", l.il, p0, T, d.sh_out, (size_t) T * D * 4);
     // the picks by expert: the VRAM ones' rows (gathered inputs, one GEMV per matrix for all their tokens), the
     // CPU lane's entries
     Combine cm;
@@ -1570,9 +1518,6 @@ bool Model::Impl::run_moe(Layer& L0, int mi, int64_t p0, int T, const WinPlan& w
     st.cpu_experts += nslots;
     if (nrows > 0) {
         gather_rows(d.x, ga, nrows, D, d.xe, s);
-        dump_sub(d, "xe", l.il, p0, nrows, d.xe, (size_t) nrows * D * 4);
-        if (dump_s != nullptr) { std::vector<int> vmap; for (int i = 0; i < nvex; ++i) { vmap.push_back(vex[i]); vmap.push_back(vrow0[i]); vmap.push_back(vn[i]); }
-          dump_sub_host("vmap", l.il, p0, nvex, vmap.data(), vmap.size() * 4); }
         x3::MvJob j[2 * kWin * kPicks];
         int nj = 0;
         for (int i = 0; i < nvex; ++i) {
@@ -1581,16 +1526,12 @@ bool Model::Impl::run_moe(Layer& L0, int mi, int64_t p0, int T, const WinPlan& w
             j[nj++] = job(vm[1], d.xe + (size_t) vrow0[i] * D, d.xu + (size_t) vrow0[i] * g.ff, vn[i], D, g.ff);
         }
         if (!mv_n(d, j, nj, err)) return false;
-        dump_sub(d, "xg", l.il, p0, nrows, d.xg, (size_t) nrows * g.ff * 4);
-        dump_sub(d, "xu", l.il, p0, nrows, d.xu, (size_t) nrows * g.ff * 4);
         swiglu(d.xg, d.xu, nrows * g.ff, g.lim, d.xhh, s);
-        dump_sub(d, "xhh", l.il, p0, nrows, d.xhh, (size_t) nrows * g.ff * 4);
         nj = 0;
         for (int i = 0; i < nvex; ++i)
             j[nj++] = job(l.vm[(size_t) vex[i]][2], d.xhh + (size_t) vrow0[i] * g.ff, d.ed + (size_t) vrow0[i] * D,
                           vn[i], g.ff, D);
         if (!mv_n(d, j, nj, err)) return false;
-        dump_sub(d, "ed", l.il, p0, nrows, d.ed, (size_t) nrows * D * 4);
     }
     if (!ents.empty()) {
         const double tc = now_ms();
@@ -1603,16 +1544,12 @@ bool Model::Impl::run_moe(Layer& L0, int mi, int64_t p0, int T, const WinPlan& w
             for (int e = 0; e < D; ++e) o[e] += wv * y[e];
         }
         st.cpu_ms += now_ms() - tc;
-        dump_sub_host("cpu_part", l.il, p0, T, h_part, (size_t) T * D * 4);
         CK(gpu::copy_async(d.cpu_part, h_part, (size_t) T * D * 4, cudaMemcpyHostToDevice, s));
         strata::core::count_gpu_traffic(d.id, (uint64_t) T * D * 4, 0);
     }
     combine(d.ed, ents.empty() ? nullptr : d.cpu_part, d.sh_out, cm, T, D, d.moe_out, s);
-    dump_sub(d, "moe_out", l.il, p0, T, d.moe_out, (size_t) T * D * 4);
     hc_post(d.moe_out, d.h, d.f_post, d.f_comb, D, H, T, d.h2, s);
     std::swap(d.h, d.h2);
-    dump_sub(d, "h_out", l.il, p0, T, d.h, (size_t) T * H * D * 4);
-    if (dump_l != nullptr && mi == 0) dump_layer(d, d.h, l.il, p0, T);   // (post-layer residual, as the chunk path writes it)
     CK(gpu::copy_async(d.pre, d.f_pre, (size_t) T * 8 * 4, cudaMemcpyDeviceToDevice, s));
     // (h_part / h_x are written again only after the next layer's route has synchronized, which follows these)
     return true;

@@ -19,7 +19,6 @@ static bool has(const std::vector<std::pair<std::string, std::string>>& t, const
 int main() {
     using namespace strata::core;
     unset("gfx12-defaults");
-    unset("defaults");
     unset("head-mix-multi");
     // the exact extra: gfx12 only
     CHECK(has(gfx12_exact_extra_env("gfx1201"), "head-mix-multi", "1"));
@@ -30,8 +29,7 @@ int main() {
     put("gfx12-defaults", "0");
     CHECK(gfx12_exact_extra_env("gfx1201").empty());
     unset("gfx12-defaults");
-    CHECK(gfx12_exact_extra_env("gfx1201", true).empty());     // STRATA_DEFAULTS=026
-    CHECK(!gfx12_exact_extra_env("gfx1201", false).empty());
+    CHECK(!gfx12_exact_extra_env("gfx1201").empty());
     // apply: sets it, keeps a value the user set, does nothing off gfx12 or with the switch off
     apply_arch_defaults("gfx1201", false);
     CHECK(std::getenv("STRATA_HEAD_MIX_MULTI") != nullptr && std::string(std::getenv("STRATA_HEAD_MIX_MULTI")) == "1");
@@ -47,10 +45,9 @@ int main() {
     CHECK(std::getenv("STRATA_HEAD_MIX_MULTI") == nullptr);
     // the value-changing default (separate commit): gfx12 only, the same off switches, and the user's own setting wins
     unset("gfx12-defaults"); unset("select-wmma"); unset("select-alt-min-tokens");
-    CHECK(has(gfx12_value_changing_env("gfx1201", false), "select-wmma", "1"));
-    CHECK(has(gfx12_value_changing_env("gfx1201", false), "select-alt-min-tokens", "28672"));
-    CHECK(gfx12_value_changing_env("gfx1201", true).empty());
-    for (const char* other : {"gfx1100", "gfx1151", "gfx1030", "gfx906", "", "gfx12010"}) CHECK(gfx12_value_changing_env(other, false).empty());
+    CHECK(has(gfx12_value_changing_env("gfx1201"), "select-wmma", "1"));
+    CHECK(has(gfx12_value_changing_env("gfx1201"), "select-alt-min-tokens", "28672"));
+    for (const char* other : {"gfx1100", "gfx1151", "gfx1030", "gfx906", "", "gfx12010"}) CHECK(gfx12_value_changing_env(other).empty());
     apply_arch_defaults("gfx1201", false);
     CHECK(std::getenv("STRATA_SELECT_WMMA") != nullptr && std::string(std::getenv("STRATA_SELECT_WMMA")) == "1");
     CHECK(std::getenv("STRATA_SELECT_ALT_MIN_TOKENS") != nullptr && std::string(std::getenv("STRATA_SELECT_ALT_MIN_TOKENS")) == "28672");
@@ -62,14 +59,13 @@ int main() {
     apply_arch_defaults("gfx1100", false);
     CHECK(std::getenv("STRATA_SELECT_WMMA") == nullptr);
     // STRATA_MMQ_KQ (the K-quant experts' prompt products on MMQ): Linux gfx12 only, the same off switches, the user's own value wins
-    unset("gfx12-defaults"); unset("defaults"); unset("mmq-kq");
+    unset("gfx12-defaults"); unset("mmq-kq");
 #if defined(_WIN32)
-    CHECK(!has(gfx12_value_changing_env("gfx1201", false), "mmq-kq", "1"));
+    CHECK(!has(gfx12_value_changing_env("gfx1201"), "mmq-kq", "1"));
 #else
-    CHECK(has(gfx12_value_changing_env("gfx1201", false), "mmq-kq", "1"));
-    CHECK(has(gfx12_value_changing_env("gfx1200:xnack-", false), "mmq-kq", "1"));
-    for (const char* other : {"gfx1100", "gfx1151", "gfx1030", "gfx906", "", "gfx12010"}) CHECK(!has(gfx12_value_changing_env(other, false), "mmq-kq", "1"));
-    CHECK(!has(gfx12_value_changing_env("gfx1201", true), "mmq-kq", "1"));     // STRATA_DEFAULTS=026
+    CHECK(has(gfx12_value_changing_env("gfx1201"), "mmq-kq", "1"));
+    CHECK(has(gfx12_value_changing_env("gfx1200:xnack-"), "mmq-kq", "1"));
+    for (const char* other : {"gfx1100", "gfx1151", "gfx1030", "gfx906", "", "gfx12010"}) CHECK(!has(gfx12_value_changing_env(other), "mmq-kq", "1"));
     apply_arch_defaults("gfx1201", false);
     CHECK(std::getenv("STRATA_MMQ_KQ") != nullptr && std::string(std::getenv("STRATA_MMQ_KQ")) == "1");
     unset("mmq-kq"); unset("select-wmma"); unset("select-alt-min-tokens");

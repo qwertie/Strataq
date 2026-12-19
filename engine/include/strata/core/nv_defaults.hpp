@@ -35,7 +35,6 @@ namespace strata::core {
 /// STRATA_NV_KQ_DEFAULT=1).  Measured: RTX PRO 6000 prompt +26..38%, A6000 +2..11%, first-token KL 0.024 / 0.035, 61-task suite 54 vs 53.
 /// min_major / min_minor are the lowest compute capability among the visible cards.
 constexpr bool kNvKqDefaultOn = true;
-std::vector<std::pair<std::string, std::string>> nv_kq_default_env(int min_major, int min_minor, bool defaults026);
 std::vector<std::pair<std::string, std::string>> nv_kq_default_env(int min_major, int min_minor);
 /// Sets what nv_kq_default_env returns where the user has not set the variable; prints one line to stderr when it set anything.
 std::vector<std::string> apply_nv_kq_default(int min_major, int min_minor);

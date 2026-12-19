@@ -8,7 +8,6 @@
 
 #include "strata/models/qwen38/options.hpp"
 #include "strata/common/experts/layer_split.hpp"
-#include "strata/common/experts/nibble_cache.hpp"
 #include "strata/common/kernels/cpu/pool.hpp"
 #include "strata/common/kernels/rope_scaling.hpp"
 #include "strata/core/expert_cache.hpp"
@@ -255,11 +254,6 @@ public:
     /// in place of load()'s sizing of it from `st.profile` (load() then fills it as before).  Empty: load() sizes it.
     std::function<bool(GpuStage& st, std::string& err)> open_stage_pages;
     bool auto_cache = false;            ///< --expert-cache auto: the cache was sized to the free VRAM
-    /// STRATA_EXPERT_NIBBLE: the prompt chunk before load() adjusted it (an explicit --prefill N must stay N)
-    int64_t nib_chunk_asked = 0;
-    /// STRATA_EXPERT_NIBBLE: CUDA0's expert cache's converted slots (STRATA_EXPERT_NIBBLE_RECHECK hashes them again)
-    strata::core::NibbleCache nib_x;
-    std::vector<strata::core::NibbleCache> nib_st;   ///< ... and each layer-split stage's, in `stages` order
     bool reserve_adapted = false;       ///< #496: the auto sizing lowered the reserve so a small card's cache fits
     std::array<strata::core::RemoteExperts, 3> remote_experts;   ///< --expert-cache-remote: the helper GPUs' caches
     strata::core::PeerExperts peer;     ///< --peer-device: the second GPU's expert tier
@@ -334,8 +328,6 @@ private:
     int open_expert_cache(LoadState& ls);
     /// Opens each later stage's expert cache and fills it from its share of the profile.
     int open_stage_caches(LoadState& ls);
-    /// STRATA_EXPERT_NIBBLE: refuses the start unless every expert is in VRAM, then seals the expert caches.
-    int check_nibble_residency(LoadState& ls);
     /// `--layer-split auto`: checks on the live free memory that every stage can start the prompt path.
     int probe_split_start(LoadState& ls);
     /// Opens the helper GPUs' expert caches (--expert-cache-remote) and the peer GPU's expert tier (--peer-device).

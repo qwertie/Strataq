@@ -11,7 +11,7 @@ __device__ __forceinline__ float hf(uint32_t h) { return __half2float(__ushort_a
 constexpr int kKC = 64;   // K a step: two sub-blocks
 // BM rows (MT tiles of 16) x BN = NW 16 NTW weight rows per block; NW waves, each NTW column tiles of 16 and every row tile
 template <int T, bool GU, int BM, int NW, int NTW, bool X16 = false>
-__global__ void __launch_bounds__(NW * 32) set_kernel_r(const SetArgs a, int dbg) {
+__global__ void __launch_bounds__(NW * 32) set_kernel_r(const SetArgs a) {
     constexpr int NM = GU ? 2 : 1, MT = BM / 16, BN = NW * 16 * NTW, NTH = NW * 32;
     static_assert(BM % 16 == 0, "row tiles");
     __shared__ uint32_t tab[Ty<T>::TAB > 0 ? Ty<T>::TAB : 1];
@@ -90,7 +90,6 @@ __global__ void __launch_bounds__(NW * 32) set_kernel_r(const SetArgs a, int dbg
         for (int i = 0; i < MT; ++i)
 #pragma unroll
             for (int j = 0; j < NTW; ++j) acc[m][i][j] = fv8{0, 0, 0, 0, 0, 0, 0, 0};
-    uint32_t sink = 0;   // (STRATA_HIPK_DBG=1: keeps the decode's registers alive when the MMA is switched off)
 
     {
         XR R0;
@@ -126,13 +125,7 @@ __global__ void __launch_bounds__(NW * 32) set_kernel_r(const SetArgs a, int dbg
                 for (int j = 0; j < NTW; ++j) {
                     int c0_, c1_;
                     float sc;
-                    if (!(dbg & 2)) {   // STRATA_HIPK_DBG=2: no decode (the MMA path alone), =1: no MMA (the decode alone)
-                        step_dec<T, t>(cur[m][j], s, hi, tab, c0_, c1_, sc);
-                    } else {
-                        c0_ = (int) cur[m][j].w[0];
-                        c1_ = (int) cur[m][j].w[1];
-                        sc = 1.0f;
-                    }
+                    step_dec<T, t>(cur[m][j], s, hi, tab, c0_, c1_, sc);
                     const hv2 h = {(_Float16) sc, (_Float16) sc};
                     const uint2 u0 = codes4(c0_, h), u1 = codes4(c1_, h);
 #if defined(DS4_HIPK_G11)
@@ -148,7 +141,6 @@ __global__ void __launch_bounds__(NW * 32) set_kernel_r(const SetArgs a, int dbg
 #else
                     bf[m][j] = __builtin_bit_cast(hv8, make_uint4(u0.x, u0.y, u1.x, u1.y));
 #endif
-                    if (dbg & 1) sink ^= u0.x ^ u0.y ^ u1.x ^ u1.y;
                 }
 #if defined(DS4_HIPK_G11)
             const int kcol = sub * 32 + ks * 16;
@@ -157,7 +149,7 @@ __global__ void __launch_bounds__(NW * 32) set_kernel_r(const SetArgs a, int dbg
 #endif
 #pragma unroll
             for (int i = 0; i < MT; ++i) {
-                if (i * 16 < nr && !(dbg & 1)) {   // (a tile past the rows: skipped, uniform; STRATA_HIPK_DBG=1: no MMA)
+                if (i * 16 < nr) {   // (a tile past the rows: skipped, uniform)
 #if defined(DS4_HIPK_G11)
                     const hv16 af = *(const hv16*) &xs[b][i * 16 + l16][kcol];
 #pragma unroll
@@ -205,7 +197,6 @@ __global__ void __launch_bounds__(NW * 32) set_kernel_r(const SetArgs a, int dbg
                 else a.y[lr * a.ldo + col] = acc[0][i][j][q];
             }
         }
-    if (sink == 0xdeadbeefu && tid == 0) a.y[0] = 0.0f;   // (STRATA_HIPK_DBG=1 only: never true)
 }
 
 template <int T, bool GU, int BM, int NW, int NTW>
@@ -214,17 +205,14 @@ inline bool runr(const SetArgs& a, cudaStream_t s) {
     constexpr int BN = NW * 16 * NTW;
     if (N % BN != 0) return false;
     const dim3 grid((unsigned) ((a.max_rows + BM - 1) / BM), (unsigned) (N / BN), (unsigned) a.n_exp);
-    static const int dbg = strata::settings().int_or("hipk-dbg", 0);
-    // STRATA_DS4_X16=0: gate / up read the F32 rows as before (A/B)
-    static const bool x16 = strata::settings().is_on("ds4-x16", true);
     if constexpr (GU) {
-        if (x16 && a.xf16 != nullptr) {
-            set_kernel_r<T, GU, BM, NW, NTW, true><<<grid, NW * 32, 0, s>>>(a, dbg);
+        if (a.xf16 != nullptr) {
+            set_kernel_r<T, GU, BM, NW, NTW, true><<<grid, NW * 32, 0, s>>>(a);
             launches().fetch_add(1, std::memory_order_relaxed);
             return cudaPeekAtLastError() == cudaSuccess;
         }
     }
-    set_kernel_r<T, GU, BM, NW, NTW><<<grid, NW * 32, 0, s>>>(a, dbg);
+    set_kernel_r<T, GU, BM, NW, NTW><<<grid, NW * 32, 0, s>>>(a);
     launches().fetch_add(1, std::memory_order_relaxed);
     return cudaPeekAtLastError() == cudaSuccess;
 }

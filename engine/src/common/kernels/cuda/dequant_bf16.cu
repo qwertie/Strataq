@@ -6,7 +6,6 @@
 #include "strata/common/kernels/dequant_bf16.hpp"
 #include "strata/base/gpu/tc_sm75.hpp"
 #include "strata/common/kernels/iq_kernels.hpp"
-#include "strata/core/defaults_026.hpp"
 #include "strata/base/gpu/sm120_series.hpp"
 
 #include <cuda_fp16.h>
@@ -297,9 +296,7 @@ bool dequant_wide_on() {
         int major = 0, minor = 0;
         if (cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess ||
             cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev) != cudaSuccess) { (void) cudaGetLastError(); return false; }
-        // sm_80 is the 0.2.7 addition (#3779): STRATA_DEFAULTS=026 gives it the per-group kernels again, as 0.2.6 had
-        per_dev[dev] = (major == 6 && minor == 1) || (major == 8 && minor == 6) ||
-                       (major == 8 && minor == 0 && strata::sm80_default_on(-1, strata::defaults_026())) ? 2 : 1;
+        per_dev[dev] = (major == 8 && (minor == 0 || minor == 6)) ? 2 : 1;
     }
     return per_dev[dev] == 2;
 }

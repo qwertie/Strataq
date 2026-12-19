@@ -175,8 +175,7 @@ bool can_sparse_attn_use_fast(const AttnRows& a, int heads, int T, int sel_strid
                              const AttnScratch* scr);
 /// Checks whether sparse_attn_unpack and sparse_attn_unpacked can attend T queries of kKvFp4 rows (sel_stride apart)
 /// through `scr`: sparse_attn's few-query path in two parts, which ds4_model.cu's run_attention uses to decode each
-/// conversation's selected rows on their own and then attend for all of them in one launch.  False on Metal and when
-/// STRATA_DS4_ATTN_SPLIT asks for the split kernel.
+/// conversation's selected rows on their own and then attend for all of them in one launch.
 bool can_sparse_attn_unpack(int T, int sel_stride, const AttnScratch& scr);
 /// Decodes the selected kKvFp4 rows of queries t < T (a's) into scr's rows of queries t0 + t.
 void sparse_attn_unpack(const KvRows& ckv, const int* sel, int sel_stride, const AttnRows& a, int T,
@@ -264,9 +263,7 @@ void init_pre(float* pre, int T, cudaStream_t s);
 void hc_mean(const float* h, int T, int hc, int dim, float* out, long long out_stride, cudaStream_t s);
 /// out[t][i] = i for i < n, rows `stride` apart (the drafter's block rows as every query's selection).
 void iota_rows(int* out, int T, int n, int stride, cudaStream_t s);
-/// The DSpark markov head: logits[v] += E[*tok] . H[v] for v < V (E BF16 [V][R], H F16 [V][R]).
-void markov_add(float* logits, const uint16_t* E, const uint16_t* H, const int* tok, int V, int R, cudaStream_t s);
-/// The same bias with the head quantised to Q8_0 blocks of 32 (34 B a block: F16 d and 32 int8, R a multiple of 32).
+/// The DSpark markov head: logits[v] += E[*tok] . Hq[v] for v < V (E BF16 [V][R], Hq Q8_0 blocks of 32, R a multiple of 32).
 void markov_add_q8(float* logits, const uint16_t* E, const uint8_t* Hq, const int* tok, int V, int R, cudaStream_t s);
 /// The DSpark confidence: out[t] = sigmoid(w . [x[t] | E[tok[t]]]) (x rows dim floats, w F32 [dim + R]).
 void confidence(const float* x, const uint16_t* E, const int* tok, const float* w, int T, int dim, int R, float* out,

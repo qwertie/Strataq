@@ -90,8 +90,7 @@ static bool run_and_compare(cpu::ExpertPool& pool, const cpu::NativeFmt& f, std:
 
 int main(int argc, char** argv) {
     if (argc != 1 && argc != 4) return 2;
-    // its activation quantiser is the AVX one at least (act_quant_any): a CPU without AVX (Westmere) would stop on an illegal instruction
-    if (!cpu::cpu_avx1_ok()) { std::printf("pool_tasks_test: no AVX on this CPU, skipped\n"); return 0; }
+    if (!cpu::cpu_avx2_ok()) { std::printf("pool_tasks_test: no AVX2 on this CPU, skipped\n"); return 0; }
     cpu::NativeFmt f;
     std::vector<uint8_t> blob;
     if (!make_native_expert(argc == 4 ? std::atoi(argv[1]) : GGML_TYPE_Q4_0,

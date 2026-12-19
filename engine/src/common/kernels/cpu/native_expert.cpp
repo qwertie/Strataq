@@ -6,9 +6,7 @@
 #include "strata/common/kernels/cpu/expert.hpp"
 #include "strata/common/kernels/cpu/iq_avx512.hpp"
 #include "strata/common/kernels/cpu/iq_avx2.hpp"
-#include "strata/common/kernels/cpu/iq_avx1.hpp"
 #include "strata/common/kernels/cpu/q8f.hpp"
-#include "strata/common/kernels/cpu/kq_avx2.hpp"
 #include "strata/common/kernels/cpu/nvfp4_avx2.hpp"
 #include "strata/common/kernels/cpu/nvfp4_avx512.hpp"
 #include "strata/common/kernels/cpu/expert_layout.hpp"
@@ -126,12 +124,6 @@ void init_once() {
 
 bool native_experts_available() noexcept { return true; }
 
-// The "is this format handled by that kernel" question, answered here and not next to the kernels: kq_avx2.cpp is
-// compiled for AVX2, and native_down_rows asks it on every CPU before it has checked what the CPU can run.  A
-// function in a wide-ISA file may use that ISA anywhere in its body, so an answer that is only a comparison must not
-// come from one (#795).
-bool kq256_supported(int type) noexcept { return type == 7 || type == 8; }
-
 namespace {
 /// Selects Q8F for native projections that have vector rows; older CPUs keep ggml's dot kernels.
 int get_act_type(int type, int64_t n, ggml_type vec_dot_type);
@@ -202,94 +194,6 @@ bool q8k_avx2(int type) {
     static const bool on = cpu_avx2_ok() && !strata::settings().is_on("no-q8k-avx2", false);
     return on && type == (int) GGML_TYPE_Q8_K;
 }
-// the older CPUs' copy (iq_avx1.cpp): byte-identical like the AVX-2 one, and only where AVX2 is absent (same
-// policy as STRATA_NO_IQ128; STRATA_NO_Q8K_AVX1=1 keeps ggml's scalar reference on those CPUs).
-bool q8k_avx1(int type) {
-    static const bool on = !cpu_avx2_ok() && cpu_avx1_ok() && !strata::settings().is_on("no-q8k-avx1", false);
-    return on && type == (int) GGML_TYPE_Q8_K;
-}
-}  // namespace
-
-// STRATA_ACT_DUMP=<prefix> (research, off by default): the second moments of the vectors that enter the CPU experts, in the
-// basis the experts use (after the Hadamard rotation of a folded layer): per layer the gate/up input (the token's hidden
-// state, once per token) and the down input (the SwiGLU output, once per routed expert).  STRATA_ACT_DUMP_LAYERS=10,20 picks
-// the layers (default none), STRATA_ACT_DUMP_COV=1 adds the full covariance.  Files <prefix>_L<l>_<gu|dn>.bin: int64 n,
-// int64 count, double sum x^2 [n], (double sum x x^T [n*n]); rewritten every 2000 records and at exit.
-namespace {
-struct ActAcc {
-    int64_t n = 0, count = 0;
-    std::vector<double> sq, cov;
-};
-struct ActDump {
-    bool on = false, cov = false;
-    std::string prefix;
-    std::vector<int> layers;
-    std::map<std::pair<int, int>, ActAcc> acc;
-    std::mutex mu;
-    int64_t records = 0;
-    ActDump() {
-        const char* p = strata::settings().text("act-dump");
-        if (p == nullptr) return;
-        prefix = p;
-        cov = strata::settings().is_on("act-dump-cov", false);
-        if (const char* l = strata::settings().text("act-dump-layers")) {
-            std::string s(l);
-            size_t at = 0;
-            while (at < s.size()) {
-                layers.push_back(std::atoi(s.c_str() + at));
-                const size_t c = s.find(',', at);
-                if (c == std::string::npos) break;
-                at = c + 1;
-            }
-        }
-        on = !layers.empty();
-        if (on) std::atexit([] { act_dump_flush(); });
-    }
-    static void act_dump_flush();
-};
-ActDump& act_dump() {
-    static ActDump* d = new ActDump;   // never destroyed: the atexit flush must still find it
-    return *d;
-}
-void ActDump::act_dump_flush() {
-    ActDump& d = act_dump();
-    std::lock_guard<std::mutex> lk(d.mu);
-    for (auto& kv : d.acc) {
-        const std::string path = d.prefix + "_L" + std::to_string(kv.first.first) + (kv.first.second ? "_dn.bin" : "_gu.bin");
-        FILE* f = std::fopen((path + ".tmp").c_str(), "wb");
-        if (!f) continue;
-        std::fwrite(&kv.second.n, 8, 1, f);
-        std::fwrite(&kv.second.count, 8, 1, f);
-        std::fwrite(kv.second.sq.data(), 8, kv.second.sq.size(), f);
-        if (!kv.second.cov.empty()) std::fwrite(kv.second.cov.data(), 8, kv.second.cov.size(), f);
-        std::fclose(f);
-        std::rename((path + ".tmp").c_str(), path.c_str());
-    }
-}
-void act_dump_record(int layer, int kind, const float* v, int64_t n) {
-    ActDump& d = act_dump();
-    if (std::find(d.layers.begin(), d.layers.end(), layer) == d.layers.end()) return;
-    std::lock_guard<std::mutex> lk(d.mu);
-    ActAcc& a = d.acc[{layer, kind}];
-    if (a.n == 0) {
-        a.n = n;
-        a.sq.assign((size_t) n, 0.0);
-        if (d.cov) a.cov.assign((size_t) n * (size_t) n, 0.0);
-    }
-    for (int64_t i = 0; i < n; ++i) a.sq[(size_t) i] += (double) v[i] * v[i];
-    if (d.cov)
-        for (int64_t i = 0; i < n; ++i) {
-            double* row = a.cov.data() + (size_t) i * (size_t) n;
-            const double vi = v[i];
-            for (int64_t j = 0; j < n; ++j) row[j] += vi * v[j];
-        }
-    ++a.count;
-    if (++d.records % (d.cov ? 400000 : 2000) == 0) {
-        d.mu.unlock();
-        ActDump::act_dump_flush();
-        d.mu.lock();
-    }
-}
 }  // namespace
 
 void native_quant_act(const NativeFmt& f, const float* x, void* dst) {
@@ -299,13 +203,11 @@ void native_quant_act(const NativeFmt& f, const float* x, void* dst) {
         hadamard_rotate(tmp.data(), (int) f.n_embd, f.had_block, f.gu_signs);
         x = tmp.data();
     }
-    if (act_dump().on) act_dump_record(f.layer, 0, x, f.n_embd);
     if (f.gu_act == kQ8fAct) {
         q8f_quant_q8_1(x, (int) f.n_embd, dst);
         return;
     }
     if (q8k_avx2(f.gu_act)) { q8k_quant_avx2(x, dst, f.n_embd); return; }
-    if (q8k_avx1(f.gu_act)) { q8k_quant_avx1(x, dst, f.n_embd); return; }
     traits(f.gu_act)->from_float(x, dst, f.n_embd);
 }
 
@@ -316,13 +218,11 @@ void native_quant_h(const NativeFmt& f, const float* h, void* dst) {
         hadamard_rotate(tmp.data(), (int) f.n_ff, f.had_block, f.d_signs);
         h = tmp.data();
     }
-    if (act_dump().on) act_dump_record(f.layer, 1, h, f.n_ff);
     if (f.d_act == kQ8fAct) {
         q8f_quant_q8_1(h, (int) f.n_ff, dst);
         return;
     }
     if (q8k_avx2(f.d_act)) { q8k_quant_avx2(h, dst, f.n_ff); return; }
-    if (q8k_avx1(f.d_act)) { q8k_quant_avx1(h, dst, f.n_ff); return; }
     traits(f.d_act)->from_float(h, dst, f.n_ff);
 }
 
@@ -345,19 +245,6 @@ void native_gu_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* co
     // a block once for all the tokens and give each token the same bits whatever the group (no #152 rule needed).
     if (tq_rows_own(f.gu_type)) {
         tq_gu_rows(tq_isa(), f.gu_type, blob, f.gu_row, f.up_off, (int) f.n_embd, act, nt, ff, r0, r1);
-        return;
-    }
-    // The older-CPU tier (STRATA_ISA_FLOOR=avx builds): without it every expert on such a CPU runs on ggml-cpu's
-    // scalar _generic dots.  Only where AVX2 is absent (with AVX2 the i-quants take the Q8F rows above).
-    // iq_avx1.cpp is compiled for AVX and gated on cpu_avx1_ok().  Measured on an E5-2470 v2 (iq_avx1_parity
-    // --bench): 1.2-3.1x ggml's dot from two tokens on, at one token ggml's auto-vectorized generic loop matches the
-    // 128-bit kernel - so the #152 mt_min rule, and STRATA_IQ_MT_MIN=1 takes the kernel for one token too (its rows
-    // are then independent of the drafting: iq_avx1_parity checks every width bit for bit).
-    static const bool avx1 = !cpu_avx2_ok() && cpu_avx1_ok() && !strata::settings().is_on("no-iq128", false);
-    const int mt_min = get_mt_min();
-    if (avx1 && nt >= mt_min && iq128_supported(f.gu_type) &&
-        (Arithmetic == NativeArithmetic::Default || mt_min <= 1)) {
-        iq128_gu_rows(f.gu_type, blob, f.gu_row, f.up_off, (int) f.n_embd, act, nt, ff, r0, r1);
         return;
     }
     const int n = (int) f.n_embd;
@@ -411,16 +298,8 @@ void native_down_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* 
     // instead of once per token; ggml-cpu's dot is single-token.  STRATA_NO_IQ4NL falls back to it.
     static const bool iq4nl_mt = !strata::settings().is_on("no-iq4nl", false);
     const int mt_min = get_mt_min();
-    static const bool kq = strata::settings().is_on("kq256", false);
-    // Both multi-token kernels below are /arch:AVX2 translation units (kq_avx2.cpp and iq_avx2.cpp), so a CPU
-    // without AVX2 has to reach ggml-cpu's vec_dot instead.
     if (tq_rows_own(f.d_type)) {   // the trellis types, as in native_gu_rows
         tq_rows(tq_isa(), f.d_type, blob + f.down_off, f.d_row, (int) f.n_ff, hq, nt, out, r0, r1);
-        return;
-    }
-    if (cpu_avx2_ok() && kq && nt >= 2 && (f.d_type == 7 || f.d_type == 8) &&
-        (Arithmetic == NativeArithmetic::Default || (ggml_cpu_has_avx2() && ggml_cpu_has_fma()))) {   // Q5_1 / Q8_0 down: bit-exact, any group size
-        kq256_rows(f.d_type, blob + f.down_off, f.d_row, (int) f.n_ff, hq, nt, out, r0, r1);
         return;
     }
     // 0.2.12: Q5_0 down rows (ggml-cpu's dot, once a token) in 512-bit lanes, the same bits (q50_512_ok checks that on first use): the weights
@@ -442,12 +321,6 @@ void native_down_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* 
             return;
         }
 #endif
-    }
-    // the older-CPU tier: IQ4_NL and Q2_0 down rows in 128-bit (ggml-cpu's dots for both are scalar here)
-    static const bool avx1 = !cpu_avx2_ok() && cpu_avx1_ok() && !strata::settings().is_on("no-iq128", false);
-    if (avx1 && iq128_down_supported(f.d_type)) {
-        iq128_down_rows(f.d_type, blob + f.down_off, f.d_row, (int) f.n_ff, hq, nt, out, r0, r1);
-        return;
     }
     const int n = (int) f.n_ff;
     float sd = 1.f;                                   // NVFP4: the expert's s_down (see native_gu_rows)

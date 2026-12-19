@@ -2,7 +2,6 @@
 // and model_split.cpp share.
 #pragma once
 
-#include "strata/common/kernels/expert_nibble.hpp"
 #include "strata/models/qwen38/model.hpp"
 
 #include <cstdint>
@@ -12,7 +11,6 @@
 #include <vector>
 
 namespace strata::qwen38 {
-namespace nib = strata::core::nibble;
 
 /// What one of Model::load's phases finds and a later one uses; it lives while load() runs.
 struct Model::LoadState {
@@ -54,8 +52,6 @@ struct Model::LoadState {
 double probe_pcie_h2d_gbps(std::string* samples = nullptr);
 /// Gets the PCIe share of the missed experts for a link measured at `gbps` GB/s, from `base`, the share of an x16 link.
 double pcie_frac_for_gbps(double gbps, double base);
-/// Gets the largest slot an expert cache can hold for this pack.
-uint64_t nibble_max_slot_bytes();
 /// Prints the cards' free and total memory and the other programs that hold some, after a failure to start for lack of
 /// GPU memory.
 void print_startup_gpu_report(const std::vector<int>& devices);

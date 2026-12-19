@@ -32,25 +32,33 @@ inline double pcie_share_for(double link, double r, double ceiling, bool k_rule)
     return std::min(ceiling, std::max(0.10, std::round(raw * 20.0) / 20.0));
 }
 
+/// The decode miss split's start value (the share of a native pack's missing experts the CPU pool takes) when
+/// --pcie-frac is not given: NVFP4 packs 0.25, other native packs 0.55 (the x16 share), and 0.15 on gfx12 unless
+/// STRATA_PCIE_FRAC_DEFAULT=old; a canonical pack 0.2.
+inline double pcie_start_frac(bool nvfp4_pack, bool native_pack, bool gfx12_default, bool pf_old) {
+    if (nvfp4_pack) return 0.25;
+    if (!native_pack) return 0.2;
+    return gfx12_default && !pf_old ? 0.15 : 0.55;
+}
+
 /// Does PcieAuto also refine a layer split's shares?  `choice` is STRATA_PCIE_AUTO_SPLIT as a Settings::tri choice (1 on,
 /// 0 off, -1 unset): a set switch wins either way.  Unset: on for a discrete CUDA card (2 x RTX PRO 6000, 12 GB per card:
-/// +12% decode), off on HIP (opt-in; measured on 2 x R9700 with mixed results), off on an integrated GPU and under the
-/// master switch 026.
-inline bool pcie_auto_split_default(bool hip_build, bool discrete, bool v026, int choice) {
-    return choice >= 0 ? choice != 0 : !hip_build && discrete && !v026;
+/// +12% decode), off on HIP (opt-in; measured on 2 x R9700 with mixed results), off on an integrated GPU.
+inline bool pcie_auto_split_default(bool hip_build, bool discrete, int choice) {
+    return choice >= 0 ? choice != 0 : !hip_build && discrete;
 }
 
 /// The pool-rate factor on?  STRATA_PCIE_K_RULE as a Settings::tri choice wins when set; unset: on for a discrete card,
-/// off for an integrated GPU (its "link" is the shared memory, not PCIe) and under the master switch 026.
-inline bool pcie_k_rule_default(bool discrete, bool v026, int choice) {
-    return choice >= 0 ? choice != 0 : discrete && !v026;
+/// off for an integrated GPU (its "link" is the shared memory, not PCIe).
+inline bool pcie_k_rule_default(bool discrete, int choice) {
+    return choice >= 0 ? choice != 0 : discrete;
 }
 
 /// The ceiling.  `share` is the number STRATA_PCIE_SHARE_MAX, negative when unset; a set one wins (clamped 0.10..1.0);
 /// unset: 0.95 on a discrete card, 0.60 otherwise.
-inline double pcie_share_ceiling(bool discrete, bool v026, double share) {
+inline double pcie_share_ceiling(bool discrete, double share) {
     if (share >= 0) return std::min(1.0, std::max(0.10, share));
-    return discrete && !v026 ? kPcieCeilingFollow : kPcieCeilingShipped;
+    return discrete ? kPcieCeilingFollow : kPcieCeilingShipped;
 }
 
 }  // namespace strata

@@ -9,7 +9,6 @@
 // so the product keeps ~2^-22), D[entry][weight row] in F32: a lane holds the entries 8 kg .. 8 kg + 7 of its row, so the
 // block scale d is the lane's own.  Lane l = r + 16 kg owns row r and the 16 steps 16 kg .. 16 kg + 15 of every block, whose
 // 15-bit states are one 128-bit window of the stream.  Elsewhere the same lane mapping in plain FMAs.
-#include "strata/base/settings.hpp"
 #include "ds4_launch.h"   // strata_ds4_launch
 #include "ds4_iq.cuh"
 
@@ -129,40 +128,10 @@ struct ActF16 {   // F16 rows: entry m = row rows[m] (ld halves a row)
     }
 };
 
-// ---------------------------------------------------------------- the stream window by 32-bit loads
-// The same 128-bit window as stream_window, from aligned 32-bit loads (a record is 2 + 4 K bytes: its scale, then the stream, at
-// any 2-byte alignment): the array starts at the 4-byte floor of the record, the stream at bit 16 or 32 of it.  Loads past the
-// end of the record are skipped (the window bits above what a lane needs are junk anyway).
-template <int K>
-__device__ __forceinline__ void stream_window_u32(const uint8_t* rec, int kg, uint64_t& lo, uint64_t& hi) {
-    constexpr int bsz = 2 + 4 * K;
-    const uintptr_t ad = (uintptr_t) rec;
-    const uint32_t* pa = (const uint32_t*) (ad & ~(uintptr_t) 3);
-    const int off = 16 + 8 * (int) (ad & 3);                    // the stream's first bit in the array: 16 or 32
-    const int start = off + (kg ? 0 : 16 * K);
-    const int w0 = start >> 5, s = start & 31;
-    const int nwords = (int) (((ad & 3) + bsz + 3) >> 2);       // words that hold the record
-    uint32_t v[5];
-#pragma unroll
-    for (int i = 0; i < 5; ++i) v[i] = (w0 + i < nwords) ? pa[w0 + i] : 0u;
-    uint32_t r[4];
-#pragma unroll
-    for (int i = 0; i < 4; ++i) r[i] = (uint32_t) ((((uint64_t) v[i + 1] << 32) | v[i]) >> s);
-    lo = ((uint64_t) r[1] << 32) | r[0];
-    hi = ((uint64_t) r[3] << 32) | r[2];
-    if (!kg) {   // the upper half [16 K, 32 K) of the stream (16 K >= 64 bits); the bits past its end wrap to the stream's start
-        hi &= (1ull << (16 * K - 64)) - 1ull;
-        const uint32_t first = off == 16 ? (pa[0] >> 16) : pa[1];
-        const uint64_t wrap = (uint64_t) first & ((1ull << (15 - K)) - 1ull);
-        const int p = 16 * K - 64;
-        hi |= wrap << p;
-    }
-}
-
 // ---------------------------------------------------------------- NM 16-row tiles (matrices sharing the activations) over up to 16 entries
 // acc_out[mi][i] (i < 8) = D[entry 8 kg + i][row r] of matrix mi's tile: sum over the row's k values of x_entry * w, k % 128 == 0.
 // wrows[mi]: the tile's row r (this lane's) of matrix mi in the blob; nblk blocks.  The activation fragments are made once for all NM.
-template <int K, bool COMPUTED, int NM, bool WORDS, class Act>
+template <int K, bool COMPUTED, int NM, class Act>
 __device__ __forceinline__ void tile_dot(const uint8_t* const* wrows, int nblk, const uint32_t* lut, const Act& act, int ne,
                                          float (*acc_out)[8]) {
     constexpr int bsz = 2 + 4 * K;
@@ -180,8 +149,7 @@ __device__ __forceinline__ void tile_dot(const uint8_t* const* wrows, int nblk, 
         for (int mi = 0; mi < NM; ++mi) {
             const uint8_t* rec = wrows[mi] + (size_t) b * bsz;
             d[mi] = half_bits_f(*(const uint16_t*) rec);
-            if (WORDS) stream_window_u32<K>(rec, kg, lo[mi], hi[mi]);
-            else stream_window<K>(rec, kg, lo[mi], hi[mi]);
+            stream_window<K>(rec, kg, lo[mi], hi[mi]);
         }
 #if defined(DS4_TQ_WMMA)
         float8_t acc[NM];
@@ -319,7 +287,7 @@ __device__ __forceinline__ bool group_of(const Args& a, int grp, const uint8_t*&
 }
 
 // grid (n_ff / 64, groups): a wave = a 16-row tile of the gate and of the up of the group's expert, 16 entries a pass
-template <int K, bool COMPUTED, bool WORDS>
+template <int K, bool COMPUTED>
 __global__ void __launch_bounds__(kThreads) gate_up_kernel(const Args a) {
     __shared__ uint32_t lut[COMPUTED ? 1 : 2048];
     __shared__ int ent[kMaxEnt], xr[kMaxEnt];
@@ -346,7 +314,7 @@ __global__ void __launch_bounds__(kThreads) gate_up_kernel(const Args a) {
         const ActQ8 act{a.xq, a.xd, xr, a.n_embd};
         const uint8_t* wr[2] = {g, u};
         float gu[2][8];
-        tile_dot<K, COMPUTED, 2, WORDS>(wr, a.n_embd / 128, lut, act, ne, gu);
+        tile_dot<K, COMPUTED, 2>(wr, a.n_embd / 128, lut, act, ne, gu);
 #pragma unroll
         for (int i = 0; i < 8; ++i) {
             const int m = 8 * kg + i;
@@ -356,7 +324,7 @@ __global__ void __launch_bounds__(kThreads) gate_up_kernel(const Args a) {
 }
 
 // grid (n_embd / 64, groups): the down's tile of a wave against the entries' int8 h
-template <int K, bool COMPUTED, bool WORDS>
+template <int K, bool COMPUTED>
 __global__ void __launch_bounds__(kThreads) down_kernel(const Args a) {
     __shared__ uint32_t lut[COMPUTED ? 1 : 2048];
     __shared__ int ent[kMaxEnt];
@@ -378,7 +346,7 @@ __global__ void __launch_bounds__(kThreads) down_kernel(const Args a) {
         const ActQ8 act{a.hq, a.hd, ent, a.n_ff};
         const uint8_t* wr[1] = {d};
         float dd[1][8];
-        tile_dot<K, COMPUTED, 1, WORDS>(wr, a.n_ff / 128, lut, act, ne, dd);
+        tile_dot<K, COMPUTED, 1>(wr, a.n_ff / 128, lut, act, ne, dd);
 #pragma unroll
         for (int i = 0; i < 8; ++i) {
             const int m = 8 * kg + i;
@@ -391,7 +359,7 @@ __global__ void __launch_bounds__(kThreads) down_kernel(const Args a) {
 // grid (n_ff / 64, chunks of 16 rows, n_exp): expert e = blockIdx.z owns the sorted rows [bounds[e], bounds[e + 1]); local
 // row = sorted row - row0.  gate / up: F32 x[idx[local]] (ldx) -> F16 swiglu h[local * ldo + c]; down: F16 xh[local] (ldx) ->
 // F32 y[local * ldo + c].
-template <int K, bool COMPUTED, bool GATE_UP, bool WORDS>
+template <int K, bool COMPUTED, bool GATE_UP>
 __global__ void __launch_bounds__(kThreads) set_kernel(const SetArgs a) {
     __shared__ uint32_t lut[COMPUTED ? 1 : 2048];
     __shared__ int rowsel[kMaxEnt];
@@ -414,11 +382,11 @@ __global__ void __launch_bounds__(kThreads) set_kernel(const SetArgs a) {
     if (GATE_UP) {
         const ActF32 act{a.xf, rowsel, (size_t) a.ldx};
         const uint8_t* wr[2] = {blob + a.tr[0] + (size_t) row * rb, blob + a.tr[1] + (size_t) row * rb};
-        tile_dot<K, COMPUTED, 2, WORDS>(wr, Kin / 128, lut, act, ne, res);
+        tile_dot<K, COMPUTED, 2>(wr, Kin / 128, lut, act, ne, res);
     } else {
         const ActF16 act{a.xh, rowsel, (size_t) a.ldx};
         const uint8_t* wr[1] = {blob + a.tr[2] + (size_t) row * rb};
-        tile_dot<K, COMPUTED, 1, WORDS>(wr, Kin / 128, lut, act, ne, res);
+        tile_dot<K, COMPUTED, 1>(wr, Kin / 128, lut, act, ne, res);
     }
     const int kgl = threadIdx.x >> 4 & 1;
 #pragma unroll
@@ -433,7 +401,7 @@ __global__ void __launch_bounds__(kThreads) set_kernel(const SetArgs a) {
 
 // ---------------------------------------------------------------- GEMV jobs
 // grid (n / 64): y[c * ycs + r] = alpha (row r . x_c) + bias[r] for ncol (<= 16) int8 activation columns
-template <int K, bool COMPUTED, bool WORDS>
+template <int K, bool COMPUTED>
 __global__ void __launch_bounds__(kThreads) mv_kernel(const MvJob j) {
     __shared__ uint32_t lut[COMPUTED ? 1 : 2048];
     __shared__ int cols[kMaxEnt];
@@ -447,7 +415,7 @@ __global__ void __launch_bounds__(kThreads) mv_kernel(const MvJob j) {
     const ActQ8 act{j.xq, j.xd, cols, j.k};
     const uint8_t* wr[1] = {j.w + (size_t) row * j.ld};
     float accm[1][8];
-    tile_dot<K, COMPUTED, 1, WORDS>(wr, j.k / 128, lut, act, j.ncol, accm);
+    tile_dot<K, COMPUTED, 1>(wr, j.k / 128, lut, act, j.ncol, accm);
 #pragma unroll
     for (int i = 0; i < 8; ++i) {
         const int m = 8 * kg + i;
@@ -467,13 +435,6 @@ __global__ void __launch_bounds__(kThreads) mv_kernel(const MvJob j) {
         default: return false;                      \
     }
 
-// 32-bit stream loads (STRATA_DS4_TQ_WORDS=1) or the 16-bit ones (default)
-bool use_words() {
-    // (no gain measured on the R9700: 13.8 vs 14.2 ms a token)
-    static const bool on = strata::settings().is_on("ds4-tq-words", false);
-    return on;
-}
-
 bool bad(const char* what) {
     std::fprintf(stderr, "error: ds4 tq: %s\n", what);
     return false;
@@ -481,42 +442,38 @@ bool bad(const char* what) {
 }  // namespace
 
 bool gate_up(const Args& a, int groups, int ne_max, cudaStream_t s) {
-    const bool w = use_words();
     (void) ne_max;
     if (a.n_embd % 128 != 0 || a.n_ff % (kWaves * kTileRows) != 0) return bad("gate_up: geometry not covered");
     const dim3 grid((unsigned) (a.n_ff / (kWaves * kTileRows)), (unsigned) groups);
-#define GU_(K, C) { if (w) strata_ds4_launch(gate_up_kernel<K, C, true>, grid, kThreads, 0, s, a); else strata_ds4_launch(gate_up_kernel<K, C, false>, grid, kThreads, 0, s, a); }
+#define GU_(K, C) strata_ds4_launch(gate_up_kernel<K, C>, grid, kThreads, 0, s, a)
     DS4_TQ_SWITCH(a.tg, GU_)
 #undef GU_
     return true;
 }
 
 bool down(const Args& a, int groups, int ne_max, cudaStream_t s) {
-    const bool w = use_words();
     (void) ne_max;
     if (a.n_ff % 128 != 0 || a.n_embd % (kWaves * kTileRows) != 0) return bad("down: geometry not covered");
     const dim3 grid((unsigned) (a.n_embd / (kWaves * kTileRows)), (unsigned) groups);
-#define DN_(K, C) { if (w) strata_ds4_launch(down_kernel<K, C, true>, grid, kThreads, 0, s, a); else strata_ds4_launch(down_kernel<K, C, false>, grid, kThreads, 0, s, a); }
+#define DN_(K, C) strata_ds4_launch(down_kernel<K, C>, grid, kThreads, 0, s, a)
     DS4_TQ_SWITCH(a.td, DN_)
 #undef DN_
     return true;
 }
 
 bool set_gate_up(const SetArgs& a, cudaStream_t s) {
-    const bool w = use_words();
     if (a.n_embd % 128 != 0 || a.n_ff % (kWaves * kTileRows) != 0) return bad("set_gate_up: geometry not covered");
     const dim3 grid((unsigned) (a.n_ff / (kWaves * kTileRows)), (unsigned) ((a.max_rows + kMaxEnt - 1) / kMaxEnt), (unsigned) a.n_exp);
-#define SG_(K, C) { if (w) strata_ds4_launch(set_kernel<K, C, true, true>, grid, kThreads, 0, s, a); else strata_ds4_launch(set_kernel<K, C, true, false>, grid, kThreads, 0, s, a); }
+#define SG_(K, C) strata_ds4_launch(set_kernel<K, C, true>, grid, kThreads, 0, s, a)
     DS4_TQ_SWITCH(a.tg, SG_)
 #undef SG_
     return true;
 }
 
 bool set_down(const SetArgs& a, cudaStream_t s) {
-    const bool w = use_words();
     if (a.n_ff % 128 != 0 || a.n_embd % (kWaves * kTileRows) != 0) return bad("set_down: geometry not covered");
     const dim3 grid((unsigned) (a.n_embd / (kWaves * kTileRows)), (unsigned) ((a.max_rows + kMaxEnt - 1) / kMaxEnt), (unsigned) a.n_exp);
-#define SD_(K, C) { if (w) strata_ds4_launch(set_kernel<K, C, false, true>, grid, kThreads, 0, s, a); else strata_ds4_launch(set_kernel<K, C, false, false>, grid, kThreads, 0, s, a); }
+#define SD_(K, C) strata_ds4_launch(set_kernel<K, C, false>, grid, kThreads, 0, s, a)
     DS4_TQ_SWITCH(a.td, SD_)
 #undef SD_
     return true;
@@ -525,10 +482,9 @@ bool set_down(const SetArgs& a, cudaStream_t s) {
 bool mv(const MvJob* jobs, int n, cudaStream_t s) {
     for (int i = 0; i < n; ++i) {
         const MvJob& j = jobs[i];
-        const bool w = use_words();
         if (j.k % 128 != 0 || j.n % kTileRows != 0 || j.ncol < 1 || j.ncol > kMaxEnt) return bad("mv: geometry not covered");
         const dim3 grid((unsigned) ((j.n + kWaves * kTileRows - 1) / (kWaves * kTileRows)));
-#define MV_(K, C) { if (w) strata_ds4_launch(mv_kernel<K, C, true>, grid, kThreads, 0, s, j); else strata_ds4_launch(mv_kernel<K, C, false>, grid, kThreads, 0, s, j); }
+#define MV_(K, C) strata_ds4_launch(mv_kernel<K, C>, grid, kThreads, 0, s, j)
         DS4_TQ_SWITCH(j.type, MV_)
 #undef MV_
     }

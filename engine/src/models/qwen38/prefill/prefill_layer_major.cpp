@@ -111,16 +111,6 @@ int64_t Prefill::lm_prepare(int64_t n, std::string& why, int64_t cap) {
     if (embd_rows != nullptr) { why = "an image prompt"; return 0; }
     if (stop_at_chunk) { why = "a batch read that yields at chunk boundaries"; return 0; }
     if (force_chunk_ > 0) { why = "a --prefill-pipe plan sets the chunks of this read"; return 0; }   // (left set for run_impl)
-#if STRATA_EXPERT_NIBBLE_BUILT   // the 4-bit expert slots (STRATA_EXPERT_NIBBLE) are gathered for MMQ only by run_impl
-    for (int64_t l = 0; l < g.n_layers; ++l)
-        if (core::nibble::layer(l).on) { why = "STRATA_EXPERT_NIBBLE (the experts are 4-bit slots)"; return 0; }
-#endif
-    // run_impl's debug hooks on the routing and the rows have no layer-major form
-    if (strata::settings().text("dbg-feat") || strata::settings().text("dbg-route-override") ||
-        strata::settings().text("prefill-dump-r-all")) {
-        why = "a routing or row debug dump";
-        return 0;
-    }
     const MmqPlan& mp = mmq_plan();
     if ((int64_t) mp.layer.size() < g.n_layers) { why = "the expert plan has fewer layers than the model"; return 0; }
     // each layer's experts on MMQ, or (port, 2026-10-24) on run_impl's FP16 path; the buffers each one needs
@@ -137,7 +127,6 @@ int64_t Prefill::lm_prepare(int64_t n, std::string& why, int64_t cap) {
     {
         const strata::kernels::cpu::ExpertLayout& lay = strata::kernels::cpu::expert_layout();
         for (int64_t l = 0; l < g.n_layers; ++l) {
-            if (l < (int64_t) mp.wmma_only.size() && mp.wmma_only[(size_t) l]) { why = "a layer needs the WMMA tiles"; return 0; }
             if (!lay.native) continue;
             const auto& f = lay.fmt[(size_t) l];
             if (f.had_gu || f.had_d) { why = "an APR (Hadamard-folded) layer"; return 0; }
@@ -873,20 +862,6 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
                     // ---- the final rows of this sub-chunk: reported in order, as run_impl's chunks are
                     stats_.tokens += T;
                     ++stats_.chunks;
-                    // debug: run_impl's dump format
-                    if (const char* dump = strata::settings().text("prefill-dump-r")) {
-                        gpu::synchronize_stream(cs);
-                        if (std::FILE* f = std::fopen(dump, c0 == 0 ? "wb" : "ab")) {
-                            std::vector<float> row((size_t) D);
-                            for (int64_t t = (64 - p0 % 64) % 64; t < T; t += 64) {
-                                gpu::copy(row.data(), m.R + t * D, (size_t) D * 4, cudaMemcpyDeviceToHost);
-                                const int64_t pos = p0 + t;
-                                std::fwrite(&pos, sizeof pos, 1, f);
-                                std::fwrite(row.data(), 4, row.size(), f);
-                            }
-                            std::fclose(f);
-                        }
-                    }
                     if (on_chunk || on_stage_chunk) {
                         if (gpu::synchronize_stream(cs) != cudaSuccess) {
                             err = std::string("prefill: ") + cudaGetErrorString(cudaGetLastError());
@@ -1293,6 +1268,6 @@ bool Prefill::is_layer_major_on() const {
 #endif
     // layer-major prefill: STRATA_PREFILL_LAYER_MAJOR=1 / 0 win; unset, it is off everywhere (sm120_series.hpp prefill_layer_major_default: a layer split
     // reads 32K prompts 37-55% sooner chunk-major, owner's yes 2026-11-02; the single-card small-cache rule sets the variable itself)
-    return impl_ && strata::prefill_layer_major_resolve(lm_env_choice(), lm_hip, stage_count(), strata::defaults_026());
+    return impl_ && strata::prefill_layer_major_resolve(lm_env_choice(), lm_hip, stage_count());
 }
 }  // namespace strata::prefill

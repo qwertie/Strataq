@@ -16,10 +16,8 @@
 #include "strata/common/state/conversation_file.hpp"
 #include "strata/common/state/conversation_memory.hpp"
 #include "strata/common/kernels/coupled_draft.hpp"
-#include "strata/common/kernels/expert_nibble.hpp"
 #include "strata/common/experts/auto_cache.hpp"
 #include "strata/base/gpu/gpu_report.hpp"
-#include "strata/core/defaults_026.hpp"
 #include "strata/models/qwen38/ple_residency.hpp"
 #include "strata/models/qwen38/stage_reserve.hpp"
 #include "strata/core/expert_source.hpp"
@@ -138,7 +136,7 @@ int Model::load() {
                              &Model::create_stages, &Model::load_expert_profile, &Model::place_layer_split,
                              &Model::load_late_weights, &Model::create_sessions, &Model::load_drafter_and_head,
                              &Model::open_expert_source, &Model::start_cpu_pool, &Model::size_expert_cache,
-                             &Model::open_expert_cache, &Model::open_stage_caches, &Model::check_nibble_residency,
+                             &Model::open_expert_cache, &Model::open_stage_caches,
                              &Model::probe_split_start, &Model::open_remote_experts, &Model::wire_expert_paths})
         if (const int status = (this->*phase)(ls); status != 0)
             return status;
@@ -561,32 +559,11 @@ int Model::apply_options(LoadState& ls) {
     // ... and nothing runs on a CPU without AVX2: every CPU expert kernel is AVX2 at least (the AVX-512 ones are
     // chosen above it), and so is ggml-cpu in the release build, which the native pack's layout load initializes
     // next.  Refused here, by name, rather than an illegal instruction in the first expert.
-    // The experimental older-CPU build (STRATA_ISA_FLOOR=avx|none, compiled on that PC; #394 #595 #623) has ggml-cpu
-    // for that floor, so a native pack's experts run there on ggml-cpu (every AVX2 kernel is behind cpu_avx2_ok).
-    const char* isa_floor = strata::kernels::cpu::isa_floor_build();
-    if (!strata::kernels::cpu::cpu_avx2_ok() && isa_floor[0] == '\0') {
+    if (!strata::kernels::cpu::cpu_avx2_ok()) {
         std::fprintf(stderr, "error: strata generate: this CPU (%s) does not support AVX2 with FMA and F16C, which this engine's "
-                             "CPU expert kernels need; Strata runs on Intel Haswell (2013), AMD Zen (2017) or newer. "
-                             "Older CPUs are EXPERIMENTAL and slow: setup compiles an engine for them on this PC "
-                             "(STRATA_ISA_FLOOR)\n",
+                             "CPU expert kernels need; Strata runs on Intel Haswell (2013), AMD Zen (2017) or newer.\n",
                      strata::kernels::cpu::cpu_name().c_str());
         return 2;
-    }
-    if (isa_floor[0] != '\0') {
-        const bool avx_floor = std::strcmp(isa_floor, "avx") == 0;
-        if (avx_floor ? !strata::kernels::cpu::cpu_avx1_ok() : !strata::kernels::cpu::cpu_sse42_ok()) {
-            std::fprintf(stderr, "error: strata generate: this engine is the older-CPU build for %s, which this CPU (%s) does "
-                                 "not have%s\n", avx_floor ? "AVX" : "SSE4.2 with POPCNT",
-                         strata::kernels::cpu::cpu_name().c_str(),
-                         avx_floor ? "; compile it with STRATA_ISA_FLOOR=none" : "");
-            return 2;
-        }
-        if (!strata::kernels::cpu::cpu_avx2_ok())
-            std::fprintf(stderr, "strata generate: EXPERIMENTAL older-CPU build (ggml-cpu for %s): this CPU has no AVX2, "
-                                 "so the CPU's experts run on ggml-cpu's kernels - expect it to be slow\n", isa_floor);
-        else
-            std::fprintf(stderr, "strata generate: this is the older-CPU build (ggml-cpu for %s); this CPU has AVX2, "
-                                 "and the normal build is faster on it\n", isa_floor);
     }
 #else
     if (o.cpu_oracle_q8_0) {
@@ -822,16 +799,6 @@ int Model::select_devices(LoadState& ls) {
         }
         std::fprintf(stderr, "strata generate: primary device from STRATA_PRIMARY_DEVICE: CUDA%d\n", primary_device);
     }
-    // STRATA_EXPERT_NIBBLE=1 (4-bit codes in the VRAM slots, strata/common/kernels/expert_nibble.hpp) is ignored with a
-    // warning: strata-qwen4's page pools size every expert's page by its GGUF blob.
-    // TODO(delete-old-engines): only the deleted `strata` program could turn the 4-bit slots on, so nib::any_on() is now
-    // always false and the nibble cache, its kernels and their uses below are unreachable.
-    nib_chunk_asked = o.prefill_chunk;
-    if (nib::config().on || nib::config().error.rfind("STRATA_EXPERT_NIBBLE=", 0) == 0) {
-        std::fprintf(stderr, "strata generate: WARNING: STRATA_EXPERT_NIBBLE is off for this start: "
-                             "strata-qwen4 keeps the GGUF slots; the expert slots stay GGUF blocks\n");
-        nib::set_layers({});
-    }
     ls.early_remote = strata::settings().is_on("early-remote-contexts", false);
     // Keep CUDA1's proven startup order: initialise its context before
     // allocating GPU0 weights or mapping the large host expert arena.
@@ -854,8 +821,7 @@ int Model::select_devices(LoadState& ls) {
         const bool pf_old = pfd != nullptr && std::strcmp(pfd, "old") == 0;
         // 0.2.7: gfx12 native packs start at 0.15 (see pcie_share_gfx12_default), in strata-qwen4 as well; other cards
         // and STRATA_PCIE_FRAC_DEFAULT=old keep the x16 share measured for them.
-        const double base = strata::pcie_start_frac(nvfp4_pack, native_pack, pcie_share_gfx12_default(),
-                                                    pf_old, strata::defaults_026());
+        const double base = strata::pcie_start_frac(nvfp4_pack, native_pack, pcie_share_gfx12_default(), pf_old);
         std::string bursts;
 #if !defined(STRATA_USE_HIP) && defined(_WIN32)
         // Windows: opt-in (STRATA_PCIE_AUTO_CANON=1); an RTX 5070 decoded a short Q2_0 answer 3% slower with it, code 2.5% faster
@@ -915,12 +881,7 @@ int Model::load_embedding(LoadState&) {
         return 2;
     }
     if (!strata::kernels::cpu::cpu_vnni_ok())
-        std::fprintf(stderr, "strata generate: CPU expert kernels: %s\n",
-                     !strata::kernels::cpu::cpu_avx2_ok()
-                         ? (strata::kernels::cpu::cpu_avx1_ok() && !strata::settings().is_on("no-iq128", false)
-                            ? "AVX1 (older-CPU build)"
-                            : "ggml-cpu (older-CPU build)")
-                         : "AVX-2");
+        std::fprintf(stderr, "strata generate: CPU expert kernels: AVX-2\n");
     if (native_pack) {
         if (o.native_preset.empty() || o.spec < 2 || o.keep_canonical ||
             (o.prefill_chunk <= 0 && o.tokens.size() > 1)) {
@@ -1172,8 +1133,7 @@ int Model::load_ple(LoadState& ls) {
         bool ple_auto_ram = false;
         if (pio.mode == strata::kernels::PleIo::Direct && !o.ple_io_explicit) {
             const strata::kernels::PleIoOptions direct_pio = pio;
-            bool allowed = strata::core::ple_auto_ram_allowed(strata::settings().tri("ple-auto-ram"),
-                                                              strata::defaults_026());
+            bool allowed = strata::core::ple_auto_ram_allowed(strata::settings().tri("ple-auto-ram"));
             const uint64_t need = ple_table.table_bytes();
             const auto available = strata::core::available_host_bytes();
             // every routed expert's blob, the arena the engine copies into RAM at start (strata-qwen4: its RAM pool)
@@ -1797,7 +1757,7 @@ int Model::size_expert_cache(LoadState&) {
         const int64_t mtp_bind = (!o.mtp.empty() && native_head.loaded())
                                      ? (int64_t) mtp.bind_bytes(native_head.row_bytes(), n_vocab) : 0;
         const int64_t reserve = (((int64_t) o.vram_reserve_mib + prefill_mib) << 20) + mtp_bind;
-        const int64_t blob = (int64_t) nibble_max_slot_bytes();   // max_blob (STRATA_EXPERT_NIBBLE: or a larger 4-bit slot)
+        const int64_t blob = (int64_t) strata::kernels::cpu::expert_layout().max_blob;
         // #496: the least a working cache needs (the verify window cannot start without one, #174)
         constexpr int64_t min_slots = 1;
         // #4474: what the load allocates after the cache that no setting prices (cuBLAS and the lazily loaded modules the prompt path and the
@@ -1805,7 +1765,7 @@ int Model::size_expert_cache(LoadState&) {
         // keep (459 MiB free at --vram-reserve-mib 700: under the 512 MiB line the serve check warns about, #2065).  The cache now leaves it too.
         // Not on a card that could not keep min_slots after it, and not under STRATA_DEFAULTS=026 (the v0.2.6 sizing).
         strata::core::AutoCacheSlots auto_slots = strata::core::auto_cache_slots(
-            (int64_t) free_b, reserve, blob, min_slots, strata::defaults_026() ? 0 : strata::core::kLateAllocMib);
+            (int64_t) free_b, reserve, blob, min_slots, strata::core::kLateAllocMib);
         int64_t slots = auto_slots.slots;
         if (!profile.empty()) slots = std::min<int64_t>(slots, (int64_t) profile.size());
         o.expert_cache = (int) std::max<int64_t>(slots, 0);
@@ -1868,7 +1828,7 @@ int Model::size_expert_cache(LoadState&) {
             std::string herr;
             if (native_head.to_host(herr)) {
                 free_b = strata::core::device_free_bytes();
-                strata::core::AutoCacheSlots a2 = strata::core::auto_cache_slots((int64_t) free_b, reserve, blob, min_slots, strata::defaults_026() ? 0 : strata::core::kLateAllocMib);
+                strata::core::AutoCacheSlots a2 = strata::core::auto_cache_slots((int64_t) free_b, reserve, blob, min_slots, strata::core::kLateAllocMib);
                 int64_t s4 = a2.slots;
                 if (!profile.empty()) s4 = std::min<int64_t>(s4, (int64_t) profile.size());
                 if (s4 < min_slots && o.vram_reserve_mib > kSmallReserveMib) {   // the reserve lowered for the smaller cache, as above
@@ -1916,7 +1876,7 @@ int Model::size_expert_cache(LoadState&) {
         size_t free_b = strata::core::device_free_bytes();
         const int64_t prefill_mib = owned_prefill_mib();
         const int64_t reserve = (((int64_t) o.vram_reserve_mib + prefill_mib) << 20);
-        const int64_t fit = std::max<int64_t>(((int64_t) free_b - reserve) / (int64_t) nibble_max_slot_bytes(), 0);
+        const int64_t fit = std::max<int64_t>(((int64_t) free_b - reserve) / (int64_t) strata::kernels::cpu::expert_layout().max_blob, 0);
         if (o.expert_cache > fit) {
             // a WARNING that names the knob: the user asked for this size, and gets fewer slots
             std::fprintf(stderr, "strata generate: WARNING: layer split: --expert-cache %d leaves no room for the "
@@ -1942,19 +1902,19 @@ int Model::open_expert_cache(LoadState& ls) {
         const size_t free_b = strata::core::device_free_bytes();   // the same reading the shared-cache sizing uses
         const auto& lay = strata::kernels::cpu::expert_layout();
         const int asked = o.expert_cache;
-        const uint64_t budget = (uint64_t) asked * nibble_max_slot_bytes();
+        const uint64_t budget = (uint64_t) asked * lay.max_blob;
         size_t free_room = free_b > ((size_t) o.vram_reserve_mib << 20) ? free_b - ((size_t) o.vram_reserve_mib << 20) : 0;
         const uint64_t cap = std::min<uint64_t>(budget, (uint64_t) free_room);
         uint64_t sum = 0;
         for (int64_t l = 0; l < g.n_layers; ++l)
-            sum += (uint64_t) strata::core::ExpertCache::slot_stride((int64_t) nib::slot_bytes(l), ls.slot_guard);
+            sum += (uint64_t) strata::core::ExpertCache::slot_stride((int64_t) lay.blob_bytes(l), ls.slot_guard);
         int64_t q = sum > 0 ? (int64_t) (cap / sum) : 0;
         if (q > g.n_expert) q = g.n_expert;
         if (q > 0) {
             per_layer_bytes = sum;
             sized_slots.reserve((size_t) q * (size_t) g.n_layers);
             for (int64_t l = 0; l < g.n_layers; ++l) {
-                const int64_t b = (int64_t) nib::slot_bytes(l);
+                const int64_t b = (int64_t) lay.blob_bytes(l);
                 for (int64_t s = 0; s < q; ++s) sized_slots.push_back(b);
             }
             o.expert_cache = (int) sized_slots.size();
@@ -1969,17 +1929,17 @@ int Model::open_expert_cache(LoadState& ls) {
         // what the uniform sizing granted, in the 256-byte slots the loop below counts: the blob formats of 1280 / 2560
         // rows are whole multiples of 256 already; an NVFP4 blob's 16-byte scale tail is not, and the unrounded budget
         // held one slot fewer than asked (--expert-cache 1: none)
-        const uint64_t budget = (uint64_t) o.expert_cache * ((nibble_max_slot_bytes() + 255) / 256 * 256);
+        const uint64_t budget = (uint64_t) o.expert_cache * ((lay.max_blob + 255) / 256 * 256);
         uint64_t used = 0;
         const size_t keep_free = ((size_t) o.vram_reserve_mib << 20);
         size_t free_room = free_b > keep_free ? free_b - keep_free : 0;
         const uint64_t cap = std::min<uint64_t>(budget, (uint64_t) free_room);
         for (const auto& pr : profile) {
             const uint64_t b = (uint64_t) strata::core::ExpertCache::slot_stride(
-                (int64_t) nib::slot_bytes(pr.first), ls.slot_guard);
+                (int64_t) lay.blob_bytes(pr.first), ls.slot_guard);
             if (used + b > cap) break;
             used += b;
-            sized_slots.push_back((int64_t) nib::slot_bytes(pr.first));
+            sized_slots.push_back((int64_t) lay.blob_bytes(pr.first));
         }
         // #831: the sized-slots loop walks the profile's pairs, so the profile's length is the ceiling; an explicit
         // --expert-cache above it used to be cut with no word.  A warning only (what is allocated does not change).
@@ -2030,44 +1990,6 @@ int Model::open_expert_cache(LoadState& ls) {
         }
     }
     // (strata-qwen4 fills the experts' pools after READY, by PagedEngine::fill_experts)
-    return 0;
-}
-
-int Model::check_nibble_residency(LoadState&) {
-    if (nib::any_on()) {
-        // STRATA_EXPERT_NIBBLE: every expert of every layer must be in VRAM, in the cache of the card that runs the layer.
-        // A converted layer's miss would be computed from the GGUF blob by the CPU or over PCIe, and a non-converted
-        // layer's residency would differ from the switch-off run's (its smaller slots leave room for more), so the
-        // replies' bits would too.  Then no slot is written again.
-        for (int64_t l = 0; l < g.n_layers; ++l) {
-            const strata::core::ExpertCache* owner = &xcache;
-            int owner_dev = 0;
-            if (multi_gpu && !split_at.empty() && l >= split_at[0]) {
-                owner = nullptr;
-                for (const auto& stp : stages)
-                    if (l >= stp->lb && l < stp->le) { owner = &stp->cache; owner_dev = stp->dev; }
-            }
-            int64_t missing = 0, first = -1;
-            for (int64_t e = 0; e < g.n_expert; ++e)
-                if (owner == nullptr || owner->slot_of(l, e) == strata::core::kNotResident) {
-                    if (first < 0) first = e;
-                    ++missing;
-                }
-            if (missing > 0) {
-                std::fprintf(stderr, "error: strata generate: STRATA_EXPERT_NIBBLE refuses the start: layer %lld has %lld of its %lld "
-                                     "experts out of CUDA%d's VRAM (expert %lld the first) - every expert must be resident "
-                                     "(a profile that ranks every pair and room on the card; STRATA_EXPERT_NIBBLE_SKIP="
-                                     "<layers> keeps some layers' smaller GGUF slots)\n", (long long) l, (long long) missing,
-                             (long long) g.n_expert, owner_dev, (long long) first);
-                return 1;
-            }
-        }
-        xcache.seal();
-        for (auto& stp : stages) stp->cache.seal();
-        std::fprintf(stderr, "strata generate: STRATA_EXPERT_NIBBLE: all %lld experts of all %lld layers are VRAM-resident; "
-                             "the expert caches are sealed (nothing writes a slot from here on)\n",
-                     (long long) g.n_expert, (long long) g.n_layers);
-    }
     return 0;
 }
 
@@ -2566,9 +2488,9 @@ void mem_mark(const char* where) {
 }
 
 double get_pcie_share(double link_gbps, double pool_gbps) {
-    static const double ceiling = strata::pcie_share_ceiling(spill_discrete_gpu(), strata::defaults_026(),
+    static const double ceiling = strata::pcie_share_ceiling(spill_discrete_gpu(),
                                                              strata::settings().double_or("pcie-share-max", -1.0));
-    static const bool k_rule = strata::pcie_k_rule_default(spill_discrete_gpu(), strata::defaults_026(),
+    static const bool k_rule = strata::pcie_k_rule_default(spill_discrete_gpu(),
                                                            strata::settings().tri("pcie-k-rule"));
     return strata::pcie_share_for(link_gbps, pool_gbps, ceiling, k_rule);
 }
@@ -2582,7 +2504,7 @@ bool pcie_auto_split_ok() {
 #else
         const bool hip = false;
 #endif
-        return strata::pcie_auto_split_default(hip, spill_discrete_gpu(), strata::defaults_026(),
+        return strata::pcie_auto_split_default(hip, spill_discrete_gpu(),
                                                strata::settings().tri("pcie-auto-split"));
     }();
     return on;
@@ -2987,17 +2909,6 @@ double ple_direct_rows_per_s(strata::kernels::PleTable& t) {
     return el > 0 ? (double) done / el : -1.0;
 }
 }  // namespace
-
-/// Gets the largest slot an expert cache can hold for this pack: the GGUF `max_blob`, or a converted layer's 4-bit slot
-/// when STRATA_EXPERT_NIBBLE makes that larger (the sizings that count slots of the largest blob would otherwise come
-/// out short of a full cache and leave converted experts out of VRAM, which the switch refuses).
-uint64_t nibble_max_slot_bytes() {
-    const auto& lay = strata::kernels::cpu::expert_layout();
-    uint64_t m = lay.max_blob;
-    if (nib::any_on())
-        for (int64_t l = 0; l < lay.n_layers; ++l) m = std::max<uint64_t>(m, nib::slot_bytes(l));
-    return m;
-}
 
 /// Prints the cards' free and total memory and the largest other programs that hold some, as a warning added to the
 /// message that says the engine cannot start for lack of GPU memory (#3797, base/gpu/gpu_report.hpp). Best effort: a

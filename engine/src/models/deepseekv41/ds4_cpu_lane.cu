@@ -10,37 +10,6 @@
 
 namespace strata::ds4 {
 
-void Model::Impl::skip_auto_off(const char* why, double share) {
-    SkipAuto& a = sk_auto;
-    a.on.store(false);
-    st.skip_on = 0;
-    ++st.skip_switches;
-    std::fprintf(stderr, "ds4: DISK_SKIP auto: off after %lld tokens (%s; cold share %.3f, the lowest %.3f)\n",
-                 (long long) a.since, why, share, a.low < 1.5 ? a.low : share);
-}
-
-void Model::Impl::skip_auto_tick(int li, int T, int heavy, int cold, int heavy_cpu) {
-    SkipAuto& a = sk_auto;
-    // (the window in tokens, a window of T tokens as T of them: the same switch whatever the windows' size)
-    const int64_t cap = (int64_t) disk_skip_window * std::max(1, g.nl - disk_skip_from);
-    a.ring.push_back({heavy, cold, T, heavy_cpu});
-    a.H += heavy, a.C += cold, a.Tn += T, a.P += heavy_cpu;
-    while (a.Tn - a.ring.front()[2] >= cap) {
-        a.H -= a.ring.front()[0], a.C -= a.ring.front()[1], a.Tn -= a.ring.front()[2], a.P -= a.ring.front()[3];
-        a.ring.pop_front();
-    }
-    if (li != disk_skip_from) return;
-    if (!a.on.load()) return;
-    a.since += T;
-    const double share = a.H > 0 ? (double) a.C / (double) a.H : 0.0;
-    st.skip_cold = share;
-    if (a.since >= disk_skip_budget) return skip_auto_off("its budget", share);
-    if (a.Tn < cap || a.H <= 0) return;
-    if (share < a.low - 0.05 * a.low) a.low = share, a.low_at = a.since;
-    if (share <= 0.02) return skip_auto_off("under 2%", share);
-    if (a.since - a.low_at >= disk_skip_settle) return skip_auto_off("no longer falling", share);
-}
-
 void Model::Impl::cpu_experts_mx(const Layer& l, const float* x, const std::vector<Ent>& ents, size_t ldx,
                                  const int* ord) {
     if (!gg::mx_experts(l.lay)) return cpu_experts_iq(l, x, ents, ldx, ord);
@@ -347,53 +316,24 @@ void Model::Impl::serve_request(const strata::models::LaneRequest& r, strata::mo
             wt[t][i] = r.w[t * r.k + i];
         }
     std::vector<std::pair<int, int>> picks;   // (expert, t * kPicks + i), CPU-lane only
-    if (trace_f != nullptr && !l.mtp) {   // STRATA_DS4_TRACE=file: one record a route request: u8 layer, u8 T, T x k int16 expert ids
-        const uint8_t hd[2] = {(uint8_t) li, (uint8_t) T};
-        std::fwrite(hd, 1, 2, trace_f);
-        for (int t = 0; t < T; ++t)
-            for (int i = 0; i < l.k_exp; ++i) {
-                const int16_t v = (int16_t) ids[t][i];
-                std::fwrite(&v, 2, 1, trace_f);
-            }
-    }
-    const bool dsk_rule = disk_skip_w > 0.0f && !l.mtp && li >= disk_skip_from && li < g.nl;
-    // (DISK_SKIP_AUTO: skipping now; its counts only then - the routed experts computed either way, of them
-    //  on the CPU lane and not in RAM, of them on the CPU lane)
-    const bool aon = dsk_rule && disk_skip_auto && sk_auto.on.load(std::memory_order_relaxed);
-    const bool dsk = dsk_rule && (!disk_skip_auto || aon);
     bool tail[kWin * kPicks];
     mark_lane_skips(l, &ids[0][0], &wt[0][0], T, tail);
     count_picks(l, &uids[0][0], T);
-    int heavy = 0, cold = 0, heavy_cpu = 0;
     for (int t = 0; t < T; ++t) {
-        float wsum = 0.0f;   // (DISK_SKIP_W: the token's route weights)
-        if (dsk)
-            for (int i = 0; i < l.k_exp; ++i)
-                if (ids[t][i] >= 0 && ids[t][i] < l.n_exp) wsum += wt[t][i];
         for (int i = 0; i < l.k_exp; ++i) {
             const int e = ids[t][i];
             if (e < 0 || e >= l.n_exp) continue;
-            const bool light = dsk && wt[t][i] < disk_skip_w * wsum;
-            if (aon && !light) ++heavy;
             if (r.gpu[t * r.k + i]) continue;
-            if ((light && !in_ram(l, e)) || tail[t * kPicks + i]) {
-                tail[t * kPicks + i] = true;
+            if (tail[t * kPicks + i]) {
                 ++st.skipped;
                 continue;
-            }
-            if (aon && !light) {   // (cold: not in RAM now)
-                ++heavy_cpu;
-                cold += in_ram(l, e) ? 0 : 1;
             }
             picks.push_back({e, t * kPicks + i});
         }
     }
     if (!l.mtp && strata::models::get_route_log() != nullptr)
         log_route_picks(l, r, T, &ids[0][0], tail);
-    if (aon) skip_auto_tick(li, T, heavy, cold, heavy_cpu);
-    // (timing oracle: the lane's compute left out)
-    static const bool lane_skip = strata::settings().is_on("ds4-lane-skip", false);
-    if (picks.empty() || lane_skip) return;
+    if (picks.empty()) return;
     // the window's CPU-lane picks by expert (up to ent_cap tokens an entry), each pick an entry slot
     std::sort(picks.begin(), picks.end());
     std::vector<Ent> ents;
@@ -420,15 +360,13 @@ void Model::Impl::log_route_picks(const Layer& l, const strata::models::LaneRequ
                                    const bool* tail) const {
     std::vector<int32_t> picks;   // T x k expert ids, T x k places, then the place of each of the layer's experts
     picks.reserve((size_t) (2 * T * l.k_exp + l.n_exp));
-    const bool lane_skip = strata::settings().is_on("ds4-lane-skip", false);
     for (int t = 0; t < T; ++t)
         for (int i = 0; i < l.k_exp; ++i)
             picks.push_back(ids[t * kPicks + i]);
     for (int t = 0; t < T; ++t)
         for (int i = 0; i < l.k_exp; ++i) {
             const int e = ids[t * kPicks + i];
-            const bool omitted = e < 0 || e >= l.n_exp ||
-                                 (!r.gpu[t * r.k + i] && (tail[t * kPicks + i] || lane_skip));
+            const bool omitted = e < 0 || e >= l.n_exp || (!r.gpu[t * r.k + i] && tail[t * kPicks + i]);
             picks.push_back(omitted ? 3 : r.gpu[t * r.k + i] ? 0 : in_ram(l, e) ? 1 : 2);
         }
     for (int e = 0; e < l.n_exp; ++e)

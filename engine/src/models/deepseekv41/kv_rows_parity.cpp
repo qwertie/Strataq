@@ -118,8 +118,7 @@ void write_rows(TwoLayouts& c, const float* x, int d, int quant, const float* w,
 }  // namespace
 
 int main() {
-    std::printf("the cache rows in the page pool's blocks against rows back to back (STRATA_DS4_ATTN_SPLIT=%s)\n",
-                std::getenv("STRATA_DS4_ATTN_SPLIT") ? std::getenv("STRATA_DS4_ATTN_SPLIT") : "unset");
+    std::printf("the cache rows in the page pool's blocks against rows back to back\n");
     TwoLayouts ckv(dk::kKvFp4, HD), ik(dk::kKvFp4p, IX);
     std::printf("blocks: %u compressed rows (%zu blocks), %u index keys (%zu blocks)\n", ckv.paged.per_block,
                 ckv.table.size(), ik.paged.per_block, ik.table.size());

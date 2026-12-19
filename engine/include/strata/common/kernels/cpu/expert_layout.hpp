@@ -63,16 +63,8 @@ bool cpu_avx512bw_ok();
 /// Whether this CPU (and its OS) runs the AVX2 kernels (AVX, AVX2, FMA, F16C): the floor of every expert kernel
 /// (q2_avx2.cpp, iq_avx2.cpp, and ggml-cpu in the portable build).  STRATA_FORCE_AVX2 does not change it.
 bool cpu_avx2_ok();
-/// Whether this CPU (and its OS) runs AVX (Sandy Bridge and newer): the AVX1 expert rows (iq_avx1.hpp) and ggml-cpu in
-/// a STRATA_ISA_FLOOR=avx build.  The other expert rows then run on ggml-cpu (experimental, slow).
-bool cpu_avx1_ok();
-/// SSE4.2 + POPCNT: ggml-cpu in a STRATA_ISA_FLOOR=none build.
-bool cpu_sse42_ok();
-/// STRATA_FORCE_ISA=avx2|avx|sse caps the probes above (3 = no cap, 2 = AVX2, 1 = AVX, 0 = SSE4.2), so the older-CPU
-/// paths run on any PC: tests and the experimental builds' checks.  ggml-cpu keeps what it was compiled for.
+/// STRATA_FORCE_ISA=avx2 caps the probes above (3 = no cap, 2 = AVX2), so AVX2 paths run on AVX-512 CPUs in tests.
 int cpu_isa_cap();
-/// The experimental older-CPU build this engine is ("avx", "sse4.2"), or "" for the normal build (AVX2 floor).
-const char* isa_floor_build();
 /// STRATA_IQ256_GATHER, the AVX-2 i-quant kernels' gathered grid decode (iq_avx2.cpp): -1 unset (auto, see
 /// cpu_gather_fast_here), 0 the scalar decode on every core, 1 the gathered one on every core.
 int iq256_gather_setting();
@@ -105,9 +97,6 @@ std::string cpu_name();
 void q2_rows_any(const uint8_t* w, size_t row_bytes, int nblocks, const ActQ* const* a, int nt, float* const* out,
                  int r0, int r1);
 void act_quant_any(const float* x, int n, ActQ& a);
-/// The same dispatch, always the pre-bit-plane kernel (tests and A/B; the bit-plane switch off by construction).
-void q2_rows_any_legacy(const uint8_t* w, size_t row_bytes, int nblocks, const ActQ* const* a, int nt, float* const* out,
-                        int r0, int r1);
 
 /// The process-wide layout (empty until `expert_layout_load`).
 const ExpertLayout& expert_layout();

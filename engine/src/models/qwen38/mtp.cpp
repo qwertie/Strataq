@@ -69,13 +69,6 @@ bool mtp_catchup_all() {
     static const bool on = strata::settings().is_on("mtp-catchup-all", false);
     return on;
 }
-// STRATA_MTP_Q8_SM60=1 (opt-in, with STRATA_Q8_SM60=1): the drafter's own Q8_0 matrices (the draft head's subset,
-// the projections) run on the Pascal GEMV too (the drafts differ in rounding only: the Pascal kernel sums in another
-// order; the replies do not depend on the drafts)
-bool mtp_q8_sm60() {
-    static const bool on = strata::settings().is_on("mtp-q8-sm60", false);
-    return on;
-}
 constexpr int GGML_Q8_0 = 8;
 constexpr int GGML_Q4_0 = 2;
 using Clock = std::chrono::steady_clock;
@@ -162,11 +155,8 @@ MtpDrafter::~MtpDrafter() {
     if (side_) gpu::destroy_stream(side_);
     if (sh_fork_) gpu::destroy_event(sh_fork_);
     if (sh_join_) gpu::destroy_event(sh_join_);
-    if (owns_weights_ && dense_) {
-        for (const auto& t : tensors_)   // the STRATA_MTP_Q8_SM60 registrations first (a no-op for the rest)
-            if (t.kind == "q8_0") strata::kernels::native_q8_0_sm60_release(dense_ + t.off);
+    if (owns_weights_ && dense_)
         strata::core::release_device(dense_);
-    }
     if (owns_weights_ && experts_)
         strata::core::release_device(experts_);
     if (experts_host_)   // the prompt room's host snapshot (the device copy never left)
@@ -181,7 +171,6 @@ MtpDrafter::~MtpDrafter() {
         strata::core::release_device(head_logits_);
     if (owns_draft_head_ && dhead_) {
         strata::kernels::native_q6_k_unpack(dhead_);
-        strata::kernels::native_q8_0_sm60_release(dhead_);
         strata::core::release_device(dhead_);
     }
     if (owns_draft_head_ && dvocab_)
@@ -390,26 +379,6 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
             err = "mtp: input_layernorm, post_attention_layernorm or norm is missing (f32)";
             return false;
         }
-    }
-    // STRATA_MTP_Q8_SM60=1: the projections on the Pascal GEMV (--batch's shared drafters read the same pointers), as
-    // packed copies like the main model's: the prompt path's draft_kv reads four of them in the GGUF layout (MMQ);
-    // --mtp-q4 reads its Q4_0 copies instead
-    if (shared == nullptr && dense4_ == nullptr && mtp_q8_sm60()) {
-        int packed = 0;
-        uint64_t packed_bytes = 0;
-        for (const char* n : required)
-            for (const auto& t : tensors_)
-                if (t.name == n && t.kind == "q8_0" &&
-                    strata::kernels::native_q8_0_sm60_pack_quiet(dense_ + t.off, (int) t.cols, (int) t.rows,
-                                                                 ("MTP " + t.name).c_str())) {
-                    ++packed;
-                    packed_bytes += t.bytes;   // a copy is the same 34 bytes per 32 values
-                }
-        vram_ += packed_bytes;
-        if (packed > 0)
-            std::fprintf(stderr, "strata mtp: %d of %zu projections on the Pascal Q8_0 GEMV (STRATA_MTP_Q8_SM60=1, %.1f "
-                                 "MiB more VRAM)\n", packed, sizeof(required) / sizeof(required[0]),
-                         (double) packed_bytes / 1048576.0);
     }
 
     // ---- the layer's own K/V (dense attention: no indexer state is read)
@@ -851,14 +820,6 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
                 strata::kernels::native_q6_k_pack(dhead_, (int) (row_bytes / 210) * 256, (int) n_dvocab_,
                                                   "MTP draft head");
             }
-            // STRATA_MTP_Q8_SM60=1: the subset on the Pascal GEMV like the main head, but packed in place - nothing but
-            // record_rest's native_mmvq reads it (the prompt path never does), and a copy would cost its size again
-            if (dhead_type_ == GGML_Q8_0 && owns_draft_head_ && mtp_q8_sm60() && row_bytes == g_->n_embd / 32 * 34 &&
-                strata::kernels::native_q8_0_sm60_pack_in_place(dhead_, (int) g_->n_embd, (int) n_dvocab_,
-                                                                "MTP draft head"))
-{
-                std::fprintf(stderr, "strata mtp: the draft head on the Pascal Q8_0 GEMV (STRATA_MTP_Q8_SM60=1)\n");
-            }
         }
     }
     if (coupled_draft_env() && cparams_ == nullptr && !setup_coupled(err)) return false;
@@ -932,52 +893,6 @@ struct MtpProf {
     }
 };
 MtpProf g_mp;
-
-// STRATA_VERIFY_NODES=1 also lists the draft graphs' nodes (kernel names on HIP; counts on CUDA)
-void mtp_list_nodes(cudaGraph_t graph, const char* what) {
-    if (strata::settings().int_or("verify-nodes", 0) <= 0 || graph == nullptr) return;
-#if defined(STRATA_USE_HIP)
-    using NodeT = hipGraphNode_t;
-    using NodeTypeT = hipGraphNodeType;
-#define MTP_GET_NODES hipGraphGetNodes
-#define MTP_NODE_TYPE hipGraphNodeGetType
-#else
-    using NodeT = cudaGraphNode_t;
-    using NodeTypeT = cudaGraphNodeType;
-#define MTP_GET_NODES cudaGraphGetNodes
-#define MTP_NODE_TYPE cudaGraphNodeGetType
-#endif
-    size_t nn = 0;
-    MTP_GET_NODES(graph, nullptr, &nn);
-    std::vector<NodeT> nodes(nn);
-    MTP_GET_NODES(graph, nodes.data(), &nn);
-    std::vector<std::pair<std::string, int>> kinds;
-    for (NodeT nd : nodes) {
-        NodeTypeT ty;
-        MTP_NODE_TYPE(nd, &ty);
-        std::string name = "type" + std::to_string((int) ty);
-#if defined(STRATA_USE_HIP)
-        if (ty == hipGraphNodeTypeKernel) {
-            hipKernelNodeParams kp{};
-            if (hipGraphKernelNodeGetParams(nd, &kp) == hipSuccess && kp.func != nullptr) {
-                const char* fn = hipKernelNameRefByPtr(kp.func, nullptr);
-                if (fn != nullptr) name = fn;
-            }
-        }
-#else
-        if (ty == cudaGraphNodeTypeKernel) name = "kernel";
-#endif
-        bool found = false;
-        for (auto& k : kinds)
-            if (k.first == name) { ++k.second; found = true; break; }
-        if (!found) kinds.push_back({name, 1});
-    }
-#undef MTP_GET_NODES
-#undef MTP_NODE_TYPE
-    std::fprintf(stderr, "strata mtp: the %s graph has %zu nodes:", what, nn);
-    for (auto& k : kinds) std::fprintf(stderr, "\n %4d x %.110s", k.second, k.first.c_str());
-    std::fprintf(stderr, "\n");
-}
 
 bool mtp_qfuse_hc_on() {
     // only STRATA_QFUSE_HC (not STRATA_QFUSE, which the gfx1151 table sets): the draft layer's q8_1 images from the
@@ -1190,9 +1105,6 @@ bool MtpDrafter::record_rest(int step_row, cudaStream_t cs, std::string& err) {
         const QsaAttnPools pools = qsa_attn_pools(st_);
         if (window_ > 0)
             window_ids(const_cast<int32_t*>(step), T, (int) window_, ident_, cap_, cs);
-        // STRATA_QSA_SPLIT_ATTN=1: the draft layer's attention over its window, split the same way
-        static const bool split_attn = strata::settings().is_on("qsa-split-attn", false);
-        if (!(split_attn && qsa_decode_attn_split(qcur_, pools, ident_, step, cap_, s, attn_scratch_, (uint64_t) attn_scratch_floats_, attn_, T, cs)))
         qsa_decode_attn_batch(qcur_, pools, ident_, step, cap_, s, attn_scratch_, attn_, T, cs);
         if (st_.kv_rot) fwht256_inplace_cuda(attn_, (int64_t) T * NH, cs);
         g_mp.stamp(6, cs);
@@ -1405,7 +1317,6 @@ bool MtpDrafter::finish_capture(bool ok, GraphKind kind, int n, const char* what
     if (ok && ce != cudaSuccess) err = fail + cudaGetErrorString(ce);
     const cudaGraphExec_t exec = ok && ce == cudaSuccess ? graphs_.instantiate({kind, n}, graph, cs_, fail.c_str(), err)
                                                          : nullptr;
-    if (exec) mtp_list_nodes(graph, what);
     if (graph) cudaGraphDestroy(graph);
     if (!exec) return false;
     // an explicit upload: the first launch's implicit one blocked behind a device-side spin (verify.cpp); only a warm-up,

@@ -1,9 +1,8 @@
-#include "strata/base/gpu/managed_memory.hpp"
+﻿#include "strata/base/gpu/managed_memory.hpp"
 #include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
 // src/models/qwen38/prefill/kernels.cu - see include/strata/models/qwen38/prefill/kernels.hpp.
 #include "strata/models/qwen38/prefill/kernels.hpp"
-#include "strata/models/qwen38/prefill/gdn_chunk.hpp"
 #include "strata/models/qwen38/prefill/gdn_probe.hpp"
 #include "strata/common/kernels/mrope.hpp"
 #include "strata/base/gpu/gfx_arch.hpp"
@@ -73,25 +72,7 @@ __device__ __forceinline__ uint16_t hf(float f) { return __half_as_ushort(__floa
 // A SwiGLU product for an FP16 GEMM: saturated, so a token with a massive activation cannot turn into inf and then
 // NaN in the down projection (decode's q8_1 has room to ~8e6; FP16 ends at 65504).  A NaN stays NaN (fminf/fmaxf
 // would make it -65504 and hide where it came from); finite values below 65504 round exactly as before.
-// STRATA_F16_RANGE=1 (set_f16_range): what reaches FP16's range on this device - the largest |value| the activation
-// images converted (hf_sat is their one funnel) and how many were beyond 65504 or NaN; W and Y are counted in gemm.cu.
-// Off, the cost is one flag read per value.  The max is kept as float bits (positive floats order as unsigned ints),
-// and a thread takes the atomic only when it beats the value it read, so the atomics stop once the max has settled.
-#if defined(__HIPCC__)   // HIP only: the CUDA kernels stay exactly as they were (no flag read in hf_sat)
-__device__ int g_f16_range_on = 0;
-__device__ unsigned g_f16_range_max = 0;
-__device__ unsigned long long g_f16_range_over = 0;
-__device__ __forceinline__ void f16_range_note(float f) {
-    const float a = fabsf(f);
-    const unsigned bits = __float_as_uint(a);
-    if (bits > g_f16_range_max) atomicMax(&g_f16_range_max, bits);
-    if (a > 65504.0f || isnan(f)) atomicAdd(&g_f16_range_over, 1ull);
-}
-#endif
 __device__ __forceinline__ uint16_t hf_sat(float f) {
-#if defined(__HIPCC__)
-    if (g_f16_range_on) f16_range_note(f);
-#endif
     return hf(isnan(f) ? f : fminf(fmaxf(f, -65504.0f), 65504.0f));
 }
 
@@ -455,61 +436,6 @@ __global__ void gdn_l2_kernel(float* __restrict__ h, float eps) {
 constexpr int RG = 4, RPG = S / RG;
 constexpr int CB = 32, NCB = S / CB;  // value columns per block kernel / blocks per head
 // v100/gdn-chunk: Volta-only (sm_70), inside the experimental build.  Main's recurrence kernels above are
-// untouched for every other architecture; the chain-split is dispatched only when the device is cc 7.0.
-#if defined(STRATA_EXPERIMENTAL_SM60)
-// v100/gdn-chunk: the same recurrence with WARP-LOCAL reductions - no __syncthreads at all.  gdn_rec_cols_*'
-// per-token shape is two cross-warp reductions (k^T W and q^T W) behind two barriers each (six barriers per
-// token in the pipelined kernel); here a warp owns 8 columns and the 4 row-groups are lanes within the warp,
-// so the reductions are __shfl's.  The arithmetic is the same expressions in the same order - the four
-// row-group partials still sum as ((p0+p1)+p2)+p3 - so this kernel is BIT-EXACT against gdn_rec_cols_pipe
-// (the parity test asserts it).  The state has the same (S, h_v, S) layout and the same j-fastest column.
-template <class Shape, int HK = Shape::g.ssm_k_heads, int HV = Shape::g.ssm_v_heads, int C = Shape::g.ssm_conv_channels>
-__global__ void __launch_bounds__(S) gdn_rec_cols_warp_kernel(float* __restrict__ state, const float* __restrict__ h,
-                                                             const float* __restrict__ gate,
-                                                             const float* __restrict__ beta,
-                                                             float* __restrict__ oc_out, int64_t T) {
-    const int head = blockIdx.x / NCB, cb = blockIdx.x % NCB;
-    const int w = threadIdx.x >> 5, l = threadIdx.x & 31;   // warp w: columns w*8..w*8+7
-    const int col = cb * CB + w * 8 + (l & 7);              // lane: column within the warp's 8
-    const int rg = l >> 3;                                  // lane group: 4 row-groups of 32 rows
-    const int qh = head % HK;
-    float s[RPG];
-    float* base = state + ((size_t) (rg * RPG) * HV + head) * S + col;
-    const size_t rs = (size_t) HV * S;
-#pragma unroll
-    for (int r = 0; r < RPG; ++r) s[r] = base[r * rs];
-    const unsigned full = 0xffffffffu;
-    for (int64_t t = 0; t < T; ++t) {
-        const float* ht = h + t * C;
-        const float* krow = ht + HK * S + qh * S + rg * RPG;
-        const float* qrow = ht + qh * S + rg * RPG;
-        float kv = 0.0f;
-#pragma unroll
-        for (int r = 0; r < RPG; ++r) kv = fmaf(s[r], krow[r], kv);
-        // ((p0 + p1) + p2) + p3 over the row-groups, exactly as red[0]+red[1]+red[2]+red[3]
-        float p0 = __shfl_sync(full, kv, (l & 7));
-        float p1 = __shfl_sync(full, kv, (l & 7) + 8);
-        float p2 = __shfl_sync(full, kv, (l & 7) + 16);
-        float p3 = __shfl_sync(full, kv, (l & 7) + 24);
-        const float kv_col = ((p0 + p1) + p2) + p3;
-        const float g = __expf(gate[t * HV + head]);
-        const float delta = (ht[2 * HK * S + head * S + col] - g * kv_col) * beta[t * HV + head];
-        float o = 0.0f;
-#pragma unroll
-        for (int r = 0; r < RPG; ++r) {
-            s[r] = fmaf(g, s[r], krow[r] * delta);
-            o = fmaf(s[r], qrow[r], o);
-        }
-        float q0 = __shfl_sync(full, o, (l & 7));
-        float q1 = __shfl_sync(full, o, (l & 7) + 8);
-        float q2 = __shfl_sync(full, o, (l & 7) + 16);
-        float q3 = __shfl_sync(full, o, (l & 7) + 24);
-        oc_out[t * HV * S + head * S + col] = (((q0 + q1) + q2) + q3) * rsqrtf((float) S);
-    }
-#pragma unroll
-    for (int r = 0; r < RPG; ++r) base[r * rs] = s[r];
-}
-#endif
 template <class Shape, core::GdnOutGate G, int HK = Shape::g.ssm_k_heads, int HV = Shape::g.ssm_v_heads,
           int C = Shape::g.ssm_conv_channels>
 __global__ void __launch_bounds__(S * RG) gdn_rec_kernel(float* __restrict__ state, const float* __restrict__ h,
@@ -676,70 +602,6 @@ __global__ void __launch_bounds__(CB * RG) gdn_rec_cols_pipe_kernel(float* __res
     for (int r = 0; r < RPG; ++r) base[r * rs] = s[r];
 }
 // v100/gdn-chunk: gdn_rec_cols_pipe_kernel with the two 32-deep FMA chains (k^T W and q^T W) split into 4
-// accumulators each.  The chain is the recurrence's per-token floor (a 32-step dependent FFMA chain is ~128
-// cycles before the barriers); the split keeps the load pattern, the barriers and the (S, h_v, S) state
-// layout untouched.  FP32-level, NOT bit-exact - the four partial sums group the 32 products differently -
-// so it is opt-in by measured benefit (STRATA_GDN_REC_WARP=2; gdn_chunk_parity bounds the error).
-#if defined(STRATA_EXPERIMENTAL_SM60)
-template <class Shape, int HK = Shape::g.ssm_k_heads, int HV = Shape::g.ssm_v_heads, int C = Shape::g.ssm_conv_channels>
-__global__ void __launch_bounds__(CB * RG) gdn_rec_cols_pipe_fast_kernel(float* __restrict__ state,
-                                                                        const float* __restrict__ h,
-                                                                        const float* __restrict__ gate,
-                                                                        const float* __restrict__ beta,
-                                                                        float* __restrict__ oc_out, int64_t T) {
-    constexpr int NT = CB * RG, LPT = S / NT;
-    __shared__ float sk[S], sq[S], red[RG][CB];
-    const int head = blockIdx.x / NCB, cb = blockIdx.x % NCB;
-    const int c = threadIdx.x, rg = threadIdx.y, tid = rg * CB + c, col = cb * CB + c;
-    const int qh = head % HK;
-    float s[RPG];
-    float* base = state + ((size_t) (rg * RPG) * HV + head) * S + col;
-    const size_t rs = (size_t) HV * S;
-#pragma unroll
-    for (int r = 0; r < RPG; ++r) s[r] = base[r * rs];
-    float nq[LPT], nk[LPT], nv = 0.0f, ng = 0.0f, nb = 0.0f;
-    auto fetch = [&](int64_t t) {
-        const float* ht = h + t * C;
-#pragma unroll
-        for (int u = 0; u < LPT; ++u) { nq[u] = ht[qh * S + tid + u * NT]; nk[u] = ht[HK * S + qh * S + tid + u * NT]; }
-        nv = ht[2 * HK * S + head * S + col];
-        ng = gate[t * HV + head];
-        nb = beta[t * HV + head];
-    };
-    if (T > 0) fetch(0);
-    for (int64_t t = 0; t < T; ++t) {
-        float cq[LPT], ck[LPT];
-#pragma unroll
-        for (int u = 0; u < LPT; ++u) { cq[u] = nq[u]; ck[u] = nk[u]; }
-        const float cv = nv, cg = ng, cbt = nb;
-        __syncthreads();
-#pragma unroll
-        for (int u = 0; u < LPT; ++u) { sq[tid + u * NT] = cq[u]; sk[tid + u * NT] = ck[u]; }
-        __syncthreads();
-        if (t + 1 < T) fetch(t + 1);
-        const float g = __expf(cg);
-        float kv[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-#pragma unroll
-        for (int r = 0; r < RPG; ++r) kv[r & 3] = fmaf(s[r], sk[rg * RPG + r], kv[r & 3]);
-        red[rg][c] = (kv[0] + kv[1]) + (kv[2] + kv[3]);
-        __syncthreads();
-        const float kv_col = red[0][c] + red[1][c] + red[2][c] + red[3][c];
-        const float delta = (cv - g * kv_col) * cbt;
-        float o[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-#pragma unroll
-        for (int r = 0; r < RPG; ++r) {
-            s[r] = fmaf(g, s[r], sk[rg * RPG + r] * delta);
-            o[r & 3] = fmaf(s[r], sq[rg * RPG + r], o[r & 3]);
-        }
-        __syncthreads();
-        red[rg][c] = (o[0] + o[1]) + (o[2] + o[3]);
-        __syncthreads();
-        if (rg == 0) oc_out[t * HV * S + head * S + col] = (red[0][c] + red[1][c] + red[2][c] + red[3][c]) * rsqrtf((float) S);
-    }
-#pragma unroll
-    for (int r = 0; r < RPG; ++r) base[r * rs] = s[r];
-}
-#endif
 
 #if !defined(__HIPCC__)
 // The recurrence with one thread for the three value heads that share a key head (head % HK): column c of heads
@@ -2293,17 +2155,6 @@ __global__ void swiglu_il_kernel(const float* __restrict__ gu, uint16_t* __restr
     const float g = gu[r * (2 * FFC) + 2 * k], u = gu[r * (2 * FFC) + 2 * k + 1];
     h16[i] = hf_sat(g / (1.0f + __expf(-g)) * u);
 }
-// The Volta prompt experts (gemm_iq_f16_grouped): SwiGLU of the gate/up product's rows (gate 0..n_ff, up n_ff..2 n_ff,
-// or interleaved) to the FP16 input of the down product, saturated as swiglu_il_kernel
-__global__ void swiglu_split_f16_kernel(const float* __restrict__ gu, uint16_t* __restrict__ h16, int64_t rows, int n_ff,
-                                        bool interleaved) {
-    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= rows * n_ff) return;
-    const int64_t r = i / n_ff, k = i % n_ff;
-    const float* row = gu + r * 2 * n_ff;
-    const float g = interleaved ? row[2 * k] : row[k], u = interleaved ? row[2 * k + 1] : row[n_ff + k];
-    h16[i] = hf_sat(g / (1.0f + __expf(-g)) * u);
-}
 template <class Shape, int64_t FFC = Shape::g.n_ff>
 __global__ void swiglu_pair_kernel(const float* __restrict__ g, const float* __restrict__ u, uint16_t* __restrict__ h16,
                                    int64_t n) {
@@ -2577,10 +2428,6 @@ __global__ void to_f16_kernel(const float* __restrict__ x, uint16_t* __restrict_
         y[i] = hf(x[i]);       // CUDA: as it was
 #endif
 }
-__global__ void round_f16_kernel(const float* __restrict__ x, float* __restrict__ y, int64_t n) {
-    for (int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (int64_t) gridDim.x * blockDim.x)
-        y[i] = __half2float(__float2half_rn(x[i]));
-}
 __global__ void to_bf16_kernel(const float* __restrict__ x, uint16_t* __restrict__ y, uint16_t* __restrict__ ylo,
                                int64_t n) {
     for (int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (int64_t) gridDim.x * blockDim.x) {
@@ -2821,42 +2668,10 @@ void set_act_f16(bool on) {
     }
 #endif
 }
-void set_f16_range(bool on) {
-#if defined(__HIPCC__)
-    const int v = on ? 1 : 0;
-    if (gpu::copy_to_symbol(g_f16_range_on, &v, sizeof v) != cudaSuccess) {
-        std::fprintf(stderr, "error: prefill: setting the FP16 range check failed: %s\n", cudaGetErrorString(cudaGetLastError()));
-        std::exit(1);
-    }
-#else
-    (void) on;
-#endif
-}
-bool f16_range_read(float& max_abs, unsigned long long& over, bool reset) {
-#if !defined(__HIPCC__)
-    (void) max_abs; (void) over; (void) reset;
-    return false;
-#else
-    unsigned bits = 0; unsigned long long o = 0;
-    if (gpu::copy_from_symbol(&bits, g_f16_range_max, sizeof bits) != cudaSuccess ||
-        gpu::copy_from_symbol(&o, g_f16_range_over, sizeof o) != cudaSuccess) { cudaGetLastError(); return false; }
-    union { unsigned u; float f; } c; c.u = bits; max_abs = c.f; over = o;
-    if (reset) {
-        const unsigned z = 0; const unsigned long long zz = 0;
-        gpu::copy_to_symbol(g_f16_range_max, &z, sizeof z); gpu::copy_to_symbol(g_f16_range_over, &zz, sizeof zz);
-    }
-    return true;
-#endif
-}
 void to_f16(const float* x, uint16_t* y, int64_t n, void* stream) {
     if (n <= 0) return;
     to_f16_kernel<<<(unsigned) ((n + 255) / 256 < 4096 ? (n + 255) / 256 : 4096), 256, 0, (cudaStream_t) stream>>>(x, y, n);
     check("to_f16");
-}
-void round_f16(const float* x, float* y, int64_t n, void* stream) {
-    if (n <= 0) return;
-    round_f16_kernel<<<(unsigned) ((n + 255) / 256 < 4096 ? (n + 255) / 256 : 4096), 256, 0, (cudaStream_t) stream>>>(x, y, n);
-    check("round_f16");
 }
 void to_bf16(const float* x, uint16_t* y, int64_t n, void* stream, uint16_t* ylo) {
     if (n <= 0) return;
@@ -2962,8 +2777,7 @@ void gdn_gates(const float* ab, const float* dt, const float* ssm_a, float* gate
 }
 void gdn_conv(float* history, const float* qkv, const float* conv_w, float* h, int64_t T, float eps, void* stream) {
     core::with_kernel_shape([&]<class Shape, int HK = Shape::g.ssm_k_heads, int C = Shape::g.ssm_conv_channels>() {
-        static const bool serial = strata::settings().is_on("gdn-conv-serial", false);   // the old walk (A/B)
-        if (serial || T <= CONV_TILE) {
+        if (T <= CONV_TILE) {
             gdn_conv_kernel<Shape><<<C / 128, 128, 0, (cudaStream_t) stream>>>(history, qkv, conv_w, h, T);
         } else {
             static const int fused_mode = strata::settings().int_or("gdn-convl2", 0);
@@ -2996,14 +2810,12 @@ static void gdn_recurrence_impl(int variant, float* state, const float* h, const
                                 uint16_t* y16, int64_t T, void* stream, int64_t ld16) {
     with_shape_and_out_gate(out_gate, [&]<class Shape, core::GdnOutGate G, int HV = Shape::g.ssm_v_heads>() {
         if (ld16 <= 0) ld16 = (int64_t) HV * S;
-        // the one-block-per-head kernel (A/B)
-        static const bool serial = strata::settings().is_on("gdn-rec-heads", false);
 #if defined(__HIPCC__)
         if (variant == 0 || variant == 1) {
             // STRATA_GDN_CHUNKED=1 (opt-in): the chunked recurrence on the gfx11 matrix cores, FP16 operands (other
             // bits; a shorter chunk or another part takes the kernels below)
             static const bool chunked = gdn_chunked_env() != 0;   // (unset: gdn_rec_wmma applies the gfx12 length gate)
-            if (chunked && !serial && gdn_rec_wmma<Shape, G>(state, h, gate, beta, z, gamma, eps, y, y16, T, (cudaStream_t) stream, ld16)) {
+            if (chunked && gdn_rec_wmma<Shape, G>(state, h, gate, beta, z, gamma, eps, y, y16, T, (cudaStream_t) stream, ld16)) {
                 check("gdn_recurrence (chunked, WMMA)");
                 return;
             }
@@ -3056,49 +2868,9 @@ static void gdn_recurrence_impl(int variant, float* state, const float* h, const
 #else
         (void) variant;   // the quad recurrence kernels are AMD-only
 #endif
-#if defined(STRATA_EXPERIMENTAL_SM60)
-        constexpr int C = Shape::g.ssm_conv_channels;
-        // v100/gdn-chunk: the chunked recurrence (src/models/qwen38/prefill/gdn_chunk.cu) on Volta, where the token
-        // chain is the cost.  STRATA_GDN_CHUNK=0 forces the recurrence, =1 forces the chunked path (the parity test's
-        // A/B switch); unset: cc == 7.0 only, every other architecture keeps the recurrence bit-for-bit as before.
-        // Read per call on purpose - cheap next to the work, and the tests flip it between two launches.
-        const int chunk_env = strata::settings().int_or("gdn-chunk", -1);
-        // runtime cc == 7.0 (the kernels are compiled for sm_70 only)
-        static const bool volta = gdn_chunk_available();
-        const bool chunked = !serial && T > 0 && (chunk_env >= 0 ? chunk_env != 0 : false);
-        // v100/gdn-chunk: the sync-free warp-reduction recurrence (bit-exact vs gdn_rec_cols_pipe) is the
-        // measured-fast path on Volta; the chunked recurrence is opt-in (STRATA_GDN_CHUNK=1/2) - correct and
-        // measured, but slower than this on the V100 (bench/gdn_chunk_bench).  STRATA_GDN_REC_WARP=0 restores
-        // the old pipelined kernel bit-for-bit.
-        // STRATA_GDN_REC_WARP (Volta only, opt-in): unset or 0 -> the pipelined kernel (the default; the chain split
-        // changes the summation order, so it is not the default without a V100 check here), 2 -> the chain-split
-        // kernel (measured +6..9%, FP32-level), the old pipelined kernel bit-for-bit is 0, 1 -> the sync-free
-        // bit-exact control.
-        const int warp_env = strata::settings().int_or("gdn-rec-warp", 0);
-        const bool warp_rec = !serial && !chunked && T > 0 && volta && warp_env != 0;
-        if (chunked && T >= 64) {
-            // the chunked prefix + the recurrence over the tail (< 64 tokens), then the out norm over all of T
-            const int64_t T64 = T - T % 64;
-            gdn_chunk_recurrence(state, h, gate, beta, y, T64, stream);
-            if (T > T64)
-                gdn_rec_cols_pipe_kernel<Shape><<<HV * NCB, dim3(CB, RG), 0, (cudaStream_t) stream>>>(
-                    state, h + T64 * C, gate + T64 * HV, beta + T64 * HV, y + T64 * (size_t) HV * S, T - T64);
-            gdn_out_norm_kernel<Shape, G><<<dim3((unsigned) T, HV), S, 0, (cudaStream_t) stream>>>(z, gamma, eps, y, y16, ld16);
-        } else if (warp_rec) {
-            // =2: the 4-accumulator chain split on the pipelined structure (FP32-level, not bit-exact);
-            // =1: the sync-free bit-exact warp reduction (measured slower - kept as the bitwise control)
-            if (warp_env == 2)
-                gdn_rec_cols_pipe_fast_kernel<Shape><<<HV * NCB, dim3(CB, RG), 0, (cudaStream_t) stream>>>(
-                    state, h, gate, beta, y, T);
-            else
-                gdn_rec_cols_warp_kernel<Shape><<<HV * NCB, S, 0, (cudaStream_t) stream>>>(state, h, gate, beta, y, T);
-            gdn_out_norm_kernel<Shape, G><<<dim3((unsigned) T, HV), S, 0, (cudaStream_t) stream>>>(z, gamma, eps, y, y16, ld16);
-        } else
-#endif
-        if (serial || T <= 0 || variant == 2) {
+        if (T <= 0 || variant == 2) {
             gdn_rec_kernel<Shape, G><<<HV, dim3(S, RG), 0, (cudaStream_t) stream>>>(state, h, gate, beta, z, gamma, eps, y, y16, T, ld16);
         } else {
-            static const bool pipe = strata::settings().is_on("gdn-pipeline", true);
             bool normed_any = false;   // the tensor-core scan wrote y16 (the norm kernel below is skipped)
 #if !defined(__HIPCC__)
             constexpr int HK = Shape::g.ssm_k_heads;
@@ -3173,15 +2945,12 @@ static void gdn_recurrence_impl(int variant, float* state, const float* h, const
                     else if (pr && wanted == kGdnChunked) why = gdn_chunk_why<Shape>(false, e, false);
                 }
                 if (sel == kGdnNone) {
-                    if (pipe && gdn_keyhead_ok<Shape>()) {   // the value heads of a key head in one thread (same bits)
+                    if (gdn_keyhead_ok<Shape>()) {   // the value heads of a key head in one thread (same bits)
                         gdn_rec_kh_kernel<Shape><<<HK * NCB, dim3(CB, RG), 0, cs>>>(state, h, gate, beta, y, T);
                         sel = kGdnKeyHead;
-                    } else if (pipe) {   // the software-pipelined loads (same bits)
+                    } else {   // the software-pipelined loads (same bits)
                         gdn_rec_cols_pipe_kernel<Shape><<<HV * NCB, dim3(CB, RG), 0, cs>>>(state, h, gate, beta, y, T);
                         sel = kGdnPipe;
-                    } else {
-                        gdn_rec_cols_kernel<Shape><<<HV * NCB, dim3(CB, RG), 0, cs>>>(state, h, gate, beta, y, T);
-                        sel = kGdnCols;
                     }
                     if (wanted == kGdnAuto) wanted = sel;
                 }
@@ -3195,12 +2964,8 @@ static void gdn_recurrence_impl(int variant, float* state, const float* h, const
             normed_any = normed;
             if (sel == kGdnNone) { check("gdn_recurrence (forced path not eligible: nothing launched)"); return; }
 #else
-            if (pipe)   // the software-pipelined loads (same bits)
-                gdn_rec_cols_pipe_kernel<Shape><<<HV * NCB, dim3(CB, RG), 0, (cudaStream_t) stream>>>(
-                    state, h, gate, beta, y, T);
-            else
-                gdn_rec_cols_kernel<Shape><<<HV * NCB, dim3(CB, RG), 0, (cudaStream_t) stream>>>(
-                    state, h, gate, beta, y, T);
+            gdn_rec_cols_pipe_kernel<Shape><<<HV * NCB, dim3(CB, RG), 0, (cudaStream_t) stream>>>(
+                state, h, gate, beta, y, T);
 #endif
             if (!normed_any)
                 gdn_out_norm_kernel<Shape, G><<<dim3((unsigned) T, HV), S, 0, (cudaStream_t) stream>>>(z, gamma, eps, y, y16, ld16);
@@ -3217,11 +2982,10 @@ void gdn_recurrence(float* state, const float* h, const float* gate, const float
                     const float* gamma, float eps, core::GdnOutGate out_gate, float* y, uint16_t* y16, int64_t T,
                     void* stream, int64_t ld16) {
     // Aurora (S23): four lanes per column + the grid-stride norm, the same bits (tests/hip/gdn_rec_head.cpp);
-    // STRATA_GDN_HEAD=1 (on by default on gfx1151; off with STRATA_GDN_HEAD=0 or STRATA_GDN_REC_HEADS) takes them
+    // STRATA_GDN_HEAD=1 (on by default on gfx1151; off with STRATA_GDN_HEAD=0) takes them
     // (AMD builds only; the arch defaults set STRATA_GDN_HEAD=1 on gfx1151 and leave other cards on the earlier kernels)
     static const bool head = strata::settings().is_on("gdn-head", false);
-    static const bool serial = strata::settings().is_on("gdn-rec-heads", false);
-    gdn_recurrence_impl(head && !serial ? 1 : 0, state, h, gate, beta, z, gamma, eps, out_gate, y, y16, T, stream, ld16);
+    gdn_recurrence_impl(head ? 1 : 0, state, h, gate, beta, z, gamma, eps, out_gate, y, y16, T, stream, ld16);
 }
 bool gdn_conv_recurrence_fused(float* history, const float* qkv, const float* conv_w, float* hbuf, float* state, const float* gate,
                                const float* beta, const float* z, const float* gamma, float eps, float l2eps,
@@ -3255,11 +3019,6 @@ void swiglu_interleaved(const float* gu, uint16_t* h16, int64_t n, void* stream)
         swiglu_il_kernel<Shape><<<blocks_for(n * FFC), 256, 0, (cudaStream_t) stream>>>(gu, h16, n);
         check("swiglu_interleaved");
     });
-}
-void swiglu_split_f16(const float* gu, uint16_t* h16, int64_t rows, int n_ff, bool interleaved, void* stream) {
-    if (rows <= 0) return;
-    swiglu_split_f16_kernel<<<blocks_for(rows * n_ff), 256, 0, (cudaStream_t) stream>>>(gu, h16, rows, n_ff, interleaved);
-    check("swiglu_split_f16");
 }
 void swiglu_pair(const float* g, const float* u, uint16_t* h16, int64_t n, void* stream) {
     core::with_kernel_shape([&]<class Shape, int64_t FFC = Shape::g.n_ff>() {

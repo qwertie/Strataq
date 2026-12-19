@@ -11,22 +11,8 @@
 #include <cstdlib>
 
 #include "strata/base/settings.hpp"
-#include "strata/core/defaults_026.hpp"
 
 namespace strata::ds4 {
-
-// STRATA_DEFAULTS=026 (defaults_026.hpp) or STRATA_DS4_DEFAULTS=026: the master switch.  Every default the DeepSeek engine changed since v0.2.6 goes back to what v0.2.6 did, so "off" in the app's
-// "DeepSeek speed-ups" really is version 0.2.6.  Each rule below takes `v026` (the engine passes defaults_026()); an explicit per-feature variable or
-// flag (STRATA_DS4_ATTN_SLAB=N, DS4_COPY_PIN=1, STRATA_DS4_FAST_ATTN=1, --experts N, --prefill-chunk N, ...) still wins over it.  The list, from
-// `git diff v0.2.6..f-027-int2 -- src/dsv41`: the staging ring, the prompt chunk rule, the attention slab (base and growth), the pinned copy,
-// the huge-page arena, the matrix-core attention, the drafter's cumulative cut, the 5-experts default, the store's spare slots and put, the
-// store settle after a prompt, the dense dequantizer, the F16 gate/up operand, the markov head in Q8, the head's column count, the RDNA3 WMMA GEMM.
-/// Tells whether DeepSeek's v0.2.6 defaults are asked for (read once). STRATA_DS4_DEFAULTS is the name the app's switch saved and
-/// the 0.2.7 release notes gave up to 0.2.13, so settings saved then keep working.
-inline bool defaults_026() {
-    static const bool on = strata::defaults_026() || is_026_token(strata::settings().text("ds4-defaults"));
-    return on;
-}
 
 constexpr uint64_t kFasterModeVramMax = 16ull << 30;   // GiB of graphics memory in all, at most
 constexpr int kFasterModeExperts = 5;
@@ -41,10 +27,9 @@ constexpr int kFasterModeExperts = 5;
 // 1 x R9700 on p620 (125 GB RAM), 2.25 bpw, frozen profile, 5 interleaved pairs, 5 against 6 experts: decode 15.24 against 13.08 tok/s (+16%, 5 of 5
 // pairs), a scripted agent loop -24% wall time (5 of 5), the long-read loop -12% (5 of 5); KL against the 6-expert run 0.030 (6 against 6: 0.008),
 // against the original model 0.1106 against 0.1067-0.1071.  The multi-card rule above needs the cards to hold half of the experts; this one does not.
-inline int experts_per_word(int requested, uint64_t vram_bytes, int model_k, bool integrated = false, bool multi_rdna4 = false,
-                            bool v026 = false, bool single_rdna4 = false) {
+inline int experts_per_word(int requested, uint64_t vram_bytes, int model_k, bool integrated = false,
+                            bool multi_rdna4 = false, bool single_rdna4 = false) {
     if (model_k <= 1) return model_k;
-    if (v026) multi_rdna4 = single_rdna4 = false;   // 0.2.6: Faster by default on a small card or an integrated GPU only
     int n = requested;
     if (n < 1) n = integrated || multi_rdna4 || single_rdna4 || (vram_bytes != 0 && vram_bytes <= kFasterModeVramMax) ? kFasterModeExperts : model_k;
     if (n > model_k) n = model_k;
@@ -76,9 +61,8 @@ constexpr uint64_t kChunkInPlace4096Below = 16ull << 30;
 // routed experts the cards can hold (1 = all);
 // gguf_copy: a GGUF pack with --mmap-experts off; file_experts: the experts stay in the files; hip: a HIP build; min_vram_bytes: the
 // smallest card; big: the chunk of the streamed case (the engine's kVlRows, 8192)
-inline int prefill_chunk_default(bool own_default, double gpu_share, bool gguf_copy, bool file_experts, bool hip, uint64_t min_vram_bytes,
-                                 int big = 8192, bool multi_tp = false, bool v026 = false) {
-    if (v026) multi_tp = false;   // 0.2.6: the 1024 chunk for a --tp 1 run only
+inline int prefill_chunk_default(bool own_default, double gpu_share, bool gguf_copy, bool file_experts, bool hip,
+                                 uint64_t min_vram_bytes, int big = 8192, bool multi_tp = false) {
     // The cards hold most of the experts: the small chunk is the measured one.  Two datapoints, both on 4 x R9700: with `--tp 1` (what
     // `strata launch` writes for 4 or more AMD cards), share 0.86: 1024 370 against 214 tok/s at 8192; and with the engine's own default tp
     // (2, pairs of cards, nothing written), where the rule used to fall through to 2048/8192: 2.25 bpw, --dspark auto, ids 5705e1164a, 8K
@@ -110,10 +94,9 @@ inline int prefill_chunk_default(bool own_default, double gpu_share, bool gguf_c
 // experts), and never less than the base; the automatic growth on top of it still applies where the room is there.  A unified-memory GPU
 // (the caller passes env 0 there) and STRATA_DS4_ATTN_SLAB=0 never take either branch.  The caller passes 0 for `expert_share` in a build that is not
 // HIP: that branch is the 4 x R9700 measurement.
-inline int attn_slab_rows(int env, int chunk, int base, double spare_bytes, double bytes_per_row, double expert_share = 0.0,
-                          bool v026 = false) {
+inline int attn_slab_rows(int env, int chunk, int base, double spare_bytes, double bytes_per_row,
+                          double expert_share = 0.0) {
     auto clampn = [&](int a) { return std::max(64, std::min(chunk, a) / 64 * 64); };
-    if (v026 && env < 0) env = 0;   // 0.2.6: STRATA_DS4_ATTN_SLAB unset gave the base; STRATA_DS4_ATTN_SLAB=N still asks for N rows
     if (env == 0) return base;
     if (env > 0) return clampn(env);
     int rows = base;
@@ -139,8 +122,7 @@ inline int attn_slab_rows(int env, int chunk, int base, double spare_bytes, doub
 // A unified-memory GPU never takes the small ring (its datapoint is the 1200 MB one): it keeps the 16 MB "fit" rule at 1/1.3.
 // `hip`: the 0.5..0.82 band and the 0.82 threshold are the 4 x R9700 measurements, so only an RDNA4 system (every device a gfx1200 or gfx1201; the parameter is named hip) takes them; any other build keeps main's
 // rule there (16 MB from 1/1.3, the streamed ring below it) until a CUDA multi-card rig is measured.
-inline int staging_ring_mb(double share, double room_bytes, int n_dev, bool integrated, bool hip, bool v026 = false) {
-    if (v026) return share >= 1.0 / 1.3 ? 16 : 400;   // 0.2.6: 16 MB where the cards hold the experts, a fixed 400 MB otherwise
+inline int staging_ring_mb(double share, double room_bytes, int n_dev, bool integrated, bool hip) {
     const double GB = 1e9;
     const double per_dev = n_dev > 0 ? room_bytes / (double) n_dev : 0.0;
     const double streamed = std::min(1200.0, std::max(400.0, room_bytes / GB * 64.0));
@@ -159,42 +141,22 @@ inline int experts_test_override(int chosen, int model_k) {
 
 // The base of the attention slab, MB of q (rows = MB / the heads' width, rounded to 64): STRATA_DS4_A_MB when given; 0.2.6 and a discrete card 8 MB;
 // a unified-memory GPU 32 MB (main's 3133160ed, Strix Halo).
-inline size_t attn_slab_base_mb(bool unified, size_t env_mb, bool v026 = false) {
+inline size_t attn_slab_base_mb(bool unified, size_t env_mb) {
     if (env_mb != 0) return env_mb;
-    return !v026 && unified ? 32 : 8;
+    return unified ? 32 : 8;
 }
 
-// STRATA_DS4_FAST_ATTN (the chunked prompt's attention on the matrix cores): env -1 unset, else 0 / 1; 0.2.6: opt-in; 0.2.7: on for
-// gfx1200 / gfx1201, and (this change) on for gfx1151 on Windows, where it measured +43.6% on a 32K prompt (101.6 -> 70.8 s,
-// sparse attention 38.3 -> 7.0 s), the same greedy first token and a first-token KL far under the 0.0228 bar.
-inline bool fast_attn_default(int env, bool gfx12, bool gfx1151win = false, bool v026 = false) {
+inline bool fast_attn_default(int env, bool gfx12, bool gfx1151win = false) {
     if (env >= 0) return env != 0;
-    return !v026 && (gfx12 || gfx1151win);
+    return gfx12 || gfx1151win;
 }
 
-// The drafter's cumulative confidence cut (STRATA_DS4_DSPARK_CUM, a request's dspark_cum): the variable when set; 0.2.6: 0; 0.2.7: 0.5 on gfx1200 / gfx1201.
-inline float dspark_cum_value(bool has_env, float env_value, bool gfx12, bool v026 = false) {
+inline float dspark_cum_value(bool has_env, float env_value, bool gfx12) {
     if (has_env) return env_value;
-    return !v026 && gfx12 ? 0.5f : 0.0f;
+    return gfx12 ? 0.5f : 0.0f;
 }
 
-// The chunked prompt's dense dequantizer: the row-per-lane dq_rows_kernel (0.2.6's values, bit for bit) or dq_rows_kernel2 (the coalesced transpose).
-// STRATA_DS4_DQ_OLD (-1 unset, else 0 / 1) wins; 0.2.6: the old one; 0.2.7: the old one on gfx11 only.
-inline bool dq_old_default(int env, bool gfx11, bool v026 = false) {
-    if (env >= 0) return env != 0;
-    return v026 || gfx11;
-}
-
-// The head's columns a pass for a GGUF head (STRATA_DS4_HEAD_PER overrides): 0.2.6 4, 0.2.7 8 (the same logits per column).
-inline int head_per_default(bool v026 = false) { return v026 ? 4 : 8; }
-// The drafter's markov head quantised to Q8_0 as it loads (0.2.7) or read as F16 (0.2.6).
-inline bool markov_head_q8_default(bool v026 = false) { return !v026; }
-// The gate/up tiles read the layer's F16 copy of the activations (0.2.7, bit-identical) or the F32 rows (0.2.6).
-inline bool gate_up_x16_default(bool v026 = false) { return !v026; }
-// STRATA_DENSE_PFGEMM (the RDNA3 WMMA dense GEMM before hipBLAS; -1 unset, else 0 / 1): 0.2.6 did not have it.
-inline bool dense_pfgemm_default(int env, bool v026 = false) {
-    if (env >= 0) return env != 0;
-    return !v026;
-}
+// STRATA_DENSE_PFGEMM (the RDNA3 WMMA dense GEMM before hipBLAS; -1 unset, else 0 / 1).
+inline bool dense_pfgemm_default(int env) { return env != 0; }
 
 }  // namespace strata::ds4

@@ -189,7 +189,6 @@ int main(int argc, char** argv) {
     strata::settings().set("gdn-head", "1"); strata::settings().set("gdn-pp", "2");
     if (argc > 1 && std::strncmp(argv[1], "--bench", 7) == 0)
         strata::settings().set("gdn-noy", "1");   // gfx1151's default
-    strata::settings().unset("gdn-rec-heads");
     if (argc > 1 && std::strcmp(argv[1], "--default") == 0) strata::settings().unset("gdn-chunked");
     int device = 0;
     cudaDeviceProp props{};

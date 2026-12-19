@@ -17,7 +17,6 @@
 #include "strata/models/qwen38/kernels/kv_q4.hpp"
 #include "strata/models/qwen38/kernels/kv_q8.hpp"
 #include "strata/common/kernels/quantize_act.hpp"
-#include "strata/common/kernels/fuse_decode.hpp"
 #include "strata/common/kernels/rope.hpp"
 #include "strata/common/kernels/router_top10.hpp"
 #include "strata/models/qwen38/kernels/shared_expert.hpp"

@@ -32,9 +32,7 @@ int cpu_isa_cap() {
         if (f == nullptr) return 3;
         const std::string v(f);
         if (v == "avx2") return 2;
-        if (v == "avx") return 1;
-        if (v == "sse" || v == "sse4.2" || v == "none") return 0;
-        std::fprintf(stderr, "strata: STRATA_FORCE_ISA=%s is not avx2, avx or sse; ignored\n", f);
+        std::fprintf(stderr, "strata: STRATA_FORCE_ISA=%s is not avx2; ignored\n", f);
         return 3;
     }();
     return cap;
@@ -44,8 +42,6 @@ int cpu_isa_cap() {
 bool cpu_avx512_ok() { return false; }
 bool cpu_avx512bw_ok() { return false; }
 bool cpu_avx2_ok() { return false; }
-bool cpu_avx1_ok() { return false; }
-bool cpu_sse42_ok() { return false; }
 bool cpu_gather_fast() { return false; }
 bool cpu_gather_fast_here() { return false; }
 bool cpu_avxvnni_ok() { return false; }
@@ -228,58 +224,7 @@ bool cpu_avx2_ok() {
     return ok;
 }
 
-bool cpu_avx1_ok() {
-    // AVX (Sandy Bridge, 2011): AVX + OSXSAVE with the OS saving the YMM state; FMA, F16C and AVX2 not needed.
-    // From the Strata_Dirigo fork (rwkeyes).
-    static const bool ok = [] {
-        if (cpu_isa_cap() < 1) return false;
-        unsigned r[4] = {0, 0, 0, 0};
-#if defined(_MSC_VER)
-        int x[4];
-        __cpuidex(x, 1, 0);
-        for (int i = 0; i < 4; ++i) r[i] = (unsigned) x[i];
-#else
-        __cpuid_count(1, 0, r[0], r[1], r[2], r[3]);
-#endif
-        if (!((r[2] >> 27) & 1u) || !((r[2] >> 28) & 1u)) return false;   // OSXSAVE, AVX
-#if defined(_MSC_VER)
-        const unsigned long long xcr0 = _xgetbv(0);
-#else
-        unsigned lo = 0, hi = 0;
-        __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
-        const unsigned long long xcr0 = ((unsigned long long) hi << 32) | lo;
-#endif
-        return (xcr0 & 0x6) == 0x6;
-    }();
-    return ok;
-}
-
-bool cpu_sse42_ok() {
-    static const bool ok = [] {
-        unsigned r[4] = {0, 0, 0, 0};
-#if defined(_MSC_VER)
-        int x[4];
-        __cpuidex(x, 1, 0);
-        for (int i = 0; i < 4; ++i) r[i] = (unsigned) x[i];
-#else
-        __cpuid_count(1, 0, r[0], r[1], r[2], r[3]);
-#endif
-        return ((r[2] >> 20) & 1u) && ((r[2] >> 23) & 1u);   // SSE4.2, POPCNT
-    }();
-    return ok;
-}
-
 #endif  // x86 cpu probes
-
-const char* isa_floor_build() {
-#if defined(STRATA_ISA_FLOOR_AVX)
-    return "avx";
-#elif defined(STRATA_ISA_FLOOR_NONE)
-    return "sse4.2";
-#else
-    return "";
-#endif
-}
 
 #if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
 namespace {
@@ -349,7 +294,7 @@ bool cpu_gather_fast_here() {
 bool cpu_avxvnni_ok() {
     static const bool ok = [] {
         if (strata::settings().is_on("no-avxvnni", false)) return false;
-        if (isa_floor_build()[0] != '\0' || cpu_isa_cap() < 3 || !cpu_avx2_ok()) return false;
+        if (cpu_isa_cap() < 3 || !cpu_avx2_ok()) return false;
         unsigned r[4];
         cpuid_regs(0, 0, r);
         if (r[0] < 7) return false;
@@ -455,22 +400,13 @@ void q2_rows_any(const uint8_t* w, size_t row_bytes, int nblocks, const ActQ* co
     // VNNI-512 without VBMI: expert.cpp's zmm row dot has a substitute for the VBMI-only 2-bit unpack there
     // (q2_rows_512_ok also leaves the STRATA_CPU_YMM=1 choice to the AVX-2 kernel, on this CPU on the rung below).
     if (q2_rows_512_ok()) q2_0_gguf_rows_multi(w, row_bytes, nblocks, a, nt, out, r0, r1);
-    else if (cpu_avx2_ok()) q2_0_gguf_rows_multi_avx2(w, row_bytes, nblocks, a, nt, out, r0, r1);
-    else q2_0_gguf_rows_multi_avx1(w, row_bytes, nblocks, a, nt, out, r0, r1);   // issue #1699: the third rung
-}
-
-void q2_rows_any_legacy(const uint8_t* w, size_t row_bytes, int nblocks, const ActQ* const* a, int nt, float* const* out,
-                        int r0, int r1) {
-    if (cpu_avx512_ok()) q2_0_gguf_rows_multi(w, row_bytes, nblocks, a, nt, out, r0, r1);
-    else if (cpu_avx2_ok()) q2_0_gguf_rows_multi_avx2_legacy(w, row_bytes, nblocks, a, nt, out, r0, r1);
-    else q2_0_gguf_rows_multi_avx1_legacy(w, row_bytes, nblocks, a, nt, out, r0, r1);
+    else q2_0_gguf_rows_multi_avx2(w, row_bytes, nblocks, a, nt, out, r0, r1);
 }
 
 void act_quant_any(const float* x, int n, ActQ& a) {
     // the q8 quantizer is VBMI-free: a VNNI-but-no-VBMI CPU (Cascade Lake Xeon) keeps its 512-bit form
     if (cpu_vnni_ok()) act_quant_q8_1(x, n, a);
-    else if (cpu_avx2_ok()) act_quant_q8_1_avx2(x, n, a);
-    else act_quant_q8_1_avx1(x, n, a);   // issue #1699
+    else act_quant_q8_1_avx2(x, n, a);
 }
 
 #if !defined(STRATA_NATIVE_EXPERTS)

@@ -49,21 +49,17 @@
 #include "strata/models/qwen38/residual.hpp"
 #include "strata/models/qwen38/kernels/verify_kernels.hpp"
 #include "strata/models/qwen38/kernels/qsa_decode_attn.hpp"
-#include "strata/models/qwen38/kernels/qsa_pattn.hpp"
 #include "strata/models/qwen38/kernels/qsa_prompt_attn.hpp"
 #include "strata/models/qwen38/kernels/qsa_select.hpp"
 #include "strata/models/qwen38/kernels/qsa_two_pass.hpp"
 #include "strata/models/qwen38/kernels/qsa_two_pass_status.hpp"
 #include "strata/common/kernels/prefill/gemm.hpp"
 #include "strata/common/kernels/prefill/moe_fused.hpp"
-#include "strata/models/qwen38/prefill/moe_ws.hpp"
 #include "strata/common/kernels/prefill/moe_fused_iq.hpp"
 #include "strata/common/kernels/prefill/moe_mmq.hpp"
 #include "strata/models/qwen38/prefill/routed_stream.hpp"
 #include "strata/core/peer_experts.hpp"
-#include "strata/common/kernels/expert_nibble.hpp"
 #include "strata/base/gpu/sm120_series.hpp"
-#include "strata/core/defaults_026.hpp"
 #include "strata/models/qwen38/prefill/kernels.hpp"
 
 #include <cuda_runtime.h>
@@ -336,13 +332,6 @@ struct HandWorker {
         if (th.joinable()) th.join();
     }
 };
-// S23 (opt-in STRATA_PF_HCDOWN=1, on chunks of STRATA_PF_SWITCH_MIN_T+ tokens): the hyper-connection read's down and
-// inject projections as one WMMA GEMM over xn16 (strata_pf_hcdown_bf16), xn16 written with token stride
-// 10240 + 64.  Rounding-level (another k order than hipBLASLt): quality-gated.
-inline bool pf_hcdown() {
-    static const bool v = strata::settings().is_on("pf-hcdown", false);
-    return v;
-}
 inline constexpr int64_t XN_PAD = 64;
 // S (opt-in STRATA_HCD_EXACT=1, on chunks of STRATA_PF_SWITCH_MIN_T+ tokens): the HC down projection by a WMMA kernel with
 // hipBLASLt's own k order (bitwise: strata_pf_hcdown_exact_bf16), xn16 written with token stride 10240 + 64 (the inject
@@ -351,7 +340,7 @@ inline bool hcd_exact() {
     static const bool v = strata::settings().is_on("hcd-exact", false);
     return v;
 }
-inline bool hc_pad() { return pf_hcdown() || hcd_exact(); }
+inline bool hc_pad() { return hcd_exact(); }
 // STRATA_QSA_FUSE_NR (default on, =0 runs rms_rows + rope [+ split_q] as separate kernels): the QSA layer's K, query and
 // indexer-query norm + rotary in one pass each (strata::prefill::rms_rope_rows; the same bits as the chain it replaces).
 // STRATA_QSA_FUSE_GATE (default on, =0 keeps the separate gate_attn pass): the attention output gate sigmoid(gate) * O in the
@@ -417,7 +406,6 @@ inline size_t mmq_ids_rows(const ModelSizes& z, size_t T) {
 struct MmqPlan {
     bool any = false, fallback = true;
     std::vector<char> layer;                   // per layer: MMQ
-    std::vector<char> wmma_only;               // per layer: in the MMQ grouping for the WMMA tiles only (pf_wmma: IQ1_M)
     std::vector<char> fo;                      // per layer: no MMQ here but the native fused kernels cover its formats
                                                // (gfx11: UD-Q4_K_XL's Q4_K / Q5_K and Q5_1 / Q8_0 experts, STRATA_PF_FUSED=1)
     size_t gu_max = 0, d_max = 0;
@@ -429,29 +417,6 @@ struct MmqPlan {
     // launches run whole tiles on every visible GPU (mmq::whole_tiles), so its full groups may be taken in row-count order
     std::vector<char> group_sort;
 };
-// Volta (sm_70): MMQ runs on dp4a there (no int8 tensor cores).  pf_wmma(): the layers MMQ would take, and the IQ1_M
-// ones the FP16 path would, run as one launch per expert group on FP16 tensor-core tiles instead
-// (strata::kernels::gemm_iq_f16_grouped: each weight superblock dequantized once into shared memory by the FP16 path's
-// own formulas, FP16 activations, FP32 sums).  OPT-IN: STRATA_PF_WMMA=1 (the activations are FP16 rather than MMQ's
-// q8_1, so the answers differ from the default).  Only when EVERY visible CUDA card is compute capability 7.0 or
-// newer: the tiles need tensor cores, and a Volta + Pascal rig (one process, one decision) keeps MMQ.
-inline bool pf_wmma() {
-#if defined(__HIPCC__)
-    return false;
-#else
-    static const bool on = [] {
-        if (!strata::settings().is_on("pf-wmma", false)) return false;
-        int n = 0;
-        if (cudaGetDeviceCount(&n) != cudaSuccess || n <= 0) return false;
-        for (int d = 0; d < n; ++d) {
-            int major = 0;
-            if (cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, d) != cudaSuccess || major < 7) return false;
-        }
-        return true;
-    }();
-    return on;
-#endif
-}
 inline const MmqPlan& mmq_plan() {
     static const MmqPlan plan = [] {
         const ModelSizes z(strata::core::get_kernel_geometry());   // the first call comes after the model's load
@@ -463,21 +428,11 @@ inline const MmqPlan& mmq_plan() {
         const int64_t layers = lay.native ? (int64_t) lay.fmt.size() : lay.n_layers;
         p.layer.assign((size_t) std::max<int64_t>(layers, 0), 0);
         p.fo.assign(p.layer.size(), 0);
-        p.wmma_only.assign(p.layer.size(), 0);
         p.fallback = !on || layers <= 0;
         for (int64_t l = 0; on && l < layers; ++l) {
             const int gt = lay.native ? lay.fmt[(size_t) l].gu_type : 42, dt = lay.native ? lay.fmt[(size_t) l].d_type : 42;
             // #420: a tile on every GPU for these shapes (gate+up: 1280 rows, down: N rows), else the FP16 path
             if (!mmq::fits(gt, kFF2) || !mmq::fits(dt, N)) {
-                // pf_wmma: a format dq_dispatch takes (IQ1_M, an IQ4_NL down) rides the MMQ grouping, computed by the WMMA tiles only
-                if (pf_wmma() && lay.native && (dt == 42 || dt == 20) && strata::kernels::iq_row_bytes(gt, N) > 0) {
-                    p.layer[(size_t) l] = 1;
-                    p.wmma_only[(size_t) l] = 1;
-                    p.any = true;
-                    p.gu_max = std::max(p.gu_max, mmq::matrix_bytes(gt, kFF2, N));
-                    p.d_max = std::max(p.d_max, mmq::matrix_bytes(dt, N, kFF));
-                    continue;
-                }
                 p.fallback = true;
                 // the fused path's buffers (Xq, H) exist for it; a chunk it does not take (a small one) keeps the FP16 path
                 if (on && lay.native && fused::native_supported(gt, dt, N, kFF)) {
@@ -530,8 +485,8 @@ inline const MmqPlan& mmq_plan() {
     }();
     return plan;
 }
-// the FP16 buffers (Xs, Hh): the FP16 path's, or pf_wmma's activations and down input
-inline bool fp16_bufs(const MmqPlan& mp) { return mp.fallback || pf_wmma(); }
+// the FP16 buffers (Xs, Hh): only for the FP16 fallback path
+inline bool fp16_bufs(const MmqPlan& mp) { return mp.fallback; }
 // STRATA_PF_GROUP_SCRATCH=1 (opt-in): on a layout whose every layer takes MMQ (no fused experts, no FP16 fallback or pf_wmma), the
 // gate/up output, its SwiGLU and its q8_1 copy (GU, H, Hq) hold one expert group's rows instead of the whole chunk's:
 // a group's products read them and are done with them before the next group starts, so the products and the bits are
@@ -572,32 +527,10 @@ inline const core::WeightRef* need(const core::LayerView& v, const char* suffix,
     if (!r) err = v.name(suffix) + " is missing";
     return r;
 }
-// STRATA_COLD_TRACE=1 (diagnostic): the wall time of the first 80 dense projections of the process, each synchronized, to show
-// which first calls pay a one-time cost (library / code object loads).
-struct ColdTrace {
-    bool on; int n = 0; std::chrono::steady_clock::time_point t0;
-    ColdTrace() { on = strata::settings().is_on("cold-trace", false); }
-    bool begin() {
-        if (!on || n >= 80) return false;
-        gpu::synchronize_device();
-        t0 = std::chrono::steady_clock::now();
-        return true;
-    }
-    void end(const char* what, const std::string& name, int64_t T, int64_t N, int64_t K) {
-        gpu::synchronize_device();
-        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        ++n;
-        std::fprintf(stderr, "strata cold-trace: #%d %s %s T=%lld N=%lld K=%lld %.2f ms\n", n, what, name.c_str(), (long long) T,
-                     (long long) N, (long long) K, ms);
-    }
-};
-inline ColdTrace g_cold;
 inline bool native_proj(Gemm& gm, const core::WeightRef* w, const uint16_t* X, float* Y, int64_t T,
                         const std::string& name, std::string& err, int64_t ldy = 0, int64_t ldx = 0) {
     if (!w->native_data) { err = "prefill: " + name + " has no native GGUF blocks (run with --model)"; return false; }
-    const bool ct = g_cold.begin();
     gm.native(X, w->native_type, w->native_data, Y, T, w->ne1, w->ne0, ldy, 0.0f, ldx);
-    if (ct) g_cold.end("native", name, T, w->ne1, w->ne0);
     return true;
 }
 inline bool bf16_proj(Gemm& gm, const core::WeightRef* w, const uint16_t* X, float* Y, int64_t T,
@@ -621,9 +554,7 @@ inline bool bf16_proj(Gemm& gm, const core::WeightRef* w, const uint16_t* X, flo
         strata::kernels::hc_q8_to_bf16(w->data, w->q8_scale, scratch, (long long) w->elements, stream);
         wb = scratch;
     }
-    const bool ct = g_cold.begin();
     gm.bf16(X, wb, Y, T, w->ne1 > 0 ? w->ne1 : 1, w->ne0, ldy, 0.0f, ldx, x_f16);
-    if (ct) g_cold.end("bf16", name, T, w->ne1, w->ne0);
     if (X_lo) gm.bf16(X_lo, wb, Y, T, w->ne1 > 0 ? w->ne1 : 1, w->ne0, ldy, 1.0f);
     return true;
 }
@@ -741,13 +672,6 @@ struct Prefill::Impl {
     float *Xscale = nullptr, *Hscale = nullptr, *grp_tail = nullptr;   // NVFP4: activation scales, expert tails
     float* row_sd = nullptr;          // NVFP4 in MMQ: each Dm row's s_down, applied by the combine as it reads the row
     std::vector<int32_t> bounds_host;
-    // STRATA_MMQ_WS=1 (moe_ws.hpp): a layer whose experts are all resident - their byte offsets from the expert cache's
-    // base in MMQ order and the CTAs' chunks, built on the host per layer and uploaded with the bounds (the device
-    // buffers exist only where ws::mode() != 0; the host copies are the unmapped path's)
-    int64_t* xoff_dev = nullptr;
-    std::vector<int64_t> xoff_host;
-    ws::Chunk* ws_chunks = nullptr;
-    std::vector<ws::Chunk> ws_chunks_host;
     // STRATA_PF_GROUP_SCRATCH: per group, its first entry in sub (-1: the group fits the scratch); a sub-range is
     // experts [a, b) of `order` and the offset of its relative bounds in bounds_host / bounds_dev
     struct SubRange { int32_t a, b, rel; };
