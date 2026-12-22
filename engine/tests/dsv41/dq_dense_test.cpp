@@ -6,22 +6,20 @@
 // matrices are 512 wide, and the staging only runs when a row holds a multiple of 32 sub-blocks, k % 1024 == 0).
 //
 // What it runs, for every type in the list (random legal blocks: any bit pattern is one once the F16 scales are sane):
-//   rows   iq::dequant_rows  (the chunked prompt's dense dequantizer) through BOTH kernels (STRATA_DS4_DQ_OLD=0 the coalesced
-//          dq_rows_kernel2, =1 the row-per-lane dq_rows_kernel, and the device's own default), to F16 and BF16, over shapes
-//          that include k % 1024 == 0 (the staged path), odd row counts, and a view that starts mid-matrix.  Every output
-//          element must be written (the buffer starts as NaN), must match the CPU decode bit for bit (1 ulp is reported, not
-//          failed), the old and the new kernel must agree, and nothing outside the buffer may change.
+//   rows   iq::dequant_rows  (the chunked prompt's dense dequantizer) to F16 and BF16, over shapes that include
+//          k % 1024 == 0 (where the kernel once overflowed), odd row counts, and a view that starts mid-matrix.  Every
+//          output element must be written (the buffer starts as NaN) and match the CPU decode bit for bit (1 ulp is
+//          reported, not failed), and nothing outside the buffer may change.
 //   mv     iq::mv  (the GEMV of the token path, ncol 1, and of the verify window, ncol up to 16) against a double reference on
 //          the same int8-rounded activations; a column alone must equal the same column in a wider call bit for bit.
-//   f16    iq::f16_rows (the busy experts' path) for the types it takes; a refusal is printed, never silent.
 //   gguf   (-DDQ_TEST_GGUF) ds4_gguf.cu's own gg::rows and gg::mv on BF16, Q8_0 and ggml-type matrices - the entry points the
 //          engine really calls - including the views the chunked prompt cuts (gemm() takes 128 rows at a time).
 //   gemm   (-DDQ_TEST_GEMM) the chunk GEMM after the dequantizer: the library GEMM (cuBLAS / hipBLAS) and, on HIP, the
 //          engine's own WMMA kernel strata_pf_gemm_f16_ld, against a double reference on the dequantized weights.
 //
-//   dq_dense_test [--reps N] [--shape KxN,KxN] (repeat path) [--device N] [--type 14,13,...|all] [--kernel new|old|default|all] [--path rows,mv,f16,gguf,gemm] [--quick]
-// Prints one RESULT line per (type, path, kernel) and "SUMMARY ... fails=N"; the exit code is 1 when anything failed.
-// A kernel that dies with a sticky device error ends the process: run one --type and --kernel a process (run_dq_test.sh does).
+//   dq_dense_test [--reps N] [--shape KxN,KxN] (repeat path) [--device N] [--type 14,13,...|all] [--path rows,mv,gguf,gemm] [--quick]
+// Prints one RESULT line per (type, path) and "SUMMARY ... fails=N"; the exit code is 1 when anything failed.
+// A kernel that dies with a sticky device error ends the process: run one --type a process (run_dq_test.sh does).
 #include "../../src/models/deepseekv41/ds4_iq.cuh"
 #include "strata/base/settings.hpp"
 #include "strata/models/deepseekv41/hip_or_cuda.h"   // HIP names on a HIP build, the CUDA runtime otherwise
@@ -344,12 +342,9 @@ void note_fail(Tally& t, const std::string& what) {
     if (t.first.empty()) t.first = what;
     std::printf("  FAIL %s\n", what.c_str());
 }
-std::string key(const char* path, const char* type, const char* kernel) { return std::string(type) + " " + path + " " + kernel; }
+std::string key(const char* path, const char* type) { return std::string(type) + " " + path; }
 
 // ------------------------------------------------------------------------------------------------ rows: iq::dequant_rows
-struct Kern { const char* name; };
-const Kern kKerns[] = {{"default"}};
-
 // compare an n x k output with the reference, element by element
 void compare_rows(Tally& t, const std::string& tag, const std::vector<uint16_t>& out, const std::vector<float>& ref, bool have_ref, bool bf16) {
     size_t nan = 0, inf = 0, unw = 0, bad = 0, ulp = 0;
@@ -382,13 +377,13 @@ void compare_rows(Tally& t, const std::string& tag, const std::vector<uint16_t>&
     }
 }
 
-void run_rows(const TypeInfo& ty, const Kern& kn, bool quick) {
+void run_rows(const TypeInfo& ty, bool quick) {
     if (!ty.rows_api) return;
     const int ks[] = {256, 512, 768, 1024, 1280, 2048, 2304, 4096, 5120, 8192};
     const int ns[] = {1, 2, 7, 31, 32, 33, 128, 129, 257};
     const int offs[] = {0, 1};   // rows before the view (the chunk path hands over raw + c0 ld)
     for (bool bf16 : {false, true}) {
-        Tally& t = g_res[key(bf16 ? "rows-bf16" : "rows-f16", ty.name, kn.name)];
+        Tally& t = g_res[key(bf16 ? "rows-bf16" : "rows-f16", ty.name)];
         for (int k : ks) {
             if (quick && !(k == 512 || k == 1024 || k == 4096 || k == 5120)) continue;
             for (int n : ns) {
@@ -409,11 +404,11 @@ void run_rows(const TypeInfo& ty, const Kern& kn, bool quick) {
                     hipError_t e = hipDeviceSynchronize();
                     ++t.cases;
                     char tag[160];
-                    std::snprintf(tag, sizeof tag, "%s %s kernel=%s k=%d n=%d off=%d", ty.name, bf16 ? "bf16" : "f16", kn.name, k, n, off);
+                    std::snprintf(tag, sizeof tag, "%s %s k=%d n=%d off=%d", ty.name, bf16 ? "bf16" : "f16", k, n, off);
                     if (e != hipSuccess) {
                         std::printf("STICKY DEVICE ERROR in %s: %s\n", tag, hipGetErrorString(e));
                         note_fail(t, std::string(tag) + ": device error " + hipGetErrorString(e));
-                        std::printf("RESULT %s cases=%d fail=%d STICKY\n", key("rows", ty.name, kn.name).c_str(), t.cases, t.fail);
+                        std::printf("RESULT %s cases=%d fail=%d STICKY\n", key("rows", ty.name).c_str(), t.cases, t.fail);
                         bail(3);
                     }
                     if (!ok) {
@@ -447,9 +442,9 @@ void run_rows(const TypeInfo& ty, const Kern& kn, bool quick) {
 // first one bit for bit.  Reports the first wrong element and the run it showed in.
 std::vector<std::pair<int, int>> g_rep_shapes;   // --shape KxN,...: the repeat path's shapes instead of the default list
 int g_reps = 0;                                  // --reps N
-void run_repeat(const TypeInfo& ty, const Kern& kn, bool quick) {
+void run_repeat(const TypeInfo& ty, bool quick) {
     if (!ty.rows_api || !ty.ref) return;
-    Tally& t = g_res[key("repeat", ty.name, kn.name)];
+    Tally& t = g_res[key("repeat", ty.name)];
     const int reps = g_reps > 0 ? g_reps : quick ? 5 : 25;
     std::vector<std::pair<int, int>> shapes = {{1024, 300}, {4096, 2048}, {5120, 1000}, {8192, 700}, {1024, 4097}};
     if (!g_rep_shapes.empty()) shapes = g_rep_shapes;
@@ -472,7 +467,7 @@ void run_repeat(const TypeInfo& ty, const Kern& kn, bool quick) {
                 hipError_t e = hipDeviceSynchronize();
                 ++t.cases;
                 char tag[200];
-                std::snprintf(tag, sizeof tag, "%s %s kernel=%s k=%d n=%d run %d of %d", ty.name, bf16 ? "bf16" : "f16", kn.name, k, n, rep + 1, reps);
+                std::snprintf(tag, sizeof tag, "%s %s k=%d n=%d run %d of %d", ty.name, bf16 ? "bf16" : "f16", k, n, rep + 1, reps);
                 if (e != hipSuccess) { std::printf("STICKY DEVICE ERROR in %s: %s\n", tag, hipGetErrorString(e)); bail(3); }
                 if (!ok) { note_fail(t, std::string(tag) + ": refused"); break; }
                 const auto out = down(d_out, cnt);
@@ -495,7 +490,7 @@ void run_mv(const TypeInfo& ty, bool quick) {
     const int ks[] = {256, 1024, 4096, 5120, 8192};
     const int ns[] = {1, 5, 8, 9, 64, 129};
     const int ncs[] = {1, 2, 4, 5, 8, 16};
-    Tally& t = g_res[key("mv", ty.name, "-")];
+    Tally& t = g_res[key("mv", ty.name)];
     std::mt19937_64 xr(77);
     std::normal_distribution<float> nd(0.f, 1.f);
     for (int k : ks) {
@@ -633,42 +628,6 @@ void run_mv(const TypeInfo& ty, bool quick) {
     }
 }
 
-// ------------------------------------------------------------------------------------------------ f16_rows (the busy experts' path)
-void run_f16(const TypeInfo& ty) {
-    if (!ty.rows_api) return;
-    Tally& t = g_res[key("f16rows", ty.name, "-")];
-    const bool takes = iq::f16_rows_ok(ty.id);
-    std::mt19937_64 rng(31 + (uint64_t) ty.id);
-    for (int k : {256, 1024, 4096}) for (int n : {1, 9, 64}) {
-        const size_t rb = row_bytes(ty.id, k);
-        auto raw = make_bytes(ty.id, (size_t) n * (k / ty.bv), rng);
-        uint8_t* d_raw = up(raw);
-        uint16_t* d_o;
-        CK(hipMalloc(&d_o, (size_t) n * k * 2 + 64));
-        fill16(d_o, (size_t) n * k, 0xFFFFu);
-        ++t.cases;
-        const bool ok = iq::f16_rows(ty.id, d_raw, k, n, d_o, k, 0);
-        CK(hipDeviceSynchronize());
-        char tag[120];
-        std::snprintf(tag, sizeof tag, "%s f16_rows k=%d n=%d", ty.name, k, n);
-        if (!ok) {
-            ++t.refused;
-            if (takes) note_fail(t, std::string(tag) + ": refused although f16_rows_ok");
-            else if (t.refused == 1) std::printf("  note: %s: f16_rows_ok is false and f16_rows refuses it (the caller must not send it there)\n", ty.name);
-        } else {
-            if (!takes) note_fail(t, std::string(tag) + ": accepted although f16_rows_ok is false");
-            const auto out = down(d_o, (size_t) n * k);
-            std::vector<float> ref;
-            if (ty.ref) {
-                ref.resize((size_t) n * k);
-                for (int r = 0; r < n; ++r) decode_row(ty.id, &raw[(size_t) r * rb], k, &ref[(size_t) r * k]);
-            }
-            compare_rows(t, tag, out, ref, ty.ref, false);
-        }
-        CK(hipFree(d_o)); CK(hipFree(d_raw));
-    }
-}
-
 #if defined(DQ_TEST_GGUF) || defined(DQ_TEST_GEMM)
 // ------------------------------------------------------------------------------------------------ gguf: ds4_gguf.cu's entry points on Mat
 x3::Mat make_mat(const TypeInfo& ty, const uint8_t* dev, int k, int n) {
@@ -684,9 +643,9 @@ x3::Mat make_mat(const TypeInfo& ty, const uint8_t* dev, int k, int n) {
 #endif
 
 #if defined(DQ_TEST_GGUF)
-void run_gguf(const TypeInfo& ty, const Kern& kn, bool quick) {
+void run_gguf(const TypeInfo& ty, bool quick) {
     if (!ty.dense && ty.id != iq::kQ3_K && ty.id != iq::kQ2_K) return;   // (the dense types, and the two K-quants that share their kernels)
-    Tally& t = g_res[key("gguf-rows", ty.name, kn.name)];
+    Tally& t = g_res[key("gguf-rows", ty.name)];
     const int ks[] = {256, 1024, 2048, 4096, 5120, 8192};
     const int ns[] = {1, 33, 130, 257, 640};
     // rows(): the chunk path's views: gemm() cuts the matrix in runs of `cols` rows, 128-aligned
@@ -715,7 +674,7 @@ void run_gguf(const TypeInfo& ty, const Kern& kn, bool quick) {
                 CK(hipDeviceSynchronize());
                 ++t.cases;
                 char tag[160];
-                std::snprintf(tag, sizeof tag, "%s gg::rows %s kernel=%s k=%d n=%d", ty.name, bf16 ? "bf16" : "f16", kn.name, k, n);
+                std::snprintf(tag, sizeof tag, "%s gg::rows %s k=%d n=%d", ty.name, bf16 ? "bf16" : "f16", k, n);
                 if (gg::launch_errors() != e0) note_fail(t, std::string(tag) + ": gg::rows reported an error");
                 const auto out = down(d_o, (size_t) n * k);
                 std::vector<float> ref((size_t) n * k);
@@ -726,7 +685,7 @@ void run_gguf(const TypeInfo& ty, const Kern& kn, bool quick) {
         }
     }
     // mv(): the GEMV through gg::mv (BF16, Q8_0 and ggml types), ncol 1..16
-    Tally& tm = g_res[key("gguf-mv", ty.name, "-")];
+    Tally& tm = g_res[key("gguf-mv", ty.name)];
     std::mt19937_64 xr(91);
     std::normal_distribution<float> nd(0.f, 1.f);
     const int mks[] = {256, 288, 1024, 4096, 5120};
@@ -800,9 +759,9 @@ void run_gguf(const TypeInfo& ty, const Kern& kn, bool quick) {
 
 #if defined(DQ_TEST_GEMM)
 // ------------------------------------------------------------------------------------------------ gemm: the chunk path after the dequantizer
-void run_gemm(const TypeInfo& ty, const Kern& kn, bool quick) {
+void run_gemm(const TypeInfo& ty, bool quick) {
     if (!ty.dense) return;
-    Tally& t = g_res[key("gemm", ty.name, kn.name)];
+    Tally& t = g_res[key("gemm", ty.name)];
 #if defined(DQ_HIP)
     hipblasHandle_t blas;
     if (hipblasCreate(&blas) != HIPBLAS_STATUS_SUCCESS) { std::printf("hipblasCreate failed\n"); bail(3); }
@@ -824,7 +783,7 @@ void run_gemm(const TypeInfo& ty, const Kern& kn, bool quick) {
         std::vector<uint16_t> x16((size_t) s.rows * s.k);
         for (auto& v : x16) v = f2h(nd(rng));
         uint16_t* d_x = up(x16);
-        const int cols = 256;   // the chunk path's run of rows (gemm() takes w16_elems / k, multiples of 128)
+        const int cols = 1024;   // a run of columns, as gemm() cuts them (w16_elems / k); the WMMA kernel takes 512 or more
         uint16_t* d_w;
         CK(hipMalloc(&d_w, (size_t) cols * s.k * 2));
         std::vector<float> ref_y((size_t) s.rows * s.n), got_y((size_t) s.rows * s.n);
@@ -878,7 +837,7 @@ void run_gemm(const TypeInfo& ty, const Kern& kn, bool quick) {
             }
             CK(hipDeviceSynchronize());
             char tag[160];
-            std::snprintf(tag, sizeof tag, "%s chunk gemm (%s) kernel=%s rows=%d n=%d k=%d", ty.name, path == 0 ? "library" : "wmma", kn.name, s.rows, s.n, s.k);
+            std::snprintf(tag, sizeof tag, "%s chunk gemm (%s) rows=%d n=%d k=%d", ty.name, path == 0 ? "library" : "wmma", s.rows, s.n, s.k);
             if (!taken) { std::printf("  note: %s: the engine's WMMA kernel declined (device or shape), the library GEMM runs instead\n", tag); continue; }
             ++t.cases;
             got_y = down(d_y, (size_t) s.rows * s.n);
@@ -939,12 +898,11 @@ int main(int argc, char** argv) {
     int dev = 0;
     bool quick = false;
     std::vector<int> types;
-    std::string kernel = "all", paths = "rows,mv,f16,gguf,gemm"   /* repeat is on request: --path repeat */;
+    std::string paths = "rows,mv,gguf,gemm"   /* repeat is on request: --path repeat */;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--device" && i + 1 < argc) dev = std::atoi(argv[++i]);
         else if (a == "--type" && i + 1 < argc) { const std::string v = argv[++i]; if (v != "all") types = parse_list(v.c_str()); }
-        else if (a == "--kernel" && i + 1 < argc) kernel = argv[++i];
         else if (a == "--path" && i + 1 < argc) paths = argv[++i];
         else if (a == "--quick") quick = true;
         else if (a == "--reps" && i + 1 < argc) g_reps = std::atoi(argv[++i]);
@@ -969,19 +927,15 @@ int main(int argc, char** argv) {
     for (int id : types) {
         const TypeInfo* ty = find_type(id);
         if (!ty) { std::printf("not a type this test knows: %d\n", id); return 2; }
-        for (const Kern& kn : kKerns) {
-            if (kernel != "all" && kernel != kn.name) continue;
-            if (want("rows")) run_rows(*ty, kn, quick);
-            if (want("repeat")) run_repeat(*ty, kn, quick);
+        if (want("rows")) run_rows(*ty, quick);
+        if (want("repeat")) run_repeat(*ty, quick);
 #if defined(DQ_TEST_GGUF)
-            if (want("gguf")) run_gguf(*ty, kn, quick);
+        if (want("gguf")) run_gguf(*ty, quick);
 #endif
 #if defined(DQ_TEST_GEMM)
-            if (want("gemm")) run_gemm(*ty, kn, quick);
+        if (want("gemm")) run_gemm(*ty, quick);
 #endif
-        }
         if (want("mv")) run_mv(*ty, quick);
-        if (want("f16")) run_f16(*ty);
     }
     bail(g_fails ? 1 : 0);
 }

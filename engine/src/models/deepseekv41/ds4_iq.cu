@@ -1567,7 +1567,7 @@ void mv_nc(const Jobs& J, int nj, int max_n, int max_c, cudaStream_t s) {
 // (value = d s q - m of its half, ggml's dequantize_row_*), rounded to BF16 (bf16) or F16.
 // The 32 values go through shared memory and are written coalesced (a warp's 32 threads cover 1024 contiguous values): a
 // thread writing its own 32 values straight to dst wrote 2 bytes every 64 (a warp's store touches 32 cache lines), which
-// measured 0.5 G weights/s on the R9700 - the 8K prompt's q_b stage 4 s.  STRATA_DS4_DQ_OLD=1 keeps the old kernel for A/B.
+// measured 0.5 G weights/s on the R9700 - the 8K prompt's q_b stage 4 s.
 template <int T>
 __global__ void __launch_bounds__(kThreads) dq_rows_kernel2(const uint8_t* __restrict__ raw, size_t ld, int k, int n,
                                                             uint16_t* __restrict__ dst, bool bf16) {

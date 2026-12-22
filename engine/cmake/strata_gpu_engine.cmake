@@ -544,8 +544,8 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
       add_test(NAME ds4_iq_mxfp4 COMMAND ds4_iq_test --type 39 --shape 5120,2304)
       add_test(NAME ds4_iq_mxfp4_down COMMAND ds4_iq_test --type 17,16,22,18,21,11 --down 39 --shape 5120,2304)
       set_tests_properties(ds4_iq_kquants ds4_iq_ds41_shape ds4_iq_mxfp4 ds4_iq_mxfp4_down PROPERTIES TIMEOUT 600)
-      # the dense weights (ds4_iq.cu dequant_rows / mv / f16_rows, ds4_gguf.cu rows / mv, the chunk GEMM) against a CPU reference for every
-      # dense type and shape, no ggml, no model: tests/dsv41/dq_dense_test.cpp (run_dq_test.sh runs it a process a type and kernel)
+      # the dense weights (ds4_iq.cu dequant_rows / mv, ds4_gguf.cu rows / mv, the chunk GEMM) against a CPU reference for every
+      # dense type and shape, no ggml, no model: tests/dsv41/dq_dense_test.cpp (run_dq_test.sh runs it a process a type)
       set_source_files_properties(tests/dsv41/dq_dense_test.cpp PROPERTIES LANGUAGE ${_ds4_test_lang})
       add_executable(ds4_dq_test tests/dsv41/dq_dense_test.cpp ${_ds4}/ds4_iq.cu ${_ds4}/ds4_tq.cu ${_ds4}/ds4_gguf.cu)
       target_include_directories(ds4_dq_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${_strata_gpu_include_directories}
