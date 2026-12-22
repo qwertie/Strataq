@@ -51,9 +51,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # the cuda12 package is the one for Pascal and Volta: sm_60 needs STRATA_EXPERIMENTAL_SM60
-          - { cuda: '12.9', image: '12.9.1-devel-ubuntu24.04', archs: '60-real;61-real;70-real;86-real', sm60: 'ON' }
-          - { cuda: '13.0', image: '13.0.2-devel-ubuntu24.04', archs: '75-real;86-real;120-real', sm60: 'OFF' }
+          # releases are built with CUDA 13 (ci/config.json); 12.9 is for people who build with an older toolkit
+          - { cuda: '12.9', image: '12.9.1-devel-ubuntu24.04', archs: '75-real;86-real' }
+          - { cuda: '13.0', image: '13.0.2-devel-ubuntu24.04', archs: '75-real;86-real;120-real' }
     steps:
       - name: Tools
         run: |
@@ -72,7 +72,7 @@ jobs:
         run: |
           nvcc --version | tail -2
           cmake -S engine --preset cuda-compile -B build \
-            "-DCMAKE_CUDA_ARCHITECTURES=${{ matrix.archs }}" -DSTRATA_EXPERIMENTAL_SM60=${{ matrix.sm60 }} \
+            "-DCMAKE_CUDA_ARCHITECTURES=${{ matrix.archs }}" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache
       - name: Build strata-qwen4 and strata_kq
         run: cmake --build build --target strata-qwen4 strata_kq -j "$(nproc)"
