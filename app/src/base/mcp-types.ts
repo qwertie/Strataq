@@ -1,4 +1,4 @@
-/** What the server and the page share about tools from MCP (Model Context Protocol) servers, which the Chat tab's
+/** What the server and the page share about tools from MCP (Model Context Protocol) servers, which the Chat page's
  *  chats can use: the server starts the MCP servers (app/src/mcp/) and runs the calls the model makes to their tools
  *  (server/tool-loop.ts). */
 import { type OpenAIChatRequest } from './dialects.ts';
@@ -28,7 +28,7 @@ export interface McpOverview {
     servers: McpServerStatus[];
 }
 
-/** A chat request of the Chat tab (`POST /api/chat`): an OpenAI Chat Completions request that may also name MCP
+/** A chat request of the Chat page (`POST /api/chat`): an OpenAI Chat Completions request that may also name MCP
  *  servers whose tools the server runs for the model. */
 export interface ChatTabRequest extends OpenAIChatRequest {
     /** Names of the MCP servers whose tools the model may use. */
@@ -50,7 +50,7 @@ export interface ToolOutcome {
     pictures?: string[];
 }
 
-/** A step of the server's tool loop, sent to the Chat tab as `strataq_tool` in a chunk with an empty delta. The
+/** A step of the server's tool loop, sent to the Chat page as `strataq_tool` in a chunk with an empty delta. The
  *  `call` events of a round all come before its first `result`. */
 export type ToolActivity =
     | { event: 'call'; id: string; name: string; arguments: Record<string, unknown> }

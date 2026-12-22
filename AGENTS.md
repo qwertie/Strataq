@@ -25,7 +25,7 @@ take anything you need from them out of the history (the last commit that has th
 
 ## Running Strataq for a user
 
-The user needs an engine program for their card and the model's GGUF files. The Models tab downloads the models in
+The user needs an engine program for their card and the model's GGUF files. The Models page downloads the models in
 `data/downloadable-models.json` (pinned Hugging Face files, with their picture reader and drafter as add-ons) and
 the prebuilt engines of Strataq's GitHub releases (`ci/README.md`, `ci/installer-packaging/README.md`). It finds engines among the
 downloaded ones and, when started from a checkout (`--checkout`), among the checkout's builds, and offers to build a
@@ -37,12 +37,12 @@ with `Build-engine.cmd` or `Build-engine.sh` ([docs/DEVELOPING.md](docs/DEVELOPI
    browser, or `npm start` in `app/`. The first start needs `npm ci` and `npm run build` in `app/`, which the
    launchers do.
 2. A model configuration (`<name>.json` in the checkout's `user-data` folder, or `--user-data DIR`) names the model's
-   GGUF file or folder (`model`) and the engine's arguments. The Models tab sets the model family (`arch`) from the
+   GGUF file or folder (`model`) and the engine's arguments. The Models page sets the model family (`arch`) from the
    file; without an `exe`, the newest build of the family's engine runs (`app/src/base/model-configs.ts`,
    `app/src/base/engines.ts`). Create one there, or write the file. On the first load the server makes the engine's pack
    in `strataq-packs/` beside the model (`app/src/packs/`); the pack is internal and never named in the model
    configuration.
-3. Load it on the Models tab, or start the server with `npm start -- --load <name>` in the checkout's `app/` folder
+3. Load it on the Models page, or start the server with `npm start -- --load <name>` in the checkout's `app/` folder
    (it passes `--checkout ..`, which names the checkout that holds the engine builds and `user-data` folder).
 
 Check the result before you report success: `/health` and `/v1/models` at the printed address, then one real

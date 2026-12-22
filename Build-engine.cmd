@@ -3,13 +3,13 @@ rem Builds Strataq's engine programs and its picture reader for this PC's graphi
 rem (NVIDIA) or engine\build\hip-release (AMD), where the app finds them. "Build-engine.cmd strata-qwen4" builds one
 rem engine (strata-qwen4 or strata-ds41) and the picture reader; "Build-engine.cmd strata-vision" builds only the
 rem picture reader; without a name it builds both engines and the reader. Engines come with strataq-util, which reads
-rem the GPUs for the app's Monitor tab. strata-q38 and strata-q36 are old names of strata-qwen4 (Qwen3.6 runs there).
-rem The Models tab runs it in a new window when a model's engine is missing. It needs Visual Studio's C++
+rem the GPUs for the app's Activity page. strata-q38 and strata-q36 are old names of strata-qwen4 (Qwen3.6 runs there).
+rem The Models page runs it in a new window when a model's engine is missing. It needs Visual Studio's C++
 rem tools with CMake, and NVIDIA's CUDA Toolkit or AMD's HIP SDK (Install-build-tools.cmd installs them); it downloads
 rem the picture reader's llama.cpp source with Windows' own curl and tar. STRATAQ_HIP_ARCH (e.g. gfx1100) sets the AMD
 rem chip when it cannot be detected. "--tests" builds everything, the test programs included, for ctest
 rem (docs/DEVELOPING.md, "GPU tests"). "--check" builds nothing: it prints a "Missing [tool] ..." line for each tool
-rem that is not there (tool: vs, cmake, gpu, cuda, hip, hip-arch or download), which the Models tab and
+rem that is not there (tool: vs, cmake, gpu, cuda, hip, hip-arch or download), which the Models page and
 rem Install-build-tools.cmd read. For release packages (ci/installer-packaging/README.md), built on PCs without the
 rem card:
 rem STRATAQ_BACKEND (cuda or hip) sets the kind of card, STRATAQ_CUDA_ARCH the NVIDIA architectures (CMake's list;
@@ -154,7 +154,7 @@ if "%tests%"=="ON" (
 )
 if defined reader set "built=!built!, %reader%"
 echo.
-echo Done in "%build%": !built:~2!. Strataq's Models tab finds them by itself.
+echo Done in "%build%": !built:~2!. Strataq's Models page finds them by itself.
 if "%tests%"=="ON" echo Run the tests with: ctest --test-dir "%build%" --output-on-failure
 if "%~1"=="" pause
 exit /b 0

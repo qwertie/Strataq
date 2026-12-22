@@ -30,16 +30,6 @@
         "ru": "Также сообщается:",
         "zh": "其他报告值："
     },
-    "Apply": {
-        "de": "Übernehmen",
-        "es": "Aplicar",
-        "fr": "Appliquer",
-        "ja": "適用",
-        "ko": "적용",
-        "pt": "Aplicar",
-        "ru": "Применить",
-        "zh": "应用"
-    },
     "Also write these settings into the model configuration, for the next time it loads": {
         "de": "Diese Einstellungen auch in die Modellkonfiguration schreiben, für das nächste Laden",
         "es": "Escribir también estos ajustes en la configuración de modelo, para la próxima vez que se cargue",
@@ -49,16 +39,6 @@
         "pt": "Gravar também estas configurações na configuração de modelo, para a próxima vez que for carregada",
         "ru": "Записать эти настройки и в конфигурацию модели, для следующей загрузки",
         "zh": "同时把这些设置写入模型配置，供下次加载使用"
-    },
-    "Apply and save as default": {
-        "de": "Übernehmen und als Standard speichern",
-        "es": "Aplicar y guardar como predeterminado",
-        "fr": "Appliquer et enregistrer par défaut",
-        "ja": "適用して既定値として保存",
-        "ko": "적용하고 기본값으로 저장",
-        "pt": "Aplicar e salvar como padrão",
-        "ru": "Применить и сохранить по умолчанию",
-        "zh": "应用并保存为默认值"
     },
     "Undo edits": {
         "de": "Änderungen verwerfen",
@@ -769,66 +749,6 @@
         "ru": "сейчас {link}",
         "zh": "当前 {link}"
     },
-    "No model is loaded.": {
-        "de": "Es ist kein Modell geladen.",
-        "es": "No hay ningún modelo cargado.",
-        "fr": "Aucun modèle n'est chargé.",
-        "ja": "モデルが読み込まれていません。",
-        "ko": "불러온 모델이 없습니다.",
-        "pt": "Nenhum modelo está carregado.",
-        "ru": "Модель не загружена.",
-        "zh": "未加载模型。"
-    },
-    "Engine facts reported at start:": {
-        "de": "Beim Start gemeldete Angaben der Engine:",
-        "es": "Datos que informó el motor al arrancar:",
-        "fr": "Informations signalées par le moteur au démarrage :",
-        "ja": "起動時にエンジンが報告した情報:",
-        "ko": "시작할 때 엔진이 보고한 정보:",
-        "pt": "Dados informados pelo motor ao iniciar:",
-        "ru": "Сведения, которые движок сообщил при запуске:",
-        "zh": "引擎启动时报告的信息："
-    },
-    "Model configuration {name} · {family} · context {n} tokens": {
-        "de": "Modellkonfiguration {name} · {family} · Kontext {n} Token",
-        "es": "Configuración de modelo {name} · {family} · contexto de {n} tokens",
-        "fr": "Configuration de modèle {name} · {family} · contexte de {n} tokens",
-        "ja": "モデル構成 {name} · {family} · コンテキスト {n} トークン",
-        "ko": "모델 구성 {name} · {family} · 컨텍스트 {n}토큰",
-        "pt": "Configuração de modelo {name} · {family} · contexto de {n} tokens",
-        "ru": "Конфигурация модели {name} · {family} · контекст {n} токенов",
-        "zh": "模型配置 {name} · {family} · 上下文 {n} 个令牌"
-    },
-    "engine {version}": {
-        "de": "Engine {version}",
-        "es": "motor {version}",
-        "fr": "moteur {version}",
-        "ja": "エンジン {version}",
-        "ko": "엔진 {version}",
-        "pt": "motor {version}",
-        "ru": "движок {version}",
-        "zh": "引擎 {version}"
-    },
-    "Requests in progress": {
-        "de": "Laufende Anfragen",
-        "es": "Solicitudes en curso",
-        "fr": "Requêtes en cours",
-        "ja": "処理中のリクエスト",
-        "ko": "진행 중인 요청",
-        "pt": "Solicitações em andamento",
-        "ru": "Выполняемые запросы",
-        "zh": "进行中的请求"
-    },
-    "None.": {
-        "de": "Keine.",
-        "es": "Ninguna.",
-        "fr": "Aucune.",
-        "ja": "なし。",
-        "ko": "없음.",
-        "pt": "Nenhuma.",
-        "ru": "Нет.",
-        "zh": "无。"
-    },
     "monitor.memory-help": {
         "en": "Each bar is a memory: the GPU(s), RAM and the SSD. Drag a bar's divider to resize the engine's pool in it while the model runs (Escape while dragging cancels).",
         "de": "Jeder Balken ist ein Speicher: die GPU(s), der RAM und die SSD. Zieh den Trenner eines Balkens, um den Pool der Engine darin zu ändern, während das Modell läuft (Escape beim Ziehen bricht ab).",
@@ -839,16 +759,6 @@
         "pt": "Cada barra é uma memória: a(s) GPU(s), a RAM e o SSD. Arraste o divisor de uma barra para redimensionar o pool do motor nela enquanto o modelo roda (Esc durante o arraste cancela).",
         "ru": "Каждая полоса — это память: GPU, ОЗУ и SSD. Перетащите разделитель полосы, чтобы изменить размер пула движка в ней, пока модель работает (Esc во время перетаскивания отменяет).",
         "zh": "每条横条代表一种内存：GPU、内存和 SSD。模型运行时拖动横条的分隔线可调整其中引擎池的大小（拖动时按 Esc 取消）。"
-    },
-    "Started": {
-        "de": "Gestartet",
-        "es": "Iniciada",
-        "fr": "Démarrée",
-        "ja": "開始",
-        "ko": "시작 시각",
-        "pt": "Iniciada",
-        "ru": "Начат",
-        "zh": "开始时间"
     },
     "Number of simultaneous conversations: {n}": {
         "de": "Anzahl gleichzeitiger Unterhaltungen: {n}",
@@ -880,16 +790,6 @@
         "pt": "Linhas em uso, em média. Um passo faz os seus grupos de pipeline atravessarem o modelo; calcula uma linha por token: o próximo token de uma conversa, ou um token adivinhado em verificação.",
         "ru": "Среднее число занятых строк. Шаг прогоняет свои группы конвейера через модель и вычисляет по строке на токен: следующий токен беседы или проверяемый угаданный токен.",
         "zh": "平均使用的行数。每一步让其流水线组通过模型，为每个令牌计算一行：对话的下一个令牌，或正在验证的猜测令牌。"
-    },
-    "Each pipeline group is set to at most {n} rows per step.": {
-        "de": "Jede Pipeline-Gruppe ist auf höchstens {n} Zeilen pro Schritt eingestellt.",
-        "es": "Cada grupo de canalización está limitado a {n} filas por paso como máximo.",
-        "fr": "Chaque groupe de pipeline est réglé sur {n} lignes par étape au plus.",
-        "ja": "各パイプライングループは 1 ステップあたり最大 {n} 行に設定されています。",
-        "ko": "각 파이프라인 그룹은 스텝당 최대 {n}행으로 설정되어 있습니다.",
-        "pt": "Cada grupo de pipeline está definido para no máximo {n} linhas por passo.",
-        "ru": "Каждая группа конвейера ограничена {n} строками за шаг.",
-        "zh": "每个流水线组设置为每步最多 {n} 行。"
     },
     "{n} experts/token": {
         "de": "{n} Experten/Token",
@@ -997,26 +897,6 @@
         "ru": "При текущих настройках можно подать не больше {n} токенов; если черновик не уверен в догадках, их число уменьшается ради экономии времени.",
         "zh": "按当前设置最多可提交 {n} 个令牌；当草稿模型对猜测没有把握时，会减少实际数量以节省时间。"
     },
-    "{read} of {total} read": {
-        "de": "{read} von {total} gelesen",
-        "es": "{read} de {total} leídos",
-        "fr": "{read} sur {total} lus",
-        "ja": "{total} 中 {read} 読み込み済み",
-        "ko": "{total} 중 {read} 읽음",
-        "pt": "{read} de {total} lidos",
-        "ru": "прочитано {read} из {total}",
-        "zh": "已读取 {read} / {total}"
-    },
-    "Prompt tokens read so far, of the prompt being read": {
-        "de": "Bisher gelesene Prompt-Token des Prompts, der gerade gelesen wird",
-        "es": "Tokens leídos hasta ahora del prompt que se está leyendo",
-        "fr": "Tokens lus jusqu'ici du prompt en cours de lecture",
-        "ja": "読み込み中のプロンプトのうち、これまでに読んだトークン",
-        "ko": "읽고 있는 프롬프트에서 지금까지 읽은 토큰",
-        "pt": "Tokens lidos até agora do prompt que está sendo lido",
-        "ru": "Сколько токенов читаемого промпта уже прочитано",
-        "zh": "正在读取的提示词中已读取的令牌"
-    },
     "Prompt tokens a kept conversation already held, which are not read again": {
         "de": "Prompt-Token, die eine aufbewahrte Unterhaltung schon hatte und die nicht erneut gelesen werden",
         "es": "Tokens del prompt que una conversación guardada ya tenía y que no se vuelven a leer",
@@ -1088,25 +968,24 @@
         "ru": "Ничем не занято.",
         "zh": "未被任何东西使用。"
     },
-    "Save changes as default": {
-        "de": "Änderungen als Standard speichern",
-        "es": "Guardar los cambios como predeterminados",
-        "fr": "Enregistrer les changements par défaut",
-        "ja": "変更を既定として保存",
-        "ko": "변경 사항을 기본값으로 저장",
-        "pt": "Salvar as alterações como padrão",
-        "ru": "Сохранить изменения по умолчанию",
-        "zh": "将更改保存为默认值"
+    "Now": {
+        "de": "Jetzt",
+        "es": "Ahora",
+        "fr": "En ce moment",
+        "ja": "現在",
+        "ko": "지금",
+        "pt": "Agora",
+        "ru": "Сейчас",
+        "zh": "当前"
     },
-    "monitor.save-changes-help": {
-        "en": "Write the live settings changed since the last save, such as the pools' sizes, into the model configuration, for the next time it loads",
-        "de": "Die seit dem letzten Speichern geänderten Live-Einstellungen, etwa die Größen der Pools, in die Modellkonfiguration schreiben, für das nächste Laden",
-        "es": "Escribir en la configuración del modelo los ajustes en vivo cambiados desde el último guardado, como el tamaño de los pools, para la próxima vez que se cargue",
-        "fr": "Écrire dans la configuration du modèle les réglages en direct changés depuis le dernier enregistrement, comme la taille des pools, pour le prochain chargement",
-        "ja": "前回の保存以降に変えたライブ設定 (プールのサイズなど) をモデル構成に書き込み、次の読み込みで使います",
-        "ko": "마지막 저장 이후 바꾼 실시간 설정(풀 크기 등)을 모델 구성에 기록해 다음 로드 때 씁니다",
-        "pt": "Gravar na configuração do modelo as configurações ao vivo alteradas desde o último salvamento, como o tamanho dos pools, para a próxima vez que ele for carregado",
-        "ru": "Записать в конфигурацию модели живые настройки, изменённые после последнего сохранения (например, размеры пулов), для следующей загрузки",
-        "zh": "将上次保存后更改的实时设置（如池的大小）写入模型配置，供下次加载时使用"
+    "Conversations in memory": {
+        "de": "Unterhaltungen im Speicher",
+        "es": "Conversaciones en memoria",
+        "fr": "Conversations en mémoire",
+        "ja": "メモリ内の会話",
+        "ko": "메모리에 있는 대화",
+        "pt": "Conversas na memória",
+        "ru": "Разговоры в памяти",
+        "zh": "内存中的对话"
     }
 }

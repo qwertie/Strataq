@@ -2,7 +2,7 @@
  *  Reading the pictures of a loaded model's chat requests. Qwen models get each picture's rows from the picture
  *  reader (engine/picture-reader.ts); DeepSeek V4.1's engine reads the pixels itself with its own vision tower, so
  *  the server only decodes and resizes them. Either way the pictures reach the engine in the file that a `RUNI`
- *  request names (docs/contracts/requests.md), which is deleted after the request.
+ *  request names (docs/contracts/protocol.md), which is deleted after the request.
  */
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';

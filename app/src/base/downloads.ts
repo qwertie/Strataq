@@ -1,7 +1,7 @@
 /**
  *  The models Strataq can download, as `data/downloadable-models.json` lists them, and the server's downloads as the
- *  Download tab sees them. Downloading a model is separate from model configurations: a download fills a folder of the
- *  models folder, and a model configuration then names the model's file.
+ *  Get models page sees them. Downloading a model is separate from model configurations: a download fills a folder of
+ *  the models folder, and a model configuration then names the model's file.
  */
 
 /** The models Strataq can download: `data/downloadable-models.json`. */
@@ -32,7 +32,7 @@ export interface DownloadFamily {
 export interface DownloadPack {
     /** Name of the pack's folder in its family's folder, which also identifies it in its family (`IQ3_S`). */
     id: string;
-    /** Who made the files (`ISTA-DASLab`, `Unsloth`, `Gyro`); the Download tab recommends ISTA-DASLab first, then
+    /** Who made the files (`ISTA-DASLab`, `Unsloth`, `Gyro`); the Get models page recommends ISTA-DASLab first, then
      *  Unsloth, then Gyro (MAKERS). */
     maker: string;
     /** One sentence about the pack for the reader, if there is something to say (`fastest`). */

@@ -9,7 +9,7 @@ contributors; the README covers everyday use. The app's tests are in the
 `Build-engine.cmd` (Windows) and `Build-engine.sh` (Linux) in the checkout build an engine for the card they find
 (`Build-engine.cmd strata-qwen4`; without a name, both engines `strata-qwen4` and `strata-ds41` plus the picture
 reader) into `engine/build/cuda-release` or
-`engine/build/hip-release`. The Models tab's **Build it** button runs them. For an AMD card they detect the chip
+`engine/build/hip-release`. The Models page's **Build it** button runs them. For an AMD card they detect the chip
 (`STRATAQ_HIP_ARCH=gfx1100` sets it) and take ROCm from `ROCM_PATH`, else on Windows from `HIP_PATH`, the checkout's
 `.rocm-win` or the `rocm-sdk` command, and on Linux from `/opt/rocm`. They copy the tuning tables of
 `engine/tools/hip/` into a `tuning` folder beside the engine (see below), and on Windows the HIP runtime's DLLs too.

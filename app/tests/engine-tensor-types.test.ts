@@ -51,6 +51,6 @@ describe('findUnsupportedTypes', () => {
     it('says which types and what to do', () => {
         expect(describeUnsupportedTypes(['IQ2_XS', 'Q4_K'])).toBe('This model file stores some of its weights as '
             + 'IQ2_XS, Q4_K, which Strataq\'s engine cannot run yet. Choose another pack (quantization) of this model '
-            + 'on the Download tab.');
+            + 'on the Get models page.');
     });
 });

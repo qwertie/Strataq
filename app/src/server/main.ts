@@ -120,12 +120,12 @@ const HELP = `Strataq server: the OpenAI- and Anthropic-compatible APIs and the 
 
   --network-exposed auto|yes|no
                    whether other computers on the network may use Strataq. Without it, the choice saved on the
-                   Models tab's Connect section counts, else auto. auto means yes with --auto-expose, else no
+                   Connect page counts, else auto. auto means yes with --auto-expose, else no
   --auto-expose    makes auto mean yes; the "Strataq in browser" launchers pass it
   --host ADDRESS   where to listen, which decides alone (without it: 127.0.0.1, this computer only, or all
                    addresses when other computers may use Strataq)
   --port N         port (default 8080, or $STRATAQ_PORT; 0 picks a free one)
-  --checkout DIR   a source checkout of Strataq: its builds are the engines, and the Models tab can build
+  --checkout DIR   a source checkout of Strataq: its builds are the engines, and the Models page can build
                    missing ones with its Build-engine script (the checkout's launchers pass it)
   --user-data DIR  folder of the model configuration files, <name>.json, and mcp.json (default:
                    $STRATAQ_USER_DATA, else the checkout's user-data folder, else %APPDATA%\\Strataq on
@@ -135,15 +135,15 @@ const HELP = `Strataq server: the OpenAI- and Anthropic-compatible APIs and the 
                    Windows, ~/.local/share/strataq on Linux)
   --models DIR     where downloaded models go unless you choose another folder (default: ~/Strataq/models)
   --default-chat-work-folder DIR
-                   the Chat tab's starting working folder, with --grant-agent-access (default: ~/Strataq/work)
+                   the Chat page's starting working folder, with --grant-agent-access (default: ~/Strataq/work)
   --api-key KEY    key that clients on other computers, and web pages of other sites on any computer, must send
                    (or $STRATAQ_API_KEY). Without it, Strataq makes a key when other computers may first use it,
                    saves it in the user-data folder and shows it on the Connect section, where requiring it can be
                    turned off; pages of other sites are then refused
-  --mcp FILE       the MCP servers whose tools the Chat tab can use, in Claude Desktop's format
+  --mcp FILE       the MCP servers whose tools the Chat page can use, in Claude Desktop's format
                    (default: <user-data>/mcp.json)
   --load NAME            load the model named by this configuration at start
   --open                 open the page in the browser
-  --grant-agent-access   allow the Chat tab's agent to run JS/TS scripts and access folders on this computer`;
+  --grant-agent-access   allow the Chat page's agent to run JS/TS scripts and access folders on this computer`;
 
 void main();

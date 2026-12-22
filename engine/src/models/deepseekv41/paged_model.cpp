@@ -1,5 +1,5 @@
 #include "strata/common/kernels/routing_stats.hpp"
-#include "strata/common/serve/request_output.hpp"
+#include "strata/common/serve/protocol.hpp"
 // src/models/deepseekv41/paged_model.cpp - strata-ds41: DeepSeek V4.1 on the shared paged engine (paged_model.hpp):
 // its start and its side of the engine's model interface (strata/common/serve/paged_model.hpp).
 #include "strata/models/deepseekv41/paged_model.hpp"
@@ -34,7 +34,6 @@
 #include <utility>
 #include <vector>
 
-using strata::serve::print_response;
 
 namespace strata::ds4 {
 namespace {
@@ -278,7 +277,7 @@ public:
     }
     void set_hop_holders(const int32_t* holders) override { m_.set_hop_holders(holders); }
     void report_hops() const override { m_.report_hops(); }
-    bool prepare_images(const strata::serve::RequestLine& request, const std::vector<int64_t>& ids,
+    bool prepare_images(const strata::serve::Command& request, const std::vector<int64_t>& ids,
                         std::vector<strata::core::ConversationImageKey>& images, std::string& err) override;
     void attach_images(const PagedParts&) override {}
     void start_request(int session, const strata::serve::RequestStart& r) override;
@@ -328,7 +327,7 @@ public:
         return m_.lay_out_prompt((int) card.index, get_lent_rows(chunk), device, host, err);
     }
     bool raise_prompt_ceiling(int64_t chunk, std::string& err) override {
-        if (!m_.raise_prompt_chunk((int) chunk, err))   // (CHANGE_SETTINGS takes at most INT32_MAX)
+        if (!m_.raise_prompt_chunk((int) chunk, err))   // (a `set` takes at most INT32_MAX)
             return false;
         prompt_ceiling_ = chunk;
         return true;
@@ -363,17 +362,7 @@ public:
     int get_experts_per_token() const override { return m_.get_experts_per_token(); }
     int get_route_prior_pct() const override { return m_.get_route_prior_pct(); }
     void set_route_prior_pct(int pct) override { m_.set_route_prior_pct(pct); }
-    void print_info(int slots, int) const override {
-        for (const std::string& line : m_.info_lines())
-            std::printf("%s\n", line.c_str());
-        if (slots > 0)
-            std::printf("INFO batch_slots=%d slot_cache=0\n", slots);
-    }
-    void print_done(const strata::serve::RequestDone& d) const override {
-        print_response("DONE %lld %lld %.1f %.1f %s %lld %lld %lld 0 0\n", (long long) d.produced, (long long) d.prompt,
-                    d.prompt_ms, d.decode_ms, d.finish, (long long) d.guessed_right, (long long) d.guessed,
-                    (long long) d.resumed);
-    }
+    void describe(strata::Json& info) const override { m_.describe(info); }
     void end_request() override {
         const Stats now = m_.stats();
         if (counters_from_ && now.tokens > counters_from_->tokens)
@@ -581,7 +570,7 @@ int run_paged_engine(int argc, char** argv) {
     strata::core::RamExperts ram;
     o.expert_pages = &ram;
     Model m;
-    strata::serve::say_status("Reading the model's weights");
+    strata::serve::get_protocol().start_status("Reading the model's weights");
     if (!m.load(o, err)) {
         std::fprintf(stderr, "error: %s: %s\n", kProgram.c_str(), err.c_str());
         return 1;
@@ -761,17 +750,18 @@ PagedParts PagedDeepSeek::make_parts(PagedCard& card, size_t first, size_t count
     return parts;
 }
 
-bool PagedDeepSeek::prepare_images(const strata::serve::RequestLine& request, const std::vector<int64_t>& ids,
+bool PagedDeepSeek::prepare_images(const strata::serve::Command& request, const std::vector<int64_t>& ids,
                                     std::vector<strata::core::ConversationImageKey>& images, std::string& err) {
     pending_images_.clear();
-    if (!request.pictures)
+    const std::string* const file = request.find("pictures");
+    if (!file)
         return true;
     if (m_.image_token() < 0) {
         err = "this engine has no vision tower, so it cannot read pictures";
         return false;
     }
     std::vector<Pic> pictures;
-    if (!read_pics(request.file, pictures, err))
+    if (!read_pics(*file, pictures, err))
         return false;
     int64_t end = 0;
     for (const Pic& picture : pictures) {
@@ -906,8 +896,8 @@ bool PagedDeepSeek::read_prompt(const PagedParts& parts, const std::vector<int64
     const std::vector<int> tokens(ids.begin() + from, ids.begin() + end + (last ? 1 : 0));
     bool moved = false;   // (a yield before the run's first chunk would read nothing)
     m_.set_progress([&](int64_t done) {
-        moved = true;
-        control.progress(from + std::min(done, n));
+        moved = done > 0;
+        control.on_progress(from + std::min(done, n));
     });
     m_.set_cancel(control.should_stop);
     if (control.should_yield)

@@ -1,5 +1,5 @@
 /**
- *  The downloaded models that no model configuration names yet, which the Models tab lists so that the reader can set
+ *  The downloaded models that no model configuration names yet, which the Models page lists so that the reader can set
  *  them up: the models in the models folder (in its family and pack folders) and those of finished downloads
  *  elsewhere.
  */

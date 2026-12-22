@@ -1,5 +1,5 @@
 // include/strata/common/experts/expert_traffic.hpp - counts of what an expert pool (ExpertPages, RamExperts) did
-// since the engine started, for GET_MEMORY_USE's EXPERT_TRAFFIC line (memory_report.hpp) and the Monitor page.
+// since the engine started, for the memory report and the Monitor page.
 #pragma once
 
 #include <atomic>

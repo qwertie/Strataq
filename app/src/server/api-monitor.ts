@@ -4,9 +4,10 @@ import { type ChatEvent } from './model.ts';
 /** Number of requests the API monitor keeps. */
 const KEPT_REQUESTS = 100;
 
-/** Keeps the most recent API requests with their inputs, prompts and outputs, for the API Monitor tab. */
+/** Keeps the most recent API requests with their inputs, prompts and outputs, for the Activity page. */
 export class ApiMonitor {
     private readonly records: RequestDetail[] = [];
+    private readonly aborts = new WeakMap<RequestDetail, AbortController>();
     private nextId = 1;
 
     /** Starts the record of a request. */
@@ -29,6 +30,21 @@ export class ApiMonitor {
         return this.records.find(r => r.id === id);
     }
 
+    /** Cancels a request, if it has not finished; returns false if it is not kept. */
+    cancel(id: string): boolean {
+        const record = this.get(id);
+        if (record)
+            this.aborts.get(record)?.abort();
+        return !!record;
+    }
+
+    /** Gets a signal that aborts when the request of `record` is cancelled here or `other` aborts. */
+    getSignal(record: RequestDetail, other: AbortSignal): AbortSignal {
+        const abort = new AbortController();
+        this.aborts.set(record, abort);
+        return AbortSignal.any([abort.signal, other]);
+    }
+
     /** Gets the requests that have not finished. */
     getActive(): RequestSummary[] {
         return this.records.filter(r => !r.finishedAt).map(getSummary);
@@ -47,6 +63,7 @@ export async function* recordChat(record: RequestDetail, events: AsyncIterable<C
             case 'progress':
                 record.state = 'reading';
                 record.read = e.read;
+                record.reused = e.reused;
                 break;
             case 'reasoning':
             case 'content':
@@ -54,6 +71,7 @@ export async function* recordChat(record: RequestDetail, events: AsyncIterable<C
                     record.state = 'generating';
                     record.firstTokenS = (Date.now() - record.startedAt) / 1000;
                 }
+                record.outputTokens = (record.outputTokens ?? 0) + 1;   // (at the end, the engine's count)
                 record[e.kind === 'content' ? 'output' : 'reasoning'] =
                     cut(record[e.kind === 'content' ? 'output' : 'reasoning'] + e.text);
                 break;

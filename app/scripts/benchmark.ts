@@ -73,7 +73,7 @@ import {
 import { type SamplingRequest } from '../src/base/dialects.ts';
 import { findModelFamily, readCatalog } from '../src/downloads/catalog.ts';
 import {
-    type EngineSetting, type EngineStats, type LiveValues, type MemoryInfo, type MemoryReport,
+    type EngineSetting, type EngineStatus, type LiveValues, type MemoryInfo, type MemoryReport,
 } from '../src/base/engine-types.ts';
 import {
     getArg, getFamily, NEW_MODEL_CONFIG, setArg, splitArgs, type ModelConfig, type ModelConfigEntry,
@@ -302,7 +302,7 @@ async function askConfigs(store: ModelConfigStore, input: ReturnType<typeof crea
     : Promise<ModelConfigEntry[]> {
     const configs = (await store.list()).filter(e => !e.error);
     if (!configs.length) {
-        console.log(`There are no model configurations in ${store.folder}. Create one on Strataq's Models tab `
+        console.log(`There are no model configurations in ${store.folder}. Create one on Strataq's Models page `
             + 'first.');
         process.exit(1);
     }
@@ -628,12 +628,16 @@ async function readPrompt(model: LoadedModel, prompt: string, keys: Record<strin
     const marker = `[benchmark ${label} ${Date.now().toString(36)}]`;
     const stop = new AbortController();
     let partial: { tokens: number; seconds: number } | undefined;
+    let start: { tokens: number; at: number } | undefined;   // where the engine began to read
     for await (const e of model.engine.generate(getPromptTokens(model, `${marker} ${prompt}`),
         { maxNew: 1, keys, signal: stop.signal })) {
-        // (the engine reports progress at the end of each chunk, with the time since the request began)
-        if (e.type === 'progress' && !partial && e.ms >= PROMPT_SECONDS * 1000 && e.read < e.total) {
-            partial = { tokens: e.read, seconds: e.ms / 1000 };
-            stop.abort();
+        if (e.type === 'progress') {
+            start ??= { tokens: e.read, at: performance.now() };
+            const seconds = (performance.now() - start.at) / 1000;
+            if (!partial && seconds >= PROMPT_SECONDS && e.read < e.total) {
+                partial = { tokens: e.read - start.tokens, seconds };
+                stop.abort();
+            }
         } else if (e.type === 'done') {
             return partial
                 ?? { tokens: e.stats.promptTokens - (e.stats.reused ?? 0), seconds: e.stats.promptMs / 1000 };
@@ -657,7 +661,7 @@ async function measureGeneration(model: LoadedModel, keys: Record<string, string
     let phase: 'warm-up' | 'measure' = 'warm-up';
     let tokens = 0, seconds = 0, last: number | undefined, started: Promise<void> | undefined;
     let startError: unknown;
-    let statsAtStart: EngineStats | undefined;
+    let statsAtStart: EngineStatus | undefined;
     let nextPrompt = 0;
     await Promise.all(generating.map(async (_, i) => {
         while (!stop.signal.aborted) {
@@ -681,8 +685,8 @@ async function measureGeneration(model: LoadedModel, keys: Record<string, string
     await started;
     if (startError)
         throw startError;
-    const drafts = (s?: EngineStats) => [s?.decode?.guesses ?? 0, s?.decode?.kept ?? 0];
-    const [drafted0, kept0] = drafts(statsAtStart), [drafted1, kept1] = drafts(model.engine.stats);
+    const drafts = (s?: EngineStatus) => [s?.decode?.guesses ?? 0, s?.decode?.kept ?? 0];
+    const [drafted0, kept0] = drafts(statsAtStart), [drafted1, kept1] = drafts(model.engine.status);
     return { tokens, seconds, ...(drafted1 > drafted0
         ? { drafted: drafted1 - drafted0, kept: kept1 - kept0 } : {}) };
 
@@ -705,7 +709,7 @@ async function measureGeneration(model: LoadedModel, keys: Record<string, string
         if (phase === 'warm-up' && seconds >= WARMUP.seconds && tokens >= WARMUP.tokens) {
             phase = 'measure';
             tokens = seconds = 0;
-            statsAtStart = model.engine.stats;
+            statsAtStart = model.engine.status;
             started = onStart().catch(e => {
                 startError = e;
                 stop.abort();

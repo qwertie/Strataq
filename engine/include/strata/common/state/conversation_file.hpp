@@ -94,8 +94,4 @@ std::vector<SessionModelFile> session_model_inputs(const SessionInputs& inputs);
 enum class SessionError { none, invalid, storage, memory, io };
 const char* session_error_name(SessionError e);
 
-// Longest a non-streaming pause/resume step over `bytes` may take before both sides call it stuck: 60 s plus 1 s per
-// 4 MiB, capped at an hour.
-int64_t session_phase_limit_s(uint64_t bytes);
-
 }  // namespace strata::core

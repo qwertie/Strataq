@@ -5,7 +5,7 @@ export type NetworkExposure = 'auto' | 'yes' | 'no';
 
 export const NETWORK_EXPOSURES: readonly NetworkExposure[] = ['auto', 'yes', 'no'];
 
-/** What the Models tab's Connect section shows about use from other computers (`GET /api/network`). */
+/** What the Connect page shows about use from other computers (`GET /api/network`). */
 export interface NetworkInfo {
     /** The reader's saved choice. */
     exposure: NetworkExposure;

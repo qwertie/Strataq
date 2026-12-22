@@ -14,7 +14,7 @@ DeepSeek's `--cpu-threads` includes that thread.
 
 ## API request monitor
 
-The page's API Monitor tab (`app/src/ui/tabs/api-monitor/`) shows the requests the server got: the request body, the
+The Activity page (`app/src/ui/pages/activity/`) shows the requests the server got: the request body, the
 prompt, reasoning, output and tool calls, with their timings. The server (`app/src/server/api-monitor.ts`) keeps the
 newest 100 requests in memory until it restarts, each text cut at 256 Ki characters (`MONITOR_TEXT_LIMIT`).
 `GET /api/requests` lists them; `GET /api/requests/<id>` gives one. Treat the history as sensitive when the server is
@@ -26,20 +26,19 @@ tokens at its place. Other requests keep none.
 
 ### Context in VRAM
 
-This panel lists the conversations the engine holds, when **Refresh** is pressed: where each is (`vram`, `ram` or
+The **Conversations in memory** table lists the conversations the engine holds: where each is (`vram`, `ram` or
 `disk`), its state, its tokens of the most it can hold, its size and when it was last used. Picking one reads its
 tokens from the engine. **Show tokens** colours each token by its id (8,000 a page); **Save .txt** saves the text.
-`GET /api/context` lists the conversations; `GET /api/context/<id>` gives one's `tokens`, `text` and `pieces` (each
+`GET /api/memory` lists the conversations; `GET /api/context/<id>` gives one's `tokens`, `text` and `pieces` (each
 token's text), or 404 when the engine no longer holds it.
 
-The engine's commands `LIST_CONVERSATIONS` and `GET_CONTEXT_WINDOWS` are described in
-`engine/include/strata/common/state/token_listing.hpp`. The paged engines name their conversations
-`conversation<N>` and `parked<serial>`.
+The paged engines name their conversations `conversation<N>` and `parked<serial>`; the `memory` command lists them and
+`context` reads their tokens ([protocol.md](contracts/protocol.md)).
 
 ## The memory panel
 
-The Monitor tab's Memory card shows, for each memory (each GPU, the system RAM, the SSD), what the engine holds there
-and what is free. It reads `GET /api/memory` every 3 seconds; dragging a pool's divider sends `POST /api/memory`,
+The Tuning page's Memory card shows, for each memory (each GPU, the system RAM, the SSD), what the engine holds there
+and what is free. It reads `GET /api/memory` every second; dragging a pool's divider sends `POST /api/memory`,
 which changes the engine's live settings. The engine's report, its lines and how a GPU that shares the system RAM
 (Strix Halo) is drawn: [contracts/memory.md](contracts/memory.md).
 
@@ -101,7 +100,7 @@ of the reserve while the engine runs counts from the next growth; it does not re
 
 ### The start-up fill and the adaptive tier
 
-The paged engines say `READY` as soon as the dense weights are loaded, so the server takes requests at once. Their
+The paged engines say `ready` as soon as the dense weights are loaded, so the server takes requests at once. Their
 expert pools start empty. A start-up fill loads experts between and during requests, in the order of the expert
 profile: the GPUs' pools first, then the RAM's pool takes the experts no GPU holds. An expert in no pool yet is read
 from the SSD. The fill takes only free pages, and it ends for good when the pools are full or hold every expert. The

@@ -1,6 +1,6 @@
 /**
- *  Finds how much memory the computer's graphics cards have, without starting an engine, so that the Download tab can
- *  tell which packs fit: a card's own memory, or for an APU (an AMD Ryzen AI Max, say), the part of the RAM its
+ *  Finds how much memory the computer's graphics cards have, without starting an engine, so that the Get models page
+ *  can tell which packs fit: a card's own memory, or for an APU (an AMD Ryzen AI Max, say), the part of the RAM its
  *  settings set aside for it. The system's RAM total leaves that part out, so RAM and graphics memory added together
  *  count unified memory once.
  */

@@ -1,6 +1,6 @@
 // src/program/util_main.cpp - `strataq-util`: describes the GPUs, lists them as the runtime numbers them, prints
 // Qwen3.8-Flash-Next's memory plan against a card, exercises the device arena, and reads the hardware for the app's
-// Monitor tab (`--hardware-monitor`, hardware_monitor.hpp).  It is built and shipped beside the engines, with the
+// Activity page (`--hardware-monitor`, hardware_monitor.hpp).  It is built and shipped beside the engines, with the
 // same GPU runtime, so it numbers the GPUs as they do.
 #include "strata/base/gpu/device.hpp"
 #include "strata/base/platform/hardware_monitor.hpp"

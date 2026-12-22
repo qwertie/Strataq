@@ -333,7 +333,7 @@ describe('POST /api/chat', () => {
         await rm(folder, { recursive: true, force: true });
     });
 
-    it('runs the tools of the servers the Chat tab names, and shows the steps', async () => {
+    it('runs the tools of the servers the Chat page names, and shows the steps', async () => {
         const chunks = await post('/api/chat', { stream: true, messages: [{ role: 'user', content: 'Echo hi' }],
             mcp_servers: ['fake'] });
         expect(chunks.flatMap(c => c.strataq_tool ?? []).map(a => a.event)).toEqual(['call', 'result']);

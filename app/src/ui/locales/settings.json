@@ -188,15 +188,15 @@
         "zh": "每个对话的注意力键和值的存储方式。int8 占用 fp16 一半的内存；k8v4 将键保存为 int8、值保存为 4 位；q4_0 占用 int8 一半的内存（不推荐）。"
     },
     "setting.gpu-mib": {
-        "en": "Size of the main graphics memory allocation. Used for dense weights, experts, conversations, prompt processing and the drafter. With the model split over several GPUs, give one size per GPU, separated by commas. Drag a GPU bar's divider on the Monitor tab to change it while the model runs.",
-        "de": "Größe der Hauptbelegung im Grafikspeicher. Sie dient den dichten Gewichten, Experten, Unterhaltungen, dem Lesen von Prompts und dem Drafter. Ist das Modell auf mehrere GPUs verteilt, gib eine Größe pro GPU an, durch Kommas getrennt. Zieh auf dem Tab „Monitor“ den Trenner eines GPU-Balkens, um sie zu ändern, während das Modell läuft.",
-        "es": "Tamaño de la reserva principal de memoria gráfica. Se usa para los pesos densos, los expertos, las conversaciones, el procesamiento de prompts y el borrador. Si el modelo está repartido entre varias GPU, indica un tamaño por GPU, separados por comas. Arrastra el divisor de una barra de GPU en la pestaña Monitor para cambiarlo mientras el modelo funciona.",
-        "fr": "Taille de la réservation principale de mémoire graphique. Elle sert aux poids denses, aux experts, aux conversations, au traitement des prompts et au brouillon. Si le modèle est réparti sur plusieurs GPU, donnez une taille par GPU, séparées par des virgules. Faites glisser le séparateur d'une barre GPU dans l'onglet Moniteur pour la changer pendant que le modèle tourne.",
-        "ja": "グラフィックスメモリーの主な確保量。密な重み、エキスパート、会話、プロンプト処理、ドラフターに使われます。モデルを複数の GPU に分けている場合は、GPU ごとの大きさをカンマ区切りで指定します。モデルの実行中は「モニター」タブで GPU バーの区切りをドラッグして変更できます。",
-        "ko": "주 그래픽 메모리 할당의 크기. 밀집 가중치, 전문가, 대화, 프롬프트 처리, 드래프터에 쓰입니다. 모델을 여러 GPU에 나눈 경우 GPU마다 크기를 쉼표로 구분해 적으세요. 모델이 실행되는 동안 모니터 탭에서 GPU 막대의 구분선을 끌어 바꿀 수 있습니다.",
-        "pt": "Tamanho da alocação principal de memória gráfica. Usada para os pesos densos, especialistas, conversas, processamento de prompts e o rascunho. Com o modelo dividido entre várias GPUs, dê um tamanho por GPU, separados por vírgulas. Arraste o divisor de uma barra de GPU na aba Monitor para mudá-lo enquanto o modelo roda.",
-        "ru": "Размер основного выделения видеопамяти. Используется для плотных весов, экспертов, бесед, обработки промптов и черновика. Если модель разделена между несколькими GPU, укажите размер для каждого через запятую. Чтобы изменить его на ходу, перетащите разделитель полосы GPU на вкладке «Монитор».",
-        "zh": "主显存分配的大小。用于稠密权重、专家、对话、提示词处理和草稿模型。模型分布在多个 GPU 上时，为每个 GPU 指定一个大小，用逗号分隔。模型运行时，可在“监视器”标签页拖动 GPU 横条的分隔线来修改。"
+        "en": "Size of the main graphics memory allocation. Used for dense weights, experts, conversations, prompt processing and the drafter. With the model split over several GPUs, give one size per GPU, separated by commas. Drag a GPU bar's divider on the Tuning page to change it while the model runs.",
+        "de": "Größe der Hauptbelegung im Grafikspeicher. Sie dient den dichten Gewichten, Experten, Unterhaltungen, dem Lesen von Prompts und dem Drafter. Ist das Modell auf mehrere GPUs verteilt, gib eine Größe pro GPU an, durch Kommas getrennt. Zieh auf der Seite „Tuning“ den Trenner eines GPU-Balkens, um sie zu ändern, während das Modell läuft.",
+        "es": "Tamaño de la reserva principal de memoria gráfica. Se usa para los pesos densos, los expertos, las conversaciones, el procesamiento de prompts y el borrador. Si el modelo está repartido entre varias GPU, indica un tamaño por GPU, separados por comas. Arrastra el divisor de una barra de GPU en la página Ajustes para cambiarlo mientras el modelo funciona.",
+        "fr": "Taille de la réservation principale de mémoire graphique. Elle sert aux poids denses, aux experts, aux conversations, au traitement des prompts et au brouillon. Si le modèle est réparti sur plusieurs GPU, donnez une taille par GPU, séparées par des virgules. Faites glisser le séparateur d'une barre GPU sur la page Réglages pour la changer pendant que le modèle tourne.",
+        "ja": "グラフィックスメモリーの主な確保量。密な重み、エキスパート、会話、プロンプト処理、ドラフターに使われます。モデルを複数の GPU に分けている場合は、GPU ごとの大きさをカンマ区切りで指定します。モデルの実行中は「調整」ページで GPU バーの区切りをドラッグして変更できます。",
+        "ko": "주 그래픽 메모리 할당의 크기. 밀집 가중치, 전문가, 대화, 프롬프트 처리, 드래프터에 쓰입니다. 모델을 여러 GPU에 나눈 경우 GPU마다 크기를 쉼표로 구분해 적으세요. 모델이 실행되는 동안 조정 페이지에서 GPU 막대의 구분선을 끌어 바꿀 수 있습니다.",
+        "pt": "Tamanho da alocação principal de memória gráfica. Usada para os pesos densos, especialistas, conversas, processamento de prompts e o rascunho. Com o modelo dividido entre várias GPUs, dê um tamanho por GPU, separados por vírgulas. Arraste o divisor de uma barra de GPU na página Ajustes para mudá-lo enquanto o modelo roda.",
+        "ru": "Размер основного выделения видеопамяти. Используется для плотных весов, экспертов, бесед, обработки промптов и черновика. Если модель разделена между несколькими GPU, укажите размер для каждого через запятую. Чтобы изменить его на ходу, перетащите разделитель полосы GPU на странице «Настройка».",
+        "zh": "主显存分配的大小。用于稠密权重、专家、对话、提示词处理和草稿模型。模型分布在多个 GPU 上时，为每个 GPU 指定一个大小，用逗号分隔。模型运行时，可在“调优”页面拖动 GPU 横条的分隔线来修改。"
     },
     "setting.ram-mib": {
         "en": "System memory the engine's pool takes for experts that do not fit in the GPU and for paused conversations.",
@@ -1129,38 +1129,6 @@
         "ru": "выбирает Strataq",
         "zh": "由 Strataq 选择"
     },
-    "settings.no-model": {
-        "en": "No model is loaded. The settings that can change while a model runs are shown here then.",
-        "de": "Es ist kein Modell geladen. Die Einstellungen, die sich ändern lassen, während ein Modell läuft, erscheinen dann hier.",
-        "es": "No hay ningún modelo cargado. Los ajustes que pueden cambiar mientras un modelo funciona se muestran aquí cuando lo haya.",
-        "fr": "Aucun modèle n'est chargé. Les réglages qui peuvent changer pendant qu'un modèle tourne s'afficheront alors ici.",
-        "ja": "モデルが読み込まれていません。モデルの実行中に変更できる設定は、そのときここに表示されます。",
-        "ko": "불러온 모델이 없습니다. 모델이 실행되는 동안 바꿀 수 있는 설정이 그때 여기에 표시됩니다.",
-        "pt": "Nenhum modelo está carregado. As configurações que podem mudar enquanto um modelo roda aparecem aqui quando houver um.",
-        "ru": "Модель не загружена. Настройки, которые можно менять на ходу, появятся здесь, когда модель будет работать.",
-        "zh": "没有加载模型。届时，模型运行时可以修改的设置会显示在这里。"
-    },
-    "Other settings": {
-        "de": "Weitere Einstellungen",
-        "es": "Otros ajustes",
-        "fr": "Autres réglages",
-        "ja": "その他の設定",
-        "ko": "기타 설정",
-        "pt": "Outras configurações",
-        "ru": "Прочие настройки",
-        "zh": "其他设置"
-    },
-    "settings.other": {
-        "en": "To change other settings: on the Models tab, click Unload model, then Edit, then More settings.",
-        "de": "Andere Einstellungen änderst du so: Klicke auf dem Tab „Modelle“ auf „Modell entladen“, dann auf „Bearbeiten“, dann auf „Weitere Einstellungen“.",
-        "es": "Para cambiar otros ajustes: en la pestaña Modelos, haz clic en Descargar el modelo de memoria, luego en Editar y luego en Más ajustes.",
-        "fr": "Pour changer d'autres réglages : dans l'onglet Modèles, cliquez sur Décharger le modèle, puis Modifier, puis Plus de réglages.",
-        "ja": "その他の設定を変更するには、「モデル」タブで「モデルを解放」、「編集」、「その他の設定」の順にクリックします。",
-        "ko": "다른 설정을 바꾸려면 모델 탭에서 모델 내리기, 편집, 추가 설정을 차례로 클릭하세요.",
-        "pt": "Para mudar outras configurações: na aba Modelos, clique em Descarregar o modelo, depois em Editar e depois em Mais configurações.",
-        "ru": "Чтобы изменить другие настройки, на вкладке «Модели» нажмите «Выгрузить модель», затем «Изменить», затем «Другие настройки».",
-        "zh": "要修改其他设置：在“模型”标签页点击“卸载模型”，然后点击“编辑”，再点击“更多设置”。"
-    },
     "fp16 (exact)": {
         "de": "fp16 (exakt)",
         "es": "fp16 (exacto)",
@@ -1200,5 +1168,76 @@
         "pt": "* Memória realmente alocada: {n} MiB",
         "ru": "* Фактически выделено памяти: {n} МиБ",
         "zh": "* 实际分配的内存：{n} MiB"
+    },
+    "Waiting for the model's current step…": {
+        "de": "Wartet auf den laufenden Schritt des Modells…",
+        "es": "Esperando a que el modelo termine su paso actual…",
+        "fr": "En attente de la fin de l'étape en cours…",
+        "ja": "モデルの現在のステップの終了を待っています…",
+        "ko": "모델의 현재 단계가 끝나기를 기다리는 중…",
+        "pt": "Esperando o passo atual do modelo…",
+        "ru": "Ожидание конца текущего шага модели…",
+        "zh": "正在等待模型当前步骤结束…"
+    },
+    "Changed settings: {n}": {
+        "de": "Geänderte Einstellungen: {n}",
+        "es": "Ajustes cambiados: {n}",
+        "fr": "Réglages modifiés : {n}",
+        "ja": "変更した設定: {n}",
+        "ko": "바꾼 설정: {n}",
+        "pt": "Configurações alteradas: {n}",
+        "ru": "Изменено настроек: {n}",
+        "zh": "已修改的设置：{n}"
+    },
+    "These changes last until the model is unloaded.": {
+        "de": "Diese Änderungen gelten, bis das Modell entladen wird.",
+        "es": "Estos cambios duran hasta que se descargue el modelo de memoria.",
+        "fr": "Ces modifications durent jusqu'au déchargement du modèle.",
+        "ja": "この変更はモデルを解放するまで有効です。",
+        "ko": "이 변경은 모델을 내릴 때까지 유지됩니다.",
+        "pt": "Estas mudanças valem até o modelo ser descarregado.",
+        "ru": "Эти изменения действуют до выгрузки модели.",
+        "zh": "这些更改在卸载模型前有效。"
+    },
+    "Apply until unloaded": {
+        "de": "Bis zum Entladen anwenden",
+        "es": "Aplicar hasta descargarlo",
+        "fr": "Appliquer jusqu'au déchargement",
+        "ja": "解放するまで適用",
+        "ko": "내릴 때까지 적용",
+        "pt": "Aplicar até descarregar",
+        "ru": "Применить до выгрузки",
+        "zh": "应用到卸载为止"
+    },
+    "Apply and save": {
+        "de": "Anwenden und speichern",
+        "es": "Aplicar y guardar",
+        "fr": "Appliquer et enregistrer",
+        "ja": "適用して保存",
+        "ko": "적용하고 저장",
+        "pt": "Aplicar e salvar",
+        "ru": "Применить и сохранить",
+        "zh": "应用并保存"
+    },
+    "Save them": {
+        "de": "Speichern",
+        "es": "Guardarlos",
+        "fr": "Les enregistrer",
+        "ja": "保存する",
+        "ko": "저장하기",
+        "pt": "Salvar",
+        "ru": "Сохранить их",
+        "zh": "保存"
+    },
+    "tuning.no-model": {
+        "en": "Load a model to see what it holds in memory and to change its settings while it runs.",
+        "de": "Lade ein Modell, um zu sehen, was es im Speicher hält, und um seine Einstellungen im laufenden Betrieb zu ändern.",
+        "es": "Carga un modelo para ver qué ocupa en memoria y cambiar sus ajustes mientras funciona.",
+        "fr": "Chargez un modèle pour voir ce qu'il garde en mémoire et changer ses réglages pendant qu'il tourne.",
+        "ja": "モデルを読み込むと、メモリの使われ方を確認し、実行中に設定を変更できます。",
+        "ko": "모델을 불러오면 메모리에 무엇을 두는지 보고 실행 중에 설정을 바꿀 수 있습니다.",
+        "pt": "Carregue um modelo para ver o que ele mantém na memória e mudar as configurações enquanto ele roda.",
+        "ru": "Загрузите модель, чтобы увидеть, что она держит в памяти, и менять её настройки на ходу.",
+        "zh": "加载模型后，可以查看它在内存中的内容，并在运行时修改设置。"
     }
 }

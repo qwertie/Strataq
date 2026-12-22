@@ -566,7 +566,7 @@ bool MtpDrafter::read_expert_form(const std::string& rt_dir, const ModelGeometry
     if (!in) {
         err = "mtp: " + rt_dir + " has no experts.txt (legacy S2 drafter format was retired). "
               "Rebuild the drafter from mtp-q2_0.gguf or the full-precision drafter .safetensors, "
-              "re-download the Drafter add-on on the Models tab, or pass --drafter off";
+              "re-download the Drafter add-on on the Models page, or pass --drafter off";
         return false;
     }
     // `key value` pairs: format native, gu_type and d_type (ggml type ids), n_expert, n_embd, n_ff, blob_bytes

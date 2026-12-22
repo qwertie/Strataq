@@ -6,10 +6,9 @@ import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { AsyncQueue } from '../base/async-queue.ts';
-import { type DoneStats, type EngineStats, type FinishReason, type HeldConversation,
-    type MemoryReport } from '../base/engine-types.ts';
+import { type DoneStats, type EngineStatus, type FinishReason, type MemoryReport,
+    type RequestProgress } from '../base/engine-types.ts';
 import { ProblemError, type Problem } from '../base/problems.ts';
-import { parseConversationLine, parseMemoryReport } from './memory-report.ts';
 
 /** How to start an engine program: its path, arguments (without `--serve`), folder and environment. */
 export interface EngineCommand {
@@ -23,26 +22,38 @@ export interface EngineCommand {
     backend?: string;
 }
 
-/** An event of one generation: admission, prompt-reading progress, a generated token (with its log
- *  probability if asked for), or the end. An engine error is thrown by the iterator instead. A request with
- *  `force=` (teacher forcing) also gets `hash`, a hash of the token's row of logits, to check bitwise equality. */
+/** An event of one generation: prompt-reading progress (from the engine's status, twice a second), a generated token
+ *  (with its log probability if asked for), or the end. An engine error is thrown by the iterator instead. A request
+ *  with `force=` (teacher forcing) also gets `hash`, a hash of the token's row of logits, to check bitwise equality. */
 export type GenerationEvent =
-    | { type: 'started' }
-    | { type: 'progress'; read: number; total: number; ms: number }
+    | { type: 'progress'; read: number; total: number; reused: number }
     | { type: 'token'; id: number }
     | { type: 'logprob'; logprob: number; top: [id: number, logprob: number][]; hash?: string }
     | { type: 'done'; stats: DoneStats };
 
-/** The experts that requests routed to while an expert record ran (`EXPERT_RECORD stop`), as `layer:expert`, split
- *  by whether a GPU's pool held them, and how many experts the CPU computed meanwhile (each once a step; -1 from an
- *  engine that does not say). */
+/** A line from an engine (docs/contracts/protocol.md), or `progress`, which the client takes from `status`. */
+interface EngineMessage {
+    status?: EngineStatus;
+    ready?: { maxContext: number; info: Record<string, number | string | boolean> };
+    /** The command the line answers, which `done` or `error` ends. */
+    id?: string;
+    tokens?: number[];
+    logprobs?: [logprob: number | null, ...top: [id: number, logprob: number][]][];
+    hashes?: string[];
+    done?: unknown;
+    error?: string;
+    progress?: RequestProgress;
+}
+
+/** The experts that requests routed to while an expert record ran (Engine.stopExpertRecord), as `layer:expert`, split
+ *  by whether a GPU's pool held them, and how many experts the CPU computed meanwhile (each once a step). */
 export interface ExpertRecord {
     gpu: string[];
     cpu: string[];
     cpuComputed: number;
 }
 
-/** How many of the experts listed for the GPUs and for the RAM's pool each one holds after `EXPERT_PLACE`. */
+/** How many of the experts listed for the GPUs and for the RAM's pool each one holds after Engine.placeExperts. */
 export interface ExpertPlacement {
     gpu: number;
     gpuListed: number;
@@ -51,36 +62,38 @@ export interface ExpertPlacement {
 }
 
 /** Options of one generation. `keys` are the engine's `key=value` request options (sampling and others; see
- *  docs/contracts/requests.md), already in the engine's spelling. */
+ *  docs/contracts/protocol.md), already in the engine's spelling. */
 export interface GenerateOptions {
     maxNew: number;
     keys?: Record<string, string | number>;
-    /** Picture embeddings file for `RUNI`. */
+    /** File of the pictures' embeddings. */
     pictureFile?: string;
     signal?: AbortSignal;
 }
 
+/** Options of Engine.start. */
+export interface StartOptions {
+    /** Seconds until an engine that is not ready is given up; default 900. */
+    readyTimeoutS?: number;
+    /** Gets what the engine says it is doing before it is ready (EngineStatus.doing). */
+    onDoing?(doing: string | undefined): void;
+    /** Ends the engine and the start when aborted. */
+    signal?: AbortSignal;
+}
+
 /**
- *  A running engine program (`strata-qwen4`, `strata-ds41`) and the line protocol on its standard
- *  input and output (docs/contracts/requests.md): `RUN` generations whose events come back prefixed with their
- *  request id, `ASK` commands whose replies are prefixed with their command id, and untagged `STATS` and `STATUS`
- *  lines.
+ *  A running engine program (`strata-qwen4`, `strata-ds41`) and its protocol (docs/contracts/protocol.md): commands of
+ *  words on its standard input, each answered with JSON lines that name it, and a `status` line twice a second.
  *
- *  Emits `stats` (an `EngineStats`) once a second on engines that report them, `line` for each untagged line it
- *  does not understand, and `exit` (exit code) when the program ends.
+ *  Emits `status` (an `EngineStatus`) for each of those, and `exit` (exit code) when the program ends.
  */
 export class Engine extends EventEmitter {
-    /** Gets the `INFO key=value` facts the engine printed before `READY` (numbers where they parse). */
-    readonly info: Record<string, number | string> = {};
-    /** Gets the capability words of the `READY` line, e.g. `settings`, `memory`, `conversations`. */
-    readonly caps = new Set<string>();
-    /** Gets the per-conversation context the engine was started with (the `READY` line's number). */
+    /** Gets facts about the engine for people, e.g. `engine` (its version) and `slots`. */
+    info: Record<string, number | string | boolean> = {};
+    /** Gets the per-conversation context the engine was started with. */
     maxContext = 0;
-    /** Gets the latest `STATS` line. */
-    stats?: EngineStats;
-    /** Gets the text of the engine's latest `STATUS` line, which says what it is loading (the experts after `READY`,
-     *  say); undefined once it says it has finished, when it becomes ready, and after it exits. */
-    status?: string;
+    /** Gets the latest status line; undefined after the engine exits. */
+    status?: EngineStatus;
     /** The latest error: or fatal diagnostic, shown even if the engine keeps running. */
     problem?: Problem;
     /** Gets the last lines of the engine's log, for error messages. */
@@ -90,8 +103,8 @@ export class Engine extends EventEmitter {
     private readonly child: ChildProcessWithoutNullStreams;
     /** Why the program could not be started or stopped (the child process's 'error'), if that is how it ended. */
     private spawnError?: string;
-    private readonly requests = new Map<string, AsyncQueue<string>>();
-    private readonly commands = new Map<string, AsyncQueue<string>>();
+    /** The answers to the commands that have not ended, by id. */
+    private readonly answers = new Map<string, AsyncQueue<EngineMessage>>();
     private readonly log?: WriteStream;
     /** Opening lines of the engine's log (up to `STARTUP_HEAD_LINES`), kept for startup errors. */
     private readonly logHead: string[] = [];
@@ -110,7 +123,7 @@ export class Engine extends EventEmitter {
         }
         this.log?.write(`[strataq] ${new Date().toISOString()} engine started: ${command.exe} --serve `
             + `${command.args.join(' ')}\n`);
-        // Ctrl+C must reach only the server, which then stops the engine with STOP and QUIT, so that the engine
+        // Ctrl+C must reach only the server, which then stops the engine with `quit`, so that the engine
         // can save its conversations (`save-on-shutdown`). On Linux, a terminal sends Ctrl+C's SIGINT to every
         // process of its foreground process group, and the engine, which has no handler for it, would end at once.
         // `detached` gives the engine a process group of its own. On Windows, `windowsHide` with piped input and
@@ -133,55 +146,44 @@ export class Engine extends EventEmitter {
         });
     }
 
-    /** Starts an engine and waits until it is ready. `onStatus` gets the text of each `STATUS` line before then
-     *  (what the engine is loading). Throws with its startup log if it exits first or does not get ready within
-     *  `readyTimeoutS` seconds. */
-    static async start(command: EngineCommand, readyTimeoutS = 900,
-        onStatus?: (status: string | undefined) => void): Promise<Engine> {
+    /** Starts an engine and waits until it is ready. Throws with its startup log if it exits first, does not get
+     *  ready in time or speaks an older protocol, and with the signal's reason if that aborts. */
+    static async start(command: EngineCommand, options: StartOptions = {}): Promise<Engine> {
+        const { readyTimeoutS = 900, onDoing, signal } = options;
+        signal?.throwIfAborted();
         const engine = new Engine(command);
-        const lines = createInterface({ input: engine.child.stdout, crlfDelay: Infinity });
+        const cleanUp = new AbortController();
+        let failure: { error: unknown } | undefined;
         await new Promise<void>((resolve, reject) => {
-            const timer = setTimeout(() => {
-                lines.off('line', onLine);
+            // The start fails once the program has ended, so that the next one finds its memory free
+            const giveUp = (error: unknown) => {
+                failure ??= { error };
                 engine.child.kill();
-                reject(new Error(`The engine was not ready after ${readyTimeoutS} s.`));
-            }, readyTimeoutS * 1000);
-            const onEarlyExit = () => {
-                clearTimeout(timer);
-                reject(new ProblemError({ ...engine.describeStop('The engine stopped while starting'),
-                    log: engine.getStartupLog().split('\n') }));
             };
-            engine.once('exit', onEarlyExit);
-            const onLine = (line: string) => {
-                if (!engine.isRunning)
+            const timer = setTimeout(() => giveUp(new Error(`The engine was not ready after ${readyTimeoutS} s.`)),
+                readyTimeoutS * 1000);
+            cleanUp.signal.addEventListener('abort', () => clearTimeout(timer));
+            signal?.addEventListener('abort', () => giveUp(signal.reason), { signal: cleanUp.signal });
+            engine.once('exit', () => reject(failure ? failure.error : new ProblemError({ log: engine.getStartupLog().split('\n'),
+                message: engine.describeStop('The engine stopped while starting').message })));
+            createInterface({ input: engine.child.stdout, crlfDelay: Infinity }).on('line', line => {
+                if (!engine.isRunning || failure)
                     return;
-                if (line.startsWith('INFO ')) {
-                    for (const pair of line.slice(5).split(' ')) {
-                        const [k, v = ''] = pair.split('=', 2);
-                        engine.info[k] = v !== '' && Number.isFinite(Number(v)) ? Number(v) : v;
-                    }
-                } else if (engine.readStatus(line)) {
-                    onStatus?.(engine.status);
-                } else if (line.startsWith('READY')) {
-                    const [, ctx, ...caps] = line.split(' ');
-                    engine.maxContext = Number(ctx);
-                    caps.forEach(c => engine.caps.add(c));
-                    engine.status = undefined;   // (the start's status ends with it)
-                    clearTimeout(timer);
-                    engine.off('exit', onEarlyExit);
-                    lines.off('line', onLine);
-                    lines.on('line', l => engine.route(l));
+                const message = parseMessage(line);
+                if (!message) {
+                    engine.log?.write(`[stdout] ${line}\n`);
+                    if (!engine.maxContext && /^(READY|STATUS|INFO) /.test(line))
+                        giveUp(new Error('This engine is too old for this version of Strataq.'));
+                } else if (message.ready) {
+                    ({ maxContext: engine.maxContext, info: engine.info } = message.ready);
                     resolve();
                 } else {
-                    engine.log?.write(`[stdout] ${line}\n`);
+                    engine.route(message);
+                    if (!engine.maxContext)
+                        onDoing?.(message.status?.doing);
                 }
-            };
-            lines.on('line', onLine);
-        });
-        if (!engine.caps.has('requests')) {
-            await engine.stop();
-            throw new Error('This engine is too old: it does not speak the request-ID protocol.');
-        }
+            });
+        }).finally(() => cleanUp.abort());
         return engine;
     }
 
@@ -205,14 +207,14 @@ export class Engine extends EventEmitter {
      *  leaving the loop early) cancels the generation in the engine. */
     async *generate(tokens: readonly number[], options: GenerateOptions): AsyncGenerator<GenerationEvent> {
         const id = `r${this.nextId++}`;
-        const queue = new AsyncQueue<string>();
-        const onAbort = () => this.write(`CANCEL ${id}`);
+        const queue = new AsyncQueue<EngineMessage>();
+        const onAbort = () => this.write(`cancel ${id}`);
         options.signal?.throwIfAborted();
         let finished = false;
         try {
             if (!this.isRunning)
                 throw new ProblemError(this.describeStop('The engine stopped'));
-            this.requests.set(id, queue);
+            this.answers.set(id, queue);
             options.signal?.addEventListener('abort', onAbort);
             const output: number[] = [];
             let total: LegStats | undefined;
@@ -231,14 +233,15 @@ export class Engine extends EventEmitter {
         } finally {
             options.signal?.removeEventListener('abort', onAbort);
             if (!finished)
-                this.write(`CANCEL ${id}`);
-            this.requests.delete(id);
+                onAbort();
+            this.answers.delete(id);
         }
     }
 
-    /** Gets the memory report: each memory's use, the live settings and the conversations held. */
-    async getMemory(): Promise<MemoryReport> {
-        return parseMemoryReport(await this.ask('GET_MEMORY_USE', 'END_MEMORY', 30));
+    /** Gets the memory report: each memory's use, the live settings and the conversations held. During a long step
+     *  of the model it is the one from before that step. */
+    getMemory(): Promise<MemoryReport> {
+        return this.ask('memory');
     }
 
     /** Changes live settings (`{ rows: 4 }`, by their names in the engine's list or an alias there) and gets the
@@ -250,32 +253,21 @@ export class Engine extends EventEmitter {
             || (typeof value !== 'number' && typeof value !== 'string')
             || !/^[^\s=\x00-\x1f\x7f]+$/.test(String(value))))
             throw new RangeError('Live settings must have simple names and single-token values.');
-        const pairs = entries.map(([k, v]) => `${k}=${v}`).join(' ');
-        return parseMemoryReport(await this.ask(`CHANGE_SETTINGS ${pairs}`, 'END_MEMORY', 30));
+        // (the change waits for the model's step, which can be a prompt chunk of many seconds)
+        return this.ask('set', entries.map(([k, v]) => `${k}=${v}`), 600);
     }
 
-    /** Lists the conversations the engine holds, in VRAM or paused. */
-    async listConversations(): Promise<HeldConversation[]> {
-        const lines = await this.ask('LIST_CONVERSATIONS', 'END_CONVERSATIONS', 300);
-        return lines.filter(l => l.startsWith('CONVERSATION ')).map(parseConversationLine);
+    /** Gets the tokens of a conversation in the memory report, or undefined if the engine no longer holds it. */
+    async getContext(id: string): Promise<number[] | undefined> {
+        const contexts = await this.ask<Record<string, number[] | null>>('context', [`conversations=${id}`]);
+        return contexts[id] ?? undefined;
     }
 
-    /** Gets the tokens of the given conversations (`undefined` for one the engine no longer holds). */
-    async getContextWindows(ids: string[]): Promise<Map<string, number[] | undefined>> {
-        const out = new Map<string, number[] | undefined>();
-        for (const line of await this.ask(`GET_CONTEXT_WINDOWS ${ids.join(' ')}`, 'END_CONTEXT_WINDOWS', 300)) {
-            const [kind, id, n, list] = line.split(' ');
-            if (kind === 'CONTEXT_WINDOW')
-                out.set(id, n === 'gone' ? undefined : list ? list.split(',').map(Number) : []);
-        }
-        return out;
-    }
-
-    /** Waits until the paged engines' expert pools hold every expert they can take now (those engines say READY
-     *  before), and gets the seconds that took. An engine whose memory report has no expert fill counts as loaded. */
+    /** Waits until the paged engines' expert pools hold every expert they can take now (those engines say `ready`
+     *  before), and gets the seconds that took. */
     async waitForExperts(timeoutS = 1800): Promise<number> {
         const start = performance.now();
-        while ((await this.getMemory()).expertFill?.loaded === false) {
+        while (!(await this.getMemory()).expertFill.loaded) {
             if (performance.now() - start > timeoutS * 1000)
                 throw new Error(`The experts were still loading after ${timeoutS} s.`);
             await sleep(250);
@@ -285,26 +277,20 @@ export class Engine extends EventEmitter {
 
     /** Starts recording the experts that requests route to (paged engines; for checks by where experts run). */
     async startExpertRecord(): Promise<void> {
-        await this.askLine('EXPERT_RECORD start', 'RECORDING', 30);
+        await this.ask('record_experts', ['on']);
     }
 
     /** Ends the expert record and gets the experts it saw. */
-    async stopExpertRecord(): Promise<ExpertRecord> {
-        const words = (await this.askLine('EXPERT_RECORD stop', 'RECORDED', 30)).split(' ');
-        const fields = new Map(words.slice(1).map(w => w.split('=', 2) as [string, string]));
-        const list = (side: string) => (fields.get(side) ?? '').split(',').filter(Boolean);
-        return { gpu: list('gpu'), cpu: list('cpu'), cpuComputed: Number(fields.get('cpu_computed') ?? -1) };
+    stopExpertRecord(): Promise<ExpertRecord> {
+        return this.ask('record_experts', ['off']);
     }
 
     /** Pins experts (`layer:expert`, or `layer:*` for all of a layer's) in the GPUs' pools, the RAM's pool or
      *  both: each given list gets those experts, as many as fit, and no others, and the adaptive tier moves none
      *  of them. A pool without a list gets its usual experts back. Resolves once the pools hold them. */
-    async placeExperts(lists: { gpu?: string[]; ram?: string[] } = {}): Promise<ExpertPlacement> {
-        const words = (['gpu', 'ram'] as const).filter(pool => lists[pool])
-            .map(pool => `${pool}=${lists[pool]!.join(',')}`);
-        const reply = await this.askLine(`EXPERT_PLACE ${words.join(' ') || 'default'}`, 'PLACED', 900);
-        const [gpu, gpuListed, ram, ramListed] = reply.split(' ').slice(1).map(Number);
-        return { gpu, gpuListed, ram, ramListed };
+    placeExperts(lists: { gpu?: string[]; ram?: string[] } = {}): Promise<ExpertPlacement> {
+        return this.ask('place_experts', (['gpu', 'ram'] as const).filter(pool => lists[pool])
+            .map(pool => `${pool}=${lists[pool]!.join(',')}`), 900);
     }
 
     /** Asks the engine to stop: running generations end, and an engine set to save conversations on shutdown
@@ -313,114 +299,77 @@ export class Engine extends EventEmitter {
         if (!this.isRunning)
             return;
         const exited = new Promise(resolve => this.once('exit', resolve));
-        this.write('STOP');
-        this.write('QUIT');
+        this.write('quit');
         this.child.stdin.end();
         const timer = setTimeout(() => this.child.kill(), graceS * 1000);
         await exited;
         clearTimeout(timer);
     }
 
-    /** Sends `ASK <id> <command>` and collects its reply lines up to the one starting with `end`, which is left
-     *  out. */
-    private async ask(command: string, end: string, timeoutS: number): Promise<string[]> {
-        return (await this.askThrough(command, end, timeoutS)).slice(0, -1);
-    }
-
-    /** Sends a command whose reply is one line, and gets that line, which must start with `reply`. */
-    private async askLine(command: string, reply: string, timeoutS: number): Promise<string> {
-        const [line] = await this.askThrough(command, '', timeoutS);
-        if (!line.startsWith(reply))
-            throw new Error(`The engine answered ${command.split(' ')[0]} with "${line}".`);
-        return line;
-    }
-
-    /** Sends `ASK <id> <command>` and collects its reply lines up to and including the one starting with `end`.
-     *  Throws with the engine's reason on `ERR`, or after `timeoutS` (a late reply is then discarded by its id). */
-    private async askThrough(command: string, end: string, timeoutS: number): Promise<string[]> {
+    /** Sends `<command> <id> <args>` and gets what it is `done` with. Throws the engine's reason if it refuses, or
+     *  after `timeoutS` (a late answer is then discarded by its id). */
+    private async ask<T>(command: string, args: string[] = [], timeoutS = 30): Promise<T> {
         const id = `c${this.nextId++}`;
-        const queue = new AsyncQueue<string>();
-        this.commands.set(id, queue);
-        const timer = setTimeout(() => queue.fail(new Error(`The engine did not answer ${command.split(' ')[0]} `
-            + `within ${timeoutS} s.`)), timeoutS * 1000);
+        const queue = new AsyncQueue<EngineMessage>();
+        if (!this.isRunning)
+            throw new ProblemError(this.describeStop('The engine stopped'));
+        this.answers.set(id, queue);
+        const timer = setTimeout(() => queue.fail(new Error(`The engine did not answer "${command}" within `
+            + `${timeoutS} s.`)), timeoutS * 1000);
         try {
-            this.write(`ASK ${id} ${command}`);
-            const lines: string[] = [];
-            for await (const line of queue) {
-                if (line.startsWith('ERR'))
-                    throw new EngineRefusal(line.slice(4));
-                lines.push(line);
-                if (line.startsWith(end))
-                    return lines;
+            this.write([command, id, ...args].join(' '));
+            for await (const { done, error } of queue) {
+                if (error !== undefined)
+                    throw new EngineRefusal(error);
+                return done as T;
             }
             throw new Error('The engine stopped.');
         } finally {
             clearTimeout(timer);
-            this.commands.delete(id);
+            this.answers.delete(id);
         }
     }
 
-    /** Reads one leg of a generation up to its DONE line, yielding its events and appending its tokens to
-     *  `output`; returns the leg's statistics. */
-    private async *readEvents(queue: AsyncQueue<string>, output: number[]): AsyncGenerator<GenerationEvent,
+    /** Reads one leg of a generation up to its end, yielding its events and appending its tokens to `output`; returns
+     *  the leg's statistics. */
+    private async *readEvents(queue: AsyncQueue<EngineMessage>, output: number[]): AsyncGenerator<GenerationEvent,
         LegStats> {
-        for await (const line of queue) {
-            const space = line.indexOf(' ');
-            const kind = space < 0 ? line : line.slice(0, space), rest = space < 0 ? '' : line.slice(space + 1);
-            if (kind === 'T') {
-                output.push(Number(rest));
-                yield { type: 'token', id: Number(rest) };
-            } else if (kind === 'LP') {
-                const [lp, ...fields] = rest.split(' ');
-                const hash = fields.find(f => f.startsWith('h='));
-                yield {
-                    type: 'logprob', logprob: Number(lp), hash: hash?.slice(2),
-                    top: fields.filter(f => f !== hash).map(t => t.split(':').map(Number) as [number, number]),
-                };
-            } else if (kind === 'PP') {
-                const [read, total, ms] = rest.split(' ').map(Number);
-                yield { type: 'progress', read, total, ms };
-            } else if (kind === 'STARTED') {
-                yield { type: 'started' };
-            } else if (kind === 'DONE') {
-                return parseDone(rest);
-            } else if (kind === 'ERR') {
-                throw new EngineRefusal(rest);
+        for await (const { tokens = [], logprobs, hashes, progress, done, error } of queue) {
+            if (error !== undefined)
+                throw new EngineRefusal(error);
+            if (done)
+                return done as LegStats;
+            if (progress)
+                yield { type: 'progress', read: progress.read!, total: progress.total!, reused: progress.reused! };
+            for (const [i, id] of tokens.entries()) {
+                output.push(id);
+                yield { type: 'token', id };
+                if (logprobs) {
+                    const [logprob, ...top] = logprobs[i];
+                    yield { type: 'logprob', logprob: logprob ?? NaN, top, hash: hashes?.[i] };
+                }
             }
         }
         throw new ProblemError(this.describeStop('The engine stopped'));
     }
 
     private formatRun(id: string, prompt: readonly number[], maxNew: number, options: GenerateOptions) {
-        const keys = Object.entries(options.keys ?? {}).map(([k, v]) => `${k}=${v}`);
-        const verb = options.pictureFile ? 'RUNI' : 'RUN';
-        return [verb, id, maxNew, ...keys, ...(options.pictureFile ? [options.pictureFile] : []), prompt.join(',')]
-            .join(' ');
+        const args = { max_new: maxNew, ...options.keys, ...options.pictureFile && { pictures: options.pictureFile },
+            tokens: prompt.join(',') };
+        return ['generate', id, ...Object.entries(args).map(([k, v]) => `${k}=${v}`)].join(' ');
     }
 
-    /** Dispatches a line from the engine to the generation or command it belongs to. */
-    private route(line: string) {
-        if (line.startsWith('R ') || line.startsWith('C ')) {
-            const space = line.indexOf(' ', 2);
-            const id = line.slice(2, space < 0 ? undefined : space);
-            const target = (line[0] === 'R' ? this.requests : this.commands).get(id);
-            target?.push(space < 0 ? '' : line.slice(space + 1));
-        } else if (line.startsWith('STATS ')) {
-            try {
-                this.stats = JSON.parse(line.slice(6));
-                this.emit('stats', this.stats);
-            } catch { /* a malformed line is skipped; the next comes in a second */ }
-        } else if (!this.readStatus(line)) {
-            this.emit('line', line);
+    /** Takes a message from the engine: its status, or an answer for the command it names. */
+    private route(message: EngineMessage) {
+        if (message.id !== undefined) {
+            this.answers.get(message.id)?.push(message);
+        } else if (message.status) {
+            this.status = message.status;
+            for (const r of message.status.requests ?? [])
+                if (r.state === 'reading' && r.total)
+                    this.answers.get(r.id)?.push({ progress: r });
+            this.emit('status', message.status);
         }
-    }
-
-    /** Keeps the text of a `STATUS` line in `status` (undefined for an empty one) and tells whether `line` was one. */
-    private readStatus(line: string): boolean {
-        if (line !== 'STATUS' && !line.startsWith('STATUS '))
-            return false;
-        this.status = this.isRunning ? line.slice(7) || undefined : undefined;
-        return true;
     }
 
     private write(line: string) {
@@ -475,7 +424,7 @@ export class Engine extends EventEmitter {
         this.status = undefined;
         this.log?.end(`[strataq] ${new Date().toISOString()} engine exited with code ${code}\n`);
         const error = new ProblemError(this.describeStop('The engine stopped'));
-        for (const queue of [...this.requests.values(), ...this.commands.values()])
+        for (const queue of this.answers.values())
             queue.fail(error);
         this.emit('exit', code);
     }
@@ -507,7 +456,7 @@ export function findEngineError(logTail: readonly string[], exitCode: number | n
     if (exitCode === 0)
         return undefined;
     const lines = exitCode === 1 || exitCode === 2 ? logTail
-        : logTail.filter(line => !/^error:\s+S?ERR\b/i.test(line));
+        : logTail;
     const marked = lines.map(findMarkedEngineError).findLast(message => message !== undefined);
     if (marked !== undefined)
         return marked;
@@ -530,16 +479,13 @@ function stripEnginePrefix(line: string): string {
     return line.trim().replace(/^(?:strata|ds4)[\w-]*(?: [\w-]+){0,2}: /, '');
 }
 
-/** Parses the rest of a `DONE` line: `<produced> <prompt_tokens> <prompt_ms> <decode_ms> <finish>
- *  [drafts_accepted drafts_offered reused ...] [key=value ...]`. */
-function parseDone(rest: string): LegStats {
-    const f = rest.split(' ');
-    const positional = f.filter(x => !x.includes('='));
-    const optional = (i: number) => (positional[i] === undefined ? undefined : Number(positional[i]));
-    return {
-        produced: Number(f[0]), promptTokens: Number(f[1]), promptMs: Number(f[2]), decodeMs: Number(f[3]),
-        finish: f[4], draftsAccepted: optional(5), draftsOffered: optional(6), reused: optional(7),
-    };
+/** Parses a line of the engine's output; undefined if it is not one of the protocol's. */
+function parseMessage(line: string): EngineMessage | undefined {
+    try {
+        return line.startsWith('{') ? JSON.parse(line) : undefined;
+    } catch {
+        return undefined;
+    }
 }
 
 /** Combines the statistics of a preempted leg and the leg that continued it. */

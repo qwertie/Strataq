@@ -4,7 +4,7 @@ import { createInterface } from 'node:readline';
 
 import { type GpuReading, type HardwareHistory, type HardwareReading } from '../base/hardware-types.ts';
 
-/** How many readings the Monitor tab's charts get: a minute's. */
+/** How many readings the Activity page's charts get: a minute's. */
 const HISTORY_LENGTH = 60;
 /** How long the readers run after the page last asked for readings, in milliseconds. */
 const IDLE_STOP_MS = 60_000;
@@ -18,7 +18,7 @@ export interface HardwareCommand {
     env: NodeJS.ProcessEnv;
 }
 
-/** Reads the machine each second while the Monitor tab asks, for the server's GET /api/hardware: the GPUs and disks
+/** Reads the machine each second while the Activity page asks, for the server's GET /api/hardware: the GPUs and disks
  *  through strataq-util, started on the first ask and stopped a minute after the last, and the processors and RAM
  *  through Node. */
 export class HardwareMonitor {

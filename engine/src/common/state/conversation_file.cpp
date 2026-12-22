@@ -369,8 +369,4 @@ bool session_model_fingerprint(const std::vector<SessionModelFile>& files, uint6
     return true;
 }
 
-int64_t session_phase_limit_s(uint64_t bytes) {
-    return std::min<int64_t>(3600, 60 + (int64_t) std::min<uint64_t>(bytes >> 22, 3600));
-}
-
 }  // namespace strata::core

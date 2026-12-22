@@ -3,13 +3,13 @@
 # (NVIDIA) or engine/build/hip-release (AMD), where the app finds them. "./Build-engine.sh strata-qwen4" builds one
 # engine (strata-qwen4 or strata-ds41) and the picture reader; "./Build-engine.sh strata-vision" builds only the
 # picture reader; without a name it builds both engines and the reader. Engines come with strataq-util, which reads the
-# GPUs for the app's Monitor tab. strata-q38 and strata-q36 are old names of strata-qwen4 (Qwen3.6 runs there).
-# The Models tab runs it in a new window when a model's engine is missing. It needs CMake, a C++
+# GPUs for the app's Activity page. strata-q38 and strata-q36 are old names of strata-qwen4 (Qwen3.6 runs there).
+# The Models page runs it in a new window when a model's engine is missing. It needs CMake, a C++
 # compiler, NVIDIA's CUDA Toolkit or AMD's ROCm, and curl and tar for the picture reader's llama.cpp source.
 # STRATAQ_HIP_ARCH (e.g. gfx1100) sets the AMD chip when it cannot be detected. "--tests" builds everything, the test
 # programs included, for ctest (docs/DEVELOPING.md, "GPU tests"). "--check" builds nothing: it prints a
 # "Missing [tool] ..." line for each tool that is not there (tool: cmake, compiler, gpu, cuda, hip, hip-arch or
-# download), which the Models tab reads. For release packages (ci/installer-packaging/README.md), built on PCs without
+# download), which the Models page reads. For release packages (ci/installer-packaging/README.md), built on PCs without
 # the card:
 # STRATAQ_BACKEND (cuda or hip) sets the kind of card, STRATAQ_CUDA_ARCH the NVIDIA architectures (CMake's list;
 # default: this PC's card), STRATAQ_PORTABLE=ON builds for any x86-64 processor with AVX2, and STRATAQ_SKIP_VISION=ON
@@ -220,5 +220,5 @@ else
 fi
 [ -z "$reader" ] || built="$built, $reader"
 echo
-echo "Done in $build: ${built#, }. Strataq's Models tab finds them by itself."
+echo "Done in $build: ${built#, }. Strataq's Models page finds them by itself."
 [ "$tests" = OFF ] || echo "Run the tests with: ctest --test-dir \"$build\" --output-on-failure"

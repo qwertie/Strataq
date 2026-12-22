@@ -47,7 +47,7 @@ describe('AppServer', () => {
 
     it('saves pool sizes as the engine has them', async () => {
         await server.configs.save('m', { args: ['--gpu-mib', '1000,2000', '--rows', '4'] });
-        const engine = Object.assign(new EventEmitter(), { isRunning: true, maxContext: 8192, info: {}, caps: [] });
+        const engine = Object.assign(new EventEmitter(), { isRunning: true, maxContext: 8192, info: {} });
         vi.spyOn(LoadedModel, 'load').mockImplementation(async entry =>
             Object.assign(Object.create(LoadedModel.prototype), { entry, engine, family: 'qwen38' }));
         await server.load('m');
@@ -61,13 +61,13 @@ describe('AppServer', () => {
 
     it.each(['exit', 'unload'])('clears engine loading status on %s', async action => {
         await server.configs.save('m', {});
-        const engine = Object.assign(new EventEmitter(), { isRunning: true, maxContext: 8192, info: {}, caps: [],
+        const engine = Object.assign(new EventEmitter(), { isRunning: true, maxContext: 8192, info: {},
             describeStop: (what: string) => ({ message: `${what} (exit code 3).`, log: ['the log'] }) });
         vi.spyOn(LoadedModel, 'load').mockImplementation(async entry =>
             Object.assign(Object.create(LoadedModel.prototype), { entry, engine, family: 'qwen38' }));
         await server.load('m');
-        Object.assign(engine, { status: 'Loading the experts: 42%', stop: vi.fn() });
-        expect(server.getStatus().model?.engineStatus).toBe('Loading the experts: 42%');
+        Object.assign(engine, { status: { seconds: 1, doing: 'Loading the experts: 42%' }, stop: vi.fn() });
+        expect(server.getStatus().model?.engine?.doing).toBe('Loading the experts: 42%');
         if (action === 'exit') {
             engine.isRunning = false;
             engine.emit('exit', 3);
@@ -95,9 +95,9 @@ describe('AppServer', () => {
         expect(status.finishedDownloads).toBe(1);
     });
 
-    it('shows a running engine error in the Models tab status', async () => {
+    it('shows a running engine error in the status', async () => {
         await server.configs.save('m', {});
-        const engine = Object.assign(new EventEmitter(), { isRunning: true, maxContext: 8192, info: {}, caps: [],
+        const engine = Object.assign(new EventEmitter(), { isRunning: true, maxContext: 8192, info: {},
             problem: { message: 'expert upload failed', log: ['error: expert upload failed'] } });
         vi.spyOn(LoadedModel, 'load').mockImplementation(async entry =>
             Object.assign(Object.create(LoadedModel.prototype), { entry, engine, family: 'qwen' }));

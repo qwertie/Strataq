@@ -3,20 +3,17 @@
 // and D3).  strata-qwen4 runs it for Qwen3.8 (include/strata/models/qwen38/paged_model.hpp), strata-ds41 for DeepSeek
 // V4.1 (include/strata/models/deepseekv41/paged_model.hpp).
 //
-// It answers the server's request-ID protocol (docs/contracts/requests.md; `--serve` is implied): RUN and RUNI,
-// CANCEL, STOP, QUIT, LIST_CONVERSATIONS, GET_CONTEXT_WINDOWS, GET_MEMORY_USE and CHANGE_SETTINGS.  Each conversation's state takes page-pool pages as it grows; the experts are in the
-// same pool (ExpertPages): a growing conversation takes the least-used experts' pages, and the adaptive tier
-// fills the pages conversations left with experts.  Up to `concurrent` conversations decode together, each step one
-// pass per group through the model with a row per conversation and the rows left over shared among their guesses
-// (strata::spec::Step). Opt-in --batch-groups overlaps groups on separate stages; every wave drains before the
-// serve loop can admit, pause, restore or change settings. A prompt is read in passes of its own, a chunk at a time
-// between the others' steps. A request continues the conversation that holds the longest start of its prompt,
-// reading only the rest; a conversation the prompt leaves before its end goes back to a point it keeps
-// (PagedModel::get_rewind_points), and stays paused whole
+// It answers the server's commands (docs/contracts/protocol.md; `--serve` is implied).  Each conversation's state
+// takes page-pool pages as it grows; the experts are in the same pool (ExpertPages): a growing conversation takes the
+// least-used experts' pages, and the adaptive tier fills the pages conversations left with experts.  Up to `concurrent`
+// conversations decode together, each step one pass per group through the model with a row per conversation and the
+// rows left over shared among their guesses (strata::spec::Step). Opt-in --batch-groups overlaps groups on separate
+// stages; every wave drains before the serve loop can admit, pause, restore or change settings. A prompt is read in
+// passes of its own, a chunk at a time between the others' steps. A request continues the conversation that holds the
+// longest start of its prompt, reading only the rest; a conversation the prompt leaves before its end goes back to a
+// point it keeps (PagedModel::get_rewind_points), and stays paused whole
 // as well. A request's `priority=N` key (default 0) selects conversations for a step, higher first; equal priorities
-// retain request order. BGEN replies with its admission's T lines, DONE and BADM <slot> <continues>. A request
-// waiting outside the selected set may reply with DONE 0 and BADM <slot> 1 before emitting any token; subsequent
-// output uses BT <slot> <token> and ends with BDONE as usual. Selected requests keep the first-token handoff.
+// retain request order.
 //
 // The RAM is a second page pool (RamExperts): the experts the GPU's pool does not hold, then copies of those it does
 // while room allows, and the paused conversations.  The experts in neither are read from the SSD without the file
@@ -32,7 +29,7 @@
 // planner says so: between two steps every conversation is paused to RAM, the cards take their new layers, and the
 // conversations come back.
 //
-// CHANGE_SETTINGS (memory_report.hpp) changes, between two steps, the pools' sizes (`gpu-mib`, one per card in the
+// The command `set` changes, between two steps, the pools' sizes (`gpu-mib`, one per card in the
 // cards' order, and `ram-mib`: a pool takes and gives back memory in chunks of 256 MiB; a shrink evicts the experts of
 // the chunks it gives back and moves or pauses the conversations there), and the other live settings of the list
 // (src/common/settings_list.cpp) by their names there, such as `tokens-min`, `tokens-max`, `max-context-live`,
@@ -90,7 +87,7 @@ constexpr int kDefaultConcurrent = 3;
 constexpr int64_t kPromptChunkStep = 256;
 
 /// The paged engine's own settings (src/common/settings_list.cpp, "The paged engines"; read_paged_settings), each
-/// named below by its setting; a live one may change while the engine runs (CHANGE_SETTINGS).
+/// named below by its setting; a live one may change while the engine runs (the command `set`).
 struct PagedSettings {
     int64_t tokens_min = kDefaultTokensMin;        ///< --tokens-min
     int64_t tokens_max = -1;                       ///< combined GPU logical tokens; -1: --max-context
@@ -113,9 +110,9 @@ struct PagedSettings {
     int64_t ram_mib = -1;                          ///< --ram-mib; -1: get_ram_room
     /// --vram-reserve-mib (also --reserve-mib, strata-dsv41's name for it): the memory each GPU's pool leaves
     /// unallocated, for other programs and for the engine's own allocations outside the pools (PagedModel::get_gpu_keep
-    /// adds what the model knows of these).  A change applies to the next growth (which keeps this much of an integrated
-    /// GPU's dedicated memory free, PoolGrowth::spare) and to the largest pool a change may ask for; it resizes nothing
-    /// by itself.
+    /// adds what the model knows of these).  A change applies to the next growth (which keeps this much of an
+    /// integrated GPU's dedicated memory free, PoolGrowth::spare) and to the largest pool a change may ask for; it
+    /// resizes nothing by itself.
     int64_t vram_reserve_mib = kDefaultVramReserveMib;
     int64_t ssd_pause_mib = kDefaultSsdPauseMib;   ///< --ssd-pause-mib
     std::string pause_dir;                         ///< --pause-dir; empty: the temporary folder's <program name>
@@ -136,8 +133,8 @@ struct PagedSettings {
     /// 0: --adapt-decay's (a factor per 4 steps) to the power 0.25.  --expert-half-life sets
     /// it as the decode steps that halve a count (get_popularity_decay).
     double popularity_decay = 0;
-    /// The expert skips (PagedModel::set_expert_skips, strata::core::ExpertSkips; change the answers): --expert-skip-hack
-    /// how many of each token's lowest-ranked picks may be left out, or -R to keep each
+    /// The expert skips (PagedModel::set_expert_skips, strata::core::ExpertSkips; change the answers):
+    /// --expert-skip-hack how many of each token's lowest-ranked picks may be left out, or -R to keep each
     /// token's top R (its alias --route-tail-skip R; strata::core::get_expert_skip_count); unset: the model's default.
     std::optional<int64_t> expert_skip_hack;
     /// --expert-drop-pct-hack, the share of a token's route weight, in percent, under
@@ -189,7 +186,7 @@ inline int get_default_concurrent(int batch, int rows) {
 
 /// Runs the engine over `model`, whose start made `cards` (the GPUs' pools) and `ram` (the RAM's pool: experts and
 /// paused conversations, its conversation layout the whole model's regions): carves each conversation's state on each
-/// card, then answers the server's commands until QUIT or the end of stdin.  Each card's copy_back_gain decides
+/// card, then answers the server's commands until `quit` or the end of stdin.  Each card's copy_back_gain decides
 /// whether an expert its pool evicts is copied to `ram` under --copy-back auto.  Gets the exit status.
 int serve_paged_model(PagedModel& model, PagedCards& cards, strata::core::RamExperts& ram,
                       const PagedSettings& settings);
@@ -260,9 +257,9 @@ bool has_found_share_end(int dev);
 /// Returns zero when full, or no value if the Windows statistics are unavailable.
 std::optional<uint64_t> get_dedicated_room(int dev);
 /// While it lives, holds `bytes` (rounded up to kPieceBytes) of integrated GPU `dev`'s free dedicated memory, or as
-/// much as fits, with placeholder allocations (those that land there, until one does not), so that a pool growing into shared memory
-/// (PoolGrowth::outside_ok) leaves that much of the dedicated memory to the rest instead of filling it first.  Holds
-/// nothing on another GPU, or on Linux.  Used by PagedEngine::resize_gpu.
+/// much as fits, with placeholder allocations (those that land there, until one does not), so that a pool growing into
+/// shared memory (PoolGrowth::outside_ok) leaves that much of the dedicated memory to the rest instead of filling it
+/// first.  Holds nothing on another GPU, or on Linux.  Used by PagedEngine::resize_gpu.
 class DedicatedHold {
 public:
     DedicatedHold(int dev, uint64_t bytes);
@@ -303,9 +300,9 @@ std::vector<strata::core::ExpertKey> get_ram_ranking(const std::vector<strata::c
 /// (get_copy_back_gain: by the speeds of copying from that card's `gpu_bytes`, the start of its pool's first chunk,
 /// and of reading the SSD, measured here, whatever --copy-back says).  The pool takes --ram-mib, by default
 /// get_ram_room(`headroom`) but no more than every expert and its staging ring of `ring` buffers take; its
-/// conversations are `layout`'s, its pages the first card's (get_ram_pool_config), its chunks at least the `prompt_bytes`
-/// the model's prompt paths borrow from it at most (PagedModel::get_prompt_buffers).  It opens with one chunk, and
-/// serve_paged_model grows it to the rest after the model's own memory is taken.  It opens
+/// conversations are `layout`'s, its pages the first card's (get_ram_pool_config), its chunks at least the
+/// `prompt_bytes` the model's prompt paths borrow from it at most (PagedModel::get_prompt_buffers).  It opens with one
+/// chunk, and serve_paged_model grows it to the rest after the model's own memory is taken.  It opens
 /// empty: the engine's start-up fill brings in the experts in get_ram_ranking's order as far as they fit.  Says on
 /// stderr after `program` what it took.
 bool open_ram_pool(const std::string& program, const PagedSettings& s, strata::core::ExpertFiles& files,

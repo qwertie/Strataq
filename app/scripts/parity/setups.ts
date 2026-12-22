@@ -1,7 +1,7 @@
 /**
  *  The answer-parity tool's runs on an engine (scripts/model-parity.ts): each setup places the experts that a fixed
- *  answer reaches (`EXPERT_PLACE`), feeds the engine that answer (teacher forcing) and records the most likely
- *  tokens at each position, the logits' hash and the experts reached (`EXPERT_RECORD`).
+ *  answer reaches (`place_experts`), feeds the engine that answer (teacher forcing) and records the most likely
+ *  tokens at each position, the logits' hash and the experts reached (`record_experts`).
  */
 import { createHash } from 'node:crypto';
 

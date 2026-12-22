@@ -33,6 +33,7 @@
 #include "strata/base/gpu/gpu_set.hpp"
 #include "strata/base/gpu/memory_info.hpp"
 #include "strata/base/gpu/runtime.hpp"
+#include "strata/base/gpu/stream_pacer.hpp"
 #include "strata/base/gpu/on_device.hpp"
 #include "strata/base/gpu/traffic.hpp"
 #include "strata/base/platform/os.hpp"
@@ -372,6 +373,7 @@ struct ExpertHop {
 // the chunked prompt path's buffers on a device: a chunk of C tokens through a layer at once (the attention in slabs of
 // A queries, the indexer in slabs of AI), its GEMMs through FP16 reconstructions of the weights and cuBLAS
 struct Chunk {
+    strata::gpu::StreamPacer pacer;          // on its device's stream, a step a layer
     int C = 0, A = 0, AI = 0;
     int HQ = 0, OG = 0, FF = 0;              // (lay_chunk: this device's heads' width, wo_a groups, FFN share)
     bool has_first = false, has_eg = false;
@@ -676,7 +678,7 @@ struct Model::Impl {
     static constexpr int kYocoMin = 1024;   // a long prompt's skip (forward_chunks): the fewest rows worth skipping
     bool logits_all = false;          // the last feed was a chunk with logits for every row (chunk_logits)
     std::vector<float> chunk_logits;
-    std::function<void(int64_t)> progress;   // a run of chunks: the tokens done so far (the main thread, while it waits)
+    std::function<void(int64_t)> progress;   // a run of chunks: `passed` (the main thread, while it waits)
     // a Stop while a run of chunks goes through the layers (Model::set_cancel, asked while forward_chunks waits): one
     // GPU stops after the layer (or the layer's chunk) it is on (halt); several stop at a chunk every one of them
     // reaches - none starts chunk halt_k or later, halt_k one past the latest any started - so no device waits on a
@@ -712,7 +714,7 @@ struct Model::Impl {
     bool halt_end(int di, std::string& err);
     std::vector<cudaEvent_t> chunk_done;     // on the last layer's device: chunk k through every layer
     std::unique_ptr<std::atomic<int>[]> chunk_rec;   // chunk k's event recorded
-    std::atomic<int> lm_layers{0};           // (layer-major) the layers every chunk went through
+    std::atomic<int64_t> passed{0};          // the run's tokens read so far, estimated from the layers the GPU finished
     WinPlan wplan;
     int head_dev = 0;
     x3::Mat head;
@@ -1888,7 +1890,7 @@ struct Model::Impl {
 
     void save_profile() const;
 
-    std::vector<std::string> info_lines() const;
+    void describe(strata::Json& info) const;
 
 };
 

@@ -1,9 +1,8 @@
 import { t } from './translation.ts';
 
 /** The steps of a model's load that people read, in English: the server's (ServerStatus.loadingStep) and the
- *  engine's `STATUS` lines (docs/contracts/requests.md#status), which the server passes on as the step while the
- *  engine starts and as ServerStatus.model.engineStatus after it. The Models tab and the Monitor show them in the
- *  page's language (translateLoadStep). The pack maker's other lines are technical and are shown as they are. */
+ *  engine's (EngineStatus.doing), which the server passes on as the step while the engine starts. The page shows
+ *  them in its language (translateLoadStep). The pack maker's other lines are technical and are shown as they are. */
 
 /** While a model's pack is made: packs.ts reports it when it starts, and the Qwen pack maker adds how far it is
  *  (describePreparing). */
@@ -19,7 +18,7 @@ export function describePreparing(done?: number, total?: number): string {
 }
 
 /** Gets a load step (of the server's or the engine's) in the page's language; a step that is not one of the above
- *  or of the engine's `STATUS` texts is kept. */
+ *  or of the engine's is kept. */
 export function translateLoadStep(step: string): string {
     if (step === STARTING_ENGINE)
         return t('Starting the engine, which reads the model into memory.');

@@ -22,7 +22,7 @@ and a little Rust), which shows the server's page. Where new code goes:
   are in `app/src/ui/locales/*.json`. `npm run i18n` in `app/` lists the texts that lack a translation, and fails when
   a `t()` call cannot be translated. Translate the texts you add or change: `npm run i18n -- --todo de` gives German's
   missing entries as JSON to fill in, and so on for each language.
-- The Models tab's downloads (the models with their add-ons, at pinned Hugging Face files) are listed in
+- The Models page's downloads (the models with their add-ons, at pinned Hugging Face files) are listed in
   `data/downloadable-models.json`.
 - Releases, installers and the engine packages the app downloads: [ci/README.md](../../../ci/README.md).
 
@@ -32,7 +32,7 @@ In `app/`:
 
 - `npm test` (vitest). Like `npm run typecheck` and `npm run build`, it first builds the chat library if it is out
   of date. The tokenizer, template and engine tests use a model pack and the engine's
-  `request_protocol_driver` where they find them, and are skipped otherwise.
+  `protocol_driver` where they find them, and are skipped otherwise.
 - `npm run typecheck`. It also checks the types of the source rules in `tools/source-rules/`.
 - `npm run build` builds the page. `npm run dev` serves it with live reload, recompiles the chat library when its
   source changes, and sends API calls to a server started with `npm start`.
@@ -41,7 +41,7 @@ In `app/`:
 
 ## The chat library: `app/agentic-react-chat`
 
-The Chat tab is built on agentic-react-chat, a library with its own repository
+The Chat page is built on agentic-react-chat, a library with its own repository
 (https://github.com/qwertie/agentic-react-chat). Strataq holds a copy of it as a git subrepo: ordinary files in
 `app/agentic-react-chat`, plus `.gitrepo`, which records the library commit the copy matches. Fix the library in place.
 Change the library only for something any app using it would want: a bug fix, or a

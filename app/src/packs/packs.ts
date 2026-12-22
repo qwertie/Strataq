@@ -251,7 +251,7 @@ export async function upgradeLegacyDrafter(mtpDir: string, modelFile: string | u
         throw new RangeError(`The drafter folder "${mtpDir}" uses the retired legacy S2 format (no experts.txt) `
             + 'and cannot be loaded by this engine. Strataq looked for a Qwen3.8 drafter source (mtp-q2_0.gguf or '
             + `full-precision .safetensors) in: ${folders.join(', ')}. Re-download the Qwen3.8 Drafter add-on on the `
-            + 'Models tab, put mtp-q2_0.gguf or the drafter .safetensors files in one of those folders, or disable '
+            + 'Models page, put mtp-q2_0.gguf or the drafter .safetensors files in one of those folders, or disable '
             + 'drafting with --drafter off.');
     }
     const target = `${mtpDir}-native`;

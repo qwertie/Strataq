@@ -82,7 +82,7 @@ the latter). Defaults: `exact` in `strata-qwen4`, `speculative` in `strata-ds41`
 `pick_verified_token` (`engine/include/strata/common/kernels/draft_rule.hpp`). How much each rule changes speed has
 not been measured.
 
-In `strata-ds41`, switching the drafter (`CHANGE_SETTINGS drafter=off|on`) also releases and reloads DSpark's dense
+In `strata-ds41`, switching the drafter (`set drafter=off|on`) also releases and reloads DSpark's dense
 tensors, trading whole pool chunks against them. `--drafter off` and `--dspark off` start with those tensors released;
 `--dspark none` loads no DSpark and cannot turn it on live. A request's `spec=0` turns proposals off for that
 request. Recent trunk taps stay in each conversation's fixed pool region beside the DSpark rings, so they travel with

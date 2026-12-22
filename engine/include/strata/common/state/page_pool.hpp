@@ -79,7 +79,7 @@ struct PagePoolHooks {
     std::function<void(ExpertKey, PageId to)> relocated = [](ExpertKey, PageId) {};
 };
 
-/// A pool's pages by use, for the GET_MEMORY_USE command.
+/// A pool's pages by use, for the memory report.
 struct PagePoolReport {
     struct Use {
         uint64_t pages = 0, bytes = 0;

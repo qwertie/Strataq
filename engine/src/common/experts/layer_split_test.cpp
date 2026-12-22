@@ -90,7 +90,7 @@ int main() {
         check_fills(plan, kLayers);
         std::printf("3060 x4 (11 GiB) + 3080 x16 (19 GiB): K=%lld, %lld of %lld experts on the cards, %.1f ms\n",
                     (long long) plan.cuts[0], (long long) plan.held, (long long) (kLayers * kExperts), plan.ms);
-        // the 3080's memory setting goes down (CHANGE_SETTINGS, step M9): the cut moves so that the 3080 runs
+        // the 3080's memory setting goes down (`set`, step M9): the cut moves so that the 3080 runs
         // fewer layers, or stays
         const SplitPlan less = plan_layer_split(get_3060_3080(11 * kGiB, 9 * kGiB), log);
         CHECK(less.cuts.size() == 1 && less.cuts[0] >= plan.cuts[0]);

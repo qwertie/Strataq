@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import { type EngineStats } from '../src/base/engine-types.ts';
+import { type EngineStatus } from '../src/base/engine-types.ts';
 import { type RequestSummary } from '../src/base/monitor-types.ts';
-import { describeDecode, describePrefill, sumSpeeds } from '../src/ui/tabs/monitor/speed-figures.ts';
+import { describeDecode, describePrefill, sumSpeeds } from '../src/ui/data/speed-figures.ts';
 
 describe('sumSpeeds', () => {
     it('averages what each second of work added', () => {
@@ -21,24 +21,24 @@ describe('sumSpeeds', () => {
 
 describe('describeDecode', () => {
     it('gives rows per step, experts per token, the CPU and PRES, and the guesses kept', () => {
-        const lines = describeDecode(sumSpeeds(makeHistory(0, 3)).decode, false, 8).map(([text]) => text);
+        const lines = describeDecode(sumSpeeds(makeHistory(0, 3)).decode, false).map(([text]) => text);
         expect(lines).toEqual(['2.0 tokens/step', '6 experts/token', '1 on CPU, 25% PRES', '63% MTP acceptance']);
     });
 });
 
 describe('describePrefill', () => {
-    it('gives the prompt read so far, the reused part and the requests waiting', () => {
+    it('gives the reused part and the requests waiting', () => {
         const active = [{ state: 'reading', read: 100, promptTokens: 400, reused: 50 },
             { state: 'waiting' }] as RequestSummary[];
         const lines = describePrefill(active, sumSpeeds(makeHistory(0, 3)).prefill, true).map(([text]) => text);
-        expect(lines).toEqual(['100 of 400 read', '50 reused', '50% of time reading', '1 waiting']);
+        expect(lines).toEqual(['50 reused', '50% of time reading', '1 waiting']);
     });
 });
 
-/** Gets `count` STATS lines a second apart from second `start`, each second adding 10 decode steps of 2 rows
+/** Gets `count` statuses a second apart from second `start`, each second adding 10 decode steps of 2 rows
  *  (8 experts a row alone, 6 shared), 1,000 prompt tokens read in 500 ms, and 30 experts (3 MB) sent. `scale`
  *  multiplies the totals, for an engine that ran longer before. */
-function makeHistory(start: number, count: number, scale = 1): EngineStats[] {
+function makeHistory(start: number, count: number, scale = 1): EngineStatus[] {
     return Array.from({ length: count }, (_, i) => {
         const n = (start + i) * scale;
         return {

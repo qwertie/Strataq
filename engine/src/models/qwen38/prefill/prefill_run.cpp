@@ -157,7 +157,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
 
     if (hand_in_ == nullptr) stopped_at_ = -1;
     for (int64_t c0 = 0; c0 < n; c0 += C) {
-        if (should_stop && should_stop()) { err = "cancelled"; return false; }
+        if (is_stopped(err)) return false;
+        m.pacer.restart();
         // the first stage: end the run before this chunk (every chunk before it is handed on; the caller's drain
         // waits for the later stages to read them)
         if (c0 > 0 && hand_in_ == nullptr && stop_at_chunk && stop_at_chunk()) {
@@ -630,8 +631,11 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                              (long long) p0, (long long) layer, what, ms, cudaGetErrorString(a), cudaGetErrorString(b));
         };
         for (int64_t l = LB; l < LE; ++l) {
-            if (on_layer)
-                on_layer(p0 + T * l / LE);
+            if (T >= kPacedTokens) {
+                const int64_t finished = m.pacer.finish_step(cs);
+                if (on_progress) on_progress(p0 + T * finished / (LE - LB + 1));
+                if (next_ == nullptr && hand_in_ == nullptr && is_stopped(err)) return false;
+            }
             core::progress_beat();   // the serve watchdog: a prompt chunk of 8192 tokens is still moving
             if (l > LB) pf_step("reading the prompt (batched, step sync): the experts and the rest of layer", l - 1);
             core::progress_at("reading the prompt (batched): layer", l, p0);   // #251: a stall names layer and chunk
@@ -1899,6 +1903,16 @@ bool Prefill::drain_pipeline(std::string& err) {
     }
 
     return ok;
+}
+
+bool Prefill::is_stopped(std::string& err) {
+    if (!should_stop || !should_stop())
+        return false;
+    err = "cancelled";
+    // (what is queued runs to its end before the caller restores the state it writes)
+    (void) gpu::synchronize_stream(impl_->cs);
+    (void) gpu::synchronize_stream(impl_->copy);
+    return true;
 }
 
 bool Prefill::run(const int64_t* tokens, int64_t n, int64_t pos0, std::string& err) {

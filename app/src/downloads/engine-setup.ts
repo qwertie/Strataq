@@ -1,7 +1,7 @@
 /**
  *  Getting the computer ready to run Strataq's engines on its graphics card: finding what it lacks (the newest
  *  release's engine package for the card, or the GPU maker's libraries that a package needs) and queueing the
- *  downloads that get it. The page asks before them when it opens (`GET /api/engines/setup`), the Models tab offers
+ *  downloads that get it. The page asks before them when it opens (`GET /api/engines/setup`), the Models page offers
  *  them, and the Windows installer runs get-engines.ts.
  */
 import path from 'node:path';

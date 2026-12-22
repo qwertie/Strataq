@@ -154,7 +154,7 @@ export function checkTensorTypes(model: GgufModel): void {
     throw new Error('Strataq checked this model file and cannot prepare it for its engine: some of its tensors are '
         + 'stored in a type that Strataq cannot convert to the form the engine reads them in.\n'
         + `${lines.join('\n')}\nStrataq converts ${[...DECODABLE_TYPES].join(', ')} tensors. Choose another pack `
-        + '(quantization) of this model on the Download tab.');
+        + '(quantization) of this model on the Get models page.');
 }
 
 /** Gets the tensors of `model` that the pack's index lists: all but the experts and NOT_IN_PACK. */

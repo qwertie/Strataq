@@ -450,6 +450,16 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
     // every streamed expert of layer l, in id order, to the stager - started with the layer's attention halves, so
     // the NVMe / page-cache reads overlap them (at a super-chunk's size nearly every expert is routed)
     static const bool pf_on = strata::settings().is_on("lm-prefetch", true);
+    // after each sub-chunk and each group of experts (`part`: the share of layer l behind it): holds the host near the
+    // GPU, reports the position of the super-chunk that starts at token lm_from and has lm_tokens; false on a stop
+    int64_t lm_from = pos0, lm_tokens = 0;
+    m.pacer.restart();
+    auto finish_step = [&](int64_t l, double part) -> bool {
+        (void) m.pacer.finish_step(cs);
+        if (on_progress && lm_tokens > 0)
+            on_progress(lm_from + (int64_t) ((double) lm_tokens * ((double) (l - LB) + part) / (double) (LE - LB + 1)));
+        return !is_stopped(err);
+    };
     auto lm_prefetch = [&](int64_t l) -> bool {
         std::fill(pf_job.begin(), pf_job.end(), -1);
         if (m.src == nullptr || !pf_on) return true;
@@ -697,6 +707,7 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
                 ++lm_groups_f16;
                 ++gi;
                 core::progress_beat();
+                if (!finish_step(l, 0.5 + 0.5 * (double) gi / (double) grps.size())) return false;
                 continue;
             }
             const auto& f = lay.fmt[(size_t) l];
@@ -732,6 +743,7 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
             ++lm_groups;
             ++gi;
             core::progress_beat();
+            if (!finish_step(l, 0.5 + 0.5 * (double) gi / (double) grps.size())) return false;
         }
         ms_experts += ms_since(th0);
         return true;
@@ -744,13 +756,11 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
         const int64_t nc = (int64_t) subs.size();
         int64_t last_seg0 = -1;
         for (int64_t c = 0; c < nc; ++c) if (subs[(size_t) c].seg == 0) last_seg0 = c;
+        lm_from = pos0 + subs.front().c0;
+        lm_tokens = last_seg0 < 0 ? 0 : subs[(size_t) last_seg0].t0 + subs[(size_t) last_seg0].T;
         ++lm_supers;
         lm_mid_ = true;
         for (int64_t l = LB; l <= LE; ++l) {
-            if (on_layer && l < LE && last_seg0 >= 0) {
-                const LmSub& last = subs[(size_t) last_seg0];
-                on_layer(pos0 + subs.front().c0 + (last.t0 + last.T) * l / LE);
-            }
             const auto ta = Clock::now();
             if (l < LE && !lm_prefetch(l)) return false;
             // host mode: sub-chunk c's rows go up on the copy stream into buffer c % 2 (issued one sub-chunk ahead)
@@ -766,7 +776,7 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
             for (int64_t i = 0; i < std::min(l, L); ++i) (core::is_qsa_layer(g, i) ? qsa_index : gdn_index) += 1;
             const int64_t qsa_index0 = qsa_index, gdn_index0 = gdn_index;
             for (int64_t c = 0; c < nc; ++c) {
-                if (should_stop && should_stop()) { err = "cancelled"; return false; }
+                if (!finish_step(l, 0.5 * (double) c / (double) nc)) return false;
                 core::progress_beat();
                 const LmSub& sub = subs[(size_t) c];
                 const Seg& sgm = segs[(size_t) sub.seg];

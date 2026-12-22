@@ -26,7 +26,7 @@ store and the environment. On Windows, names match without case.
 
 **Live changes:**
 - The paged engines' own options (`--rows`, `--expert-skip-hack`, `--route-prior-pct`, ...) are entries of the one list
-  marked `live`. `CHANGE_SETTINGS` and `GET_MEMORY_USE` name settings by their primary name (or registered alias).
+  marked `live`. `set` and `memory` name settings by their primary name (or registered alias).
 - One function (`read_paged_settings`) reads every paged setting from a settings source (`strata::settings()` at start;
   `MemorySettings` overlaid on current values for live changes). Accepted changes update `strata::settings()` and apply
   between steps on the engine's own thread.

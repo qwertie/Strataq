@@ -49,7 +49,7 @@ describe('a battery', () => {
 
     it('is by default the standard one with the model configuration\'s own test', () => {
         const report = (settings: MemoryReport['settings']) => ({ memories: [], settings, details: {},
-            conversations: [] });
+            conversations: [], expertFill: { loaded: true, pending: 0 } });
         const standard = getStandardTests(report({ concurrent: 2, rows: 8, drafter: 'auto' }), 0.7);
         expect(standard).toHaveLength(10);
         expect(standard.slice(0, 4).map(t => [t.concurrency, t.rows])).toStrictEqual([[1, 1], [2, 2], [3, 3], [4, 4]]);
@@ -67,6 +67,7 @@ describe('a battery', () => {
 
     it('restores the starting values of live settings', () => {
         const start: MemoryReport = { memories: [], conversations: [], details: {},
+            expertFill: { loaded: true, pending: 0 },
             settings: { 'copy-back': 'auto', drafter: 'on', 'max-context-live': 8192, 'gpu-mib': '4096,2048',
                 'draft-rule': 'typical' } };
         expect(getStartValues(start, ['copy-back', 'drafter', 'max-context-live', 'gpu-mib', 'draft-rule']))

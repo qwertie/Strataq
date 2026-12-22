@@ -48,11 +48,11 @@ try {
         }
         const failed = queue.getStates().filter(s => s.status === 'failed');
         console.log(ok ? `Done. Strataq finds the engines in ${folders.appData} by itself.`
-            : `The download failed: ${failed.map(s => `${s.title}: ${s.message}`).join('; ')}. Strataq's Models tab `
+            : `The download failed: ${failed.map(s => `${s.title}: ${s.message}`).join('; ')}. Strataq's Models page `
                 + 'offers it again.');
     }
 } catch (e) {
-    console.error(`The engines could not be downloaded: ${(e as Error).message}\nStrataq's Models tab offers them `
+    console.error(`The engines could not be downloaded: ${(e as Error).message}\nStrataq's Models page offers them `
         + 'again.');
 }
 if (!ok) {

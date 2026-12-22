@@ -10,8 +10,8 @@ const unsaved$ = observable({ config: '', names: [] as string[] });
 // (a load, of the same configuration too, starts the engine with the saved settings)
 server$.status.loading.onChange(({ value }) => value && unsaved$.names.set([]));
 
-/** Polls the loaded engine's memory report (its memories, conversations and live settings) every 3 seconds, and
- *  forgets it when another model loads. Used by the Monitor and Settings tabs. `changeSettings` changes live
+/** Polls the loaded engine's memory report (its memories, conversations and live settings) every second, and forgets
+ *  it when another model loads. `changeSettings` changes live
  *  settings and keeps the engine's report afterwards; with `save`, they and the settings changed earlier (`unsaved`)
  *  become the model configuration's defaults. It throws the engine's refusal. */
 export function useMemoryReport() {
@@ -28,7 +28,7 @@ export function useMemoryReport() {
     usePolling(async () => {
         if (loaded)
             await refresh();
-    }, 3000, [loaded]);
+    }, 1000, [loaded]);
     return { memory, error, setError, unsaved, changeSettings };
 
     async function refresh() {

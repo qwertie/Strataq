@@ -19,26 +19,6 @@
         "ru": "Чат",
         "zh": "聊天"
     },
-    "Monitor": {
-        "de": "Monitor",
-        "es": "Monitor",
-        "fr": "Moniteur",
-        "ja": "モニター",
-        "ko": "모니터",
-        "pt": "Monitor",
-        "ru": "Монитор",
-        "zh": "监视器"
-    },
-    "API Monitor": {
-        "de": "API-Monitor",
-        "es": "Monitor de API",
-        "fr": "Moniteur d'API",
-        "ja": "APIモニター",
-        "ko": "API 모니터",
-        "pt": "Monitor de API",
-        "ru": "Монитор API",
-        "zh": "API 监视器"
-    },
     "About": {
         "de": "Info",
         "es": "Acerca de",
@@ -49,26 +29,6 @@
         "ru": "О программе",
         "zh": "关于"
     },
-    "Light or dark theme": {
-        "de": "Helles oder dunkles Design",
-        "es": "Tema claro u oscuro",
-        "fr": "Thème clair ou sombre",
-        "ja": "ライトまたはダークテーマ",
-        "ko": "밝은 테마 또는 어두운 테마",
-        "pt": "Tema claro ou escuro",
-        "ru": "Светлая или тёмная тема",
-        "zh": "浅色或深色主题"
-    },
-    "Server not reachable": {
-        "de": "Server nicht erreichbar",
-        "es": "No se puede conectar con el servidor",
-        "fr": "Serveur injoignable",
-        "ja": "サーバーに接続できません",
-        "ko": "서버에 연결할 수 없음",
-        "pt": "Servidor inacessível",
-        "ru": "Сервер недоступен",
-        "zh": "无法连接服务器"
-    },
     "Connecting…": {
         "de": "Verbinde…",
         "es": "Conectando…",
@@ -78,56 +38,6 @@
         "pt": "Conectando…",
         "ru": "Подключение…",
         "zh": "正在连接…"
-    },
-    "Loading {name}…": {
-        "de": "Lade {name}…",
-        "es": "Cargando {name}…",
-        "fr": "Chargement de {name}…",
-        "ja": "{name} を読み込み中…",
-        "ko": "{name} 불러오는 중…",
-        "pt": "Carregando {name}…",
-        "ru": "Загрузка {name}…",
-        "zh": "正在加载 {name}…"
-    },
-    "No model loaded": {
-        "de": "Kein Modell geladen",
-        "es": "Ningún modelo cargado",
-        "fr": "Aucun modèle chargé",
-        "ja": "モデルが読み込まれていません",
-        "ko": "불러온 모델 없음",
-        "pt": "Nenhum modelo carregado",
-        "ru": "Модель не загружена",
-        "zh": "未加载模型"
-    },
-    "Reading prompt · {n}%": {
-        "de": "Liest den Prompt · {n} %",
-        "es": "Leyendo el prompt · {n} %",
-        "fr": "Lecture du prompt · {n} %",
-        "ja": "プロンプトを読み込み中 · {n}%",
-        "ko": "프롬프트 읽는 중 · {n}%",
-        "pt": "Lendo o prompt · {n}%",
-        "ru": "Чтение промпта · {n}%",
-        "zh": "正在读取提示词 · {n}%"
-    },
-    "Generating": {
-        "de": "Generiert",
-        "es": "Generando",
-        "fr": "Génération",
-        "ja": "生成中",
-        "ko": "생성 중",
-        "pt": "Gerando",
-        "ru": "Генерация",
-        "zh": "正在生成"
-    },
-    "Idle": {
-        "de": "Bereit",
-        "es": "Inactivo",
-        "fr": "Inactif",
-        "ja": "待機中",
-        "ko": "대기 중",
-        "pt": "Ocioso",
-        "ru": "Простой",
-        "zh": "空闲"
     },
     "Language": {
         "de": "Sprache",
@@ -280,16 +190,6 @@
         "ru": "Они могут ухудшить качество ответов. В исходной Strata их не называли хаками, но это хаки.",
         "zh": "这些可能降低输出质量。原版 Strata 没有称它们为技巧，但它们确实是。"
     },
-    "Settings": {
-        "de": "Einstellungen",
-        "es": "Ajustes",
-        "fr": "Réglages",
-        "ja": "設定",
-        "ko": "설정",
-        "pt": "Configurações",
-        "ru": "Настройки",
-        "zh": "设置"
-    },
     "API key needed": {
         "de": "API-Schlüssel nötig",
         "es": "Se necesita la clave de API",
@@ -321,15 +221,15 @@
         "zh": "Strataq 没有接受此浏览器保存的 API 密钥。"
     },
     "api-key.question": {
-        "en": "This page was opened from another computer, so Strataq asks for its API key. You find it on the computer that runs Strataq, in the Connect your apps section of the Models tab. This browser keeps it for next time.",
-        "de": "Diese Seite wurde von einem anderen Computer aus geöffnet, daher fragt Strataq nach seinem API-Schlüssel. Du findest ihn auf dem Computer, auf dem Strataq läuft, im Abschnitt „Deine Apps verbinden“ auf dem Tab „Modelle“. Dieser Browser merkt ihn sich für das nächste Mal.",
-        "es": "Esta página se abrió desde otro ordenador, así que Strataq pide su clave de API. La encontrarás en el ordenador que ejecuta Strataq, en la sección Conecta tus aplicaciones de la pestaña Modelos. Este navegador la guarda para la próxima vez.",
-        "fr": "Cette page a été ouverte depuis un autre ordinateur, donc Strataq demande sa clé d'API. Vous la trouverez sur l'ordinateur qui exécute Strataq, dans la section Connecter vos applications de l'onglet Modèles. Ce navigateur la garde pour la prochaine fois.",
-        "ja": "このページは別のコンピューターから開かれたため、Strataq は API キーを求めています。キーは Strataq を実行しているコンピューターの「モデル」タブの「アプリを接続」にあります。このブラウザーは次回のためにキーを保存します。",
-        "ko": "이 페이지는 다른 컴퓨터에서 열렸으므로 Strataq가 API 키를 묻습니다. 키는 Strataq를 실행하는 컴퓨터의 모델 탭에 있는 앱 연결 섹션에서 찾을 수 있습니다. 이 브라우저는 다음을 위해 키를 기억합니다.",
-        "pt": "Esta página foi aberta de outro computador, então o Strataq pede a chave de API dele. Você a encontra no computador que roda o Strataq, na seção Conecte os seus aplicativos da aba Modelos. Este navegador a guarda para a próxima vez.",
-        "ru": "Эта страница открыта с другого компьютера, поэтому Strataq просит его ключ API. Ключ можно найти на компьютере, где работает Strataq, в разделе «Подключение приложений» на вкладке «Модели». Этот браузер запомнит его на следующий раз.",
-        "zh": "此页面是从另一台电脑打开的，所以 Strataq 需要它的 API 密钥。你可以在运行 Strataq 的电脑上，在“模型”标签页的“连接你的应用”部分找到它。此浏览器会保存它，供下次使用。"
+        "en": "This page was opened from another computer, so Strataq asks for its API key. You find it on the computer that runs Strataq, on the Connect page. This browser keeps it for next time.",
+        "de": "Diese Seite wurde von einem anderen Computer aus geöffnet, daher fragt Strataq nach seinem API-Schlüssel. Du findest ihn auf dem Computer, auf dem Strataq läuft, auf der Seite „Verbinden“. Dieser Browser merkt ihn sich für das nächste Mal.",
+        "es": "Esta página se abrió desde otro ordenador, así que Strataq pide su clave de API. La encontrarás en el ordenador que ejecuta Strataq, en la página Conectar. Este navegador la guarda para la próxima vez.",
+        "fr": "Cette page a été ouverte depuis un autre ordinateur, donc Strataq demande sa clé d'API. Vous la trouverez sur l'ordinateur qui exécute Strataq, sur la page Connecter. Ce navigateur la garde pour la prochaine fois.",
+        "ja": "このページは別のコンピューターから開かれたため、Strataq は API キーを求めています。キーは Strataq を実行しているコンピューターの「接続」ページにあります。このブラウザーは次回のためにキーを保存します。",
+        "ko": "이 페이지는 다른 컴퓨터에서 열렸으므로 Strataq가 API 키를 묻습니다. 키는 Strataq를 실행하는 컴퓨터의 연결 페이지에서 찾을 수 있습니다. 이 브라우저는 다음을 위해 키를 기억합니다.",
+        "pt": "Esta página foi aberta de outro computador, então o Strataq pede a chave de API dele. Você a encontra no computador que roda o Strataq, na página Conectar. Este navegador a guarda para a próxima vez.",
+        "ru": "Эта страница открыта с другого компьютера, поэтому Strataq просит его ключ API. Ключ можно найти на компьютере, где работает Strataq, на странице «Подключение». Этот браузер запомнит его на следующий раз.",
+        "zh": "此页面是从另一台电脑打开的，所以 Strataq 需要它的 API 密钥。你可以在运行 Strataq 的电脑上，在“连接”页面找到它。此浏览器会保存它，供下次使用。"
     },
     "Engines for your card": {
         "de": "Engines für deine Grafikkarte",
@@ -446,15 +346,15 @@
         "zh": "Strataq 无法确定你的 AMD 显卡的芯片，而要下载哪些 AMD 库取决于该芯片。"
     },
     "engine-setup.build": {
-        "en": "This Strataq runs from its source code, so you can build the engines instead: run Build-engine.cmd (Windows) or Build-engine.sh (Linux) in its folder, or click Build it beside the engine in a model configuration on the Models tab.",
-        "de": "Dieses Strataq läuft aus seinem Quellcode, also kannst du die Engines stattdessen bauen: Führe Build-engine.cmd (Windows) oder Build-engine.sh (Linux) in seinem Ordner aus, oder klicke in einer Modellkonfiguration auf dem Tab „Modelle“ neben der Engine auf „Bauen“.",
-        "es": "Este Strataq se ejecuta desde su código fuente, así que puedes compilar los motores: ejecuta Build-engine.cmd (Windows) o Build-engine.sh (Linux) en su carpeta, o haz clic en Compilarlo junto al motor en una configuración de modelo de la pestaña Modelos.",
-        "fr": "Ce Strataq tourne à partir de son code source, vous pouvez donc compiler les moteurs : lancez Build-engine.cmd (Windows) ou Build-engine.sh (Linux) dans son dossier, ou cliquez sur Le compiler à côté du moteur dans une configuration de modèle de l'onglet Modèles.",
-        "ja": "この Strataq はソースコードから動いているので、代わりにエンジンをビルドできます。フォルダー内の Build-engine.cmd (Windows) か Build-engine.sh (Linux) を実行するか、「モデル」タブのモデル構成でエンジンの横の「ビルドする」をクリックしてください。",
-        "ko": "이 Strataq는 소스 코드에서 실행되므로 대신 엔진을 빌드할 수 있습니다. 폴더에서 Build-engine.cmd(Windows)나 Build-engine.sh(Linux)를 실행하거나, 모델 탭의 모델 구성에서 엔진 옆의 빌드하기를 클릭하세요.",
-        "pt": "Este Strataq roda a partir do código-fonte, então você pode compilar os motores: execute Build-engine.cmd (Windows) ou Build-engine.sh (Linux) na pasta dele, ou clique em Compilar ao lado do motor em uma configuração de modelo na aba Modelos.",
-        "ru": "Этот Strataq запущен из исходного кода, поэтому движки можно собрать: запустите Build-engine.cmd (Windows) или Build-engine.sh (Linux) в его папке или нажмите «Собрать» рядом с движком в конфигурации модели на вкладке «Модели».",
-        "zh": "这个 Strataq 是从源码运行的，所以你可以改为构建引擎：在它的文件夹中运行 Build-engine.cmd（Windows）或 Build-engine.sh（Linux），或在“模型”标签页的模型配置中点击引擎旁边的“构建”。"
+        "en": "This Strataq runs from its source code, so you can build the engines instead: run Build-engine.cmd (Windows) or Build-engine.sh (Linux) in its folder, or click Build it beside the engine in a model configuration on the Models page.",
+        "de": "Dieses Strataq läuft aus seinem Quellcode, also kannst du die Engines stattdessen bauen: Führe Build-engine.cmd (Windows) oder Build-engine.sh (Linux) in seinem Ordner aus, oder klicke in einer Modellkonfiguration auf der Seite „Modelle“ neben der Engine auf „Bauen“.",
+        "es": "Este Strataq se ejecuta desde su código fuente, así que puedes compilar los motores: ejecuta Build-engine.cmd (Windows) o Build-engine.sh (Linux) en su carpeta, o haz clic en Compilarlo junto al motor en una configuración de modelo de la página Modelos.",
+        "fr": "Ce Strataq tourne à partir de son code source, vous pouvez donc compiler les moteurs : lancez Build-engine.cmd (Windows) ou Build-engine.sh (Linux) dans son dossier, ou cliquez sur Le compiler à côté du moteur dans une configuration de modèle de la page Modèles.",
+        "ja": "この Strataq はソースコードから動いているので、代わりにエンジンをビルドできます。フォルダー内の Build-engine.cmd (Windows) か Build-engine.sh (Linux) を実行するか、「モデル」ページのモデル構成でエンジンの横の「ビルドする」をクリックしてください。",
+        "ko": "이 Strataq는 소스 코드에서 실행되므로 대신 엔진을 빌드할 수 있습니다. 폴더에서 Build-engine.cmd(Windows)나 Build-engine.sh(Linux)를 실행하거나, 모델 페이지의 모델 구성에서 엔진 옆의 빌드하기를 클릭하세요.",
+        "pt": "Este Strataq roda a partir do código-fonte, então você pode compilar os motores: execute Build-engine.cmd (Windows) ou Build-engine.sh (Linux) na pasta dele, ou clique em Compilar ao lado do motor em uma configuração de modelo na página Modelos.",
+        "ru": "Этот Strataq запущен из исходного кода, поэтому движки можно собрать: запустите Build-engine.cmd (Windows) или Build-engine.sh (Linux) в его папке или нажмите «Собрать» рядом с движком в конфигурации модели на странице «Модели».",
+        "zh": "这个 Strataq 是从源码运行的，所以你可以改为构建引擎：在它的文件夹中运行 Build-engine.cmd（Windows）或 Build-engine.sh（Linux），或在“模型”页面的模型配置中点击引擎旁边的“构建”。"
     },
     "engine-setup.path-too-long": {
         "en": "The path of Strataq's data folder is too long for AMD's libraries.",
@@ -487,5 +387,276 @@
         "pt": "Mostrar o log do motor",
         "ru": "Показать журнал движка",
         "zh": "显示引擎日志"
+    },
+    "Activity": {
+        "de": "Aktivität",
+        "es": "Actividad",
+        "fr": "Activité",
+        "ja": "アクティビティ",
+        "ko": "활동",
+        "pt": "Atividade",
+        "ru": "Активность",
+        "zh": "活动"
+    },
+    "Tuning": {
+        "de": "Tuning",
+        "es": "Ajustes",
+        "fr": "Réglages",
+        "ja": "調整",
+        "ko": "조정",
+        "pt": "Ajustes",
+        "ru": "Настройка",
+        "zh": "调优"
+    },
+    "Connect": {
+        "de": "Verbinden",
+        "es": "Conectar",
+        "fr": "Connecter",
+        "ja": "接続",
+        "ko": "연결",
+        "pt": "Conectar",
+        "ru": "Подключение",
+        "zh": "连接"
+    },
+    "Preferences": {
+        "de": "Einstellungen",
+        "es": "Preferencias",
+        "fr": "Préférences",
+        "ja": "環境設定",
+        "ko": "환경설정",
+        "pt": "Preferências",
+        "ru": "Параметры",
+        "zh": "偏好设置"
+    },
+    "Pages": {
+        "de": "Seiten",
+        "es": "Páginas",
+        "fr": "Pages",
+        "ja": "ページ",
+        "ko": "페이지",
+        "pt": "Páginas",
+        "ru": "Страницы",
+        "zh": "页面"
+    },
+    "Strataq does not answer. Trying again…": {
+        "de": "Strataq antwortet nicht. Neuer Versuch…",
+        "es": "Strataq no responde. Reintentando…",
+        "fr": "Strataq ne répond pas. Nouvel essai…",
+        "ja": "Strataq が応答しません。再試行中…",
+        "ko": "Strataq가 응답하지 않습니다. 다시 시도하는 중…",
+        "pt": "O Strataq não responde. Tentando de novo…",
+        "ru": "Strataq не отвечает. Повторная попытка…",
+        "zh": "Strataq 没有响应。正在重试…"
+    },
+    "Cancelling…": {
+        "de": "Wird abgebrochen…",
+        "es": "Cancelando…",
+        "fr": "Annulation…",
+        "ja": "キャンセル中…",
+        "ko": "취소하는 중…",
+        "pt": "Cancelando…",
+        "ru": "Отмена…",
+        "zh": "正在取消…"
+    },
+    "Loading…": {
+        "de": "Wird geladen…",
+        "es": "Cargando…",
+        "fr": "Chargement…",
+        "ja": "読み込み中…",
+        "ko": "불러오는 중…",
+        "pt": "Carregando…",
+        "ru": "Загрузка…",
+        "zh": "正在加载…"
+    },
+    "No model is loaded": {
+        "de": "Kein Modell geladen",
+        "es": "No hay ningún modelo cargado",
+        "fr": "Aucun modèle n'est chargé",
+        "ja": "モデルが読み込まれていません",
+        "ko": "불러온 모델이 없습니다",
+        "pt": "Nenhum modelo está carregado",
+        "ru": "Модель не загружена",
+        "zh": "未加载模型"
+    },
+    "a change waits for this step": {
+        "de": "eine Änderung wartet auf diesen Schritt",
+        "es": "un cambio espera a que termine este paso",
+        "fr": "une modification attend la fin de cette étape",
+        "ja": "変更がこのステップの終了を待っています",
+        "ko": "변경 사항이 이 단계가 끝나기를 기다립니다",
+        "pt": "uma mudança espera o fim deste passo",
+        "ru": "изменение ждёт конца этого шага",
+        "zh": "有一项更改在等待此步骤结束"
+    },
+    "No progress for {time}": {
+        "de": "Seit {time} kein Fortschritt",
+        "es": "Sin avances desde hace {time}",
+        "fr": "Aucune progression depuis {time}",
+        "ja": "{time} 進んでいません",
+        "ko": "{time} 동안 진행 없음",
+        "pt": "Sem progresso há {time}",
+        "ru": "Нет продвижения уже {time}",
+        "zh": "已有 {time} 没有进展"
+    },
+    "Writing {n} answers": {
+        "de": "Schreibt {n} Antworten",
+        "es": "Escribiendo {n} respuestas",
+        "fr": "Rédaction de {n} réponses",
+        "ja": "{n} 件の回答を作成中",
+        "ko": "답변 {n}개 작성 중",
+        "pt": "Escrevendo {n} respostas",
+        "ru": "Пишет ответы: {n}",
+        "zh": "正在撰写 {n} 个回答"
+    },
+    "Writing": {
+        "de": "Schreibt",
+        "es": "Escribiendo",
+        "fr": "Rédaction",
+        "ja": "作成中",
+        "ko": "작성 중",
+        "pt": "Escrevendo",
+        "ru": "Пишет",
+        "zh": "正在撰写"
+    },
+    "{n} tokens/s": {
+        "de": "{n} Token/s",
+        "es": "{n} tokens/s",
+        "fr": "{n} tokens/s",
+        "ja": "{n} トークン/秒",
+        "ko": "{n} 토큰/초",
+        "pt": "{n} tokens/s",
+        "ru": "{n} токенов/с",
+        "zh": "{n} 令牌/秒"
+    },
+    "Starting on the request": {
+        "de": "Beginnt mit der Anfrage",
+        "es": "Empezando con la petición",
+        "fr": "Début de la requête",
+        "ja": "リクエストを開始中",
+        "ko": "요청을 시작하는 중",
+        "pt": "Começando a requisição",
+        "ru": "Начинает запрос",
+        "zh": "正在开始处理请求"
+    },
+    "Ready": {
+        "de": "Bereit",
+        "es": "Listo",
+        "fr": "Prêt",
+        "ja": "準備完了",
+        "ko": "준비됨",
+        "pt": "Pronto",
+        "ru": "Готово",
+        "zh": "就绪"
+    },
+    "Reading the prompt": {
+        "de": "Liest den Prompt",
+        "es": "Leyendo el prompt",
+        "fr": "Lecture du prompt",
+        "ja": "プロンプトを読み込み中",
+        "ko": "프롬프트 읽는 중",
+        "pt": "Lendo o prompt",
+        "ru": "Чтение промпта",
+        "zh": "正在读取提示词"
+    },
+    "{read} of {total} tokens": {
+        "de": "{read} von {total} Token",
+        "es": "{read} de {total} tokens",
+        "fr": "{read} tokens sur {total}",
+        "ja": "{total} トークン中 {read}",
+        "ko": "{total}토큰 중 {read}",
+        "pt": "{read} de {total} tokens",
+        "ru": "{read} из {total} токенов",
+        "zh": "{read} / {total} 个令牌"
+    },
+    "about {time} left": {
+        "de": "noch etwa {time}",
+        "es": "quedan unos {time}",
+        "fr": "encore {time} environ",
+        "ja": "残り約 {time}",
+        "ko": "약 {time} 남음",
+        "pt": "faltam cerca de {time}",
+        "ru": "осталось около {time}",
+        "zh": "约剩 {time}"
+    },
+    "The model is working": {
+        "de": "Das Modell arbeitet",
+        "es": "El modelo está trabajando",
+        "fr": "Le modèle travaille",
+        "ja": "モデルは処理中です",
+        "ko": "모델이 작업 중입니다",
+        "pt": "O modelo está trabalhando",
+        "ru": "Модель работает",
+        "zh": "模型正在工作"
+    },
+    "Stop it and switch": {
+        "de": "Anhalten und wechseln",
+        "es": "Detenerlo y cambiar",
+        "fr": "L'arrêter et changer",
+        "ja": "停止して切り替える",
+        "ko": "중지하고 전환",
+        "pt": "Parar e trocar",
+        "ru": "Остановить и сменить",
+        "zh": "停止并切换"
+    },
+    "Stop it and unload": {
+        "de": "Anhalten und entladen",
+        "es": "Detenerlo y descargarlo de memoria",
+        "fr": "L'arrêter et le décharger",
+        "ja": "停止して解放する",
+        "ko": "중지하고 내리기",
+        "pt": "Parar e descarregar",
+        "ru": "Остановить и выгрузить",
+        "zh": "停止并卸载"
+    },
+    "Unload the model": {
+        "de": "Modell entladen",
+        "es": "Descargar el modelo de memoria",
+        "fr": "Décharger le modèle",
+        "ja": "モデルを解放",
+        "ko": "모델 내리기",
+        "pt": "Descarregar o modelo",
+        "ru": "Выгрузить модель",
+        "zh": "卸载模型"
+    },
+    "Load a model…": {
+        "de": "Modell laden…",
+        "es": "Cargar un modelo…",
+        "fr": "Charger un modèle…",
+        "ja": "モデルを読み込む…",
+        "ko": "모델 불러오기…",
+        "pt": "Carregar um modelo…",
+        "ru": "Загрузить модель…",
+        "zh": "加载模型…"
+    },
+    "Stop all": {
+        "de": "Alle anhalten",
+        "es": "Detener todo",
+        "fr": "Tout arrêter",
+        "ja": "すべて停止",
+        "ko": "모두 중지",
+        "pt": "Parar tudo",
+        "ru": "Остановить все",
+        "zh": "全部停止"
+    },
+    "Choose a model": {
+        "de": "Modell wählen",
+        "es": "Elegir un modelo",
+        "fr": "Choisir un modèle",
+        "ja": "モデルを選ぶ",
+        "ko": "모델 선택",
+        "pt": "Escolher um modelo",
+        "ru": "Выбрать модель",
+        "zh": "选择模型"
+    },
+    "model.busy": {
+        "en": "{n} requests have not finished. They end if you go on.",
+        "de": "{n} Anfragen sind noch nicht fertig. Sie enden, wenn du fortfährst.",
+        "es": "Hay {n} peticiones sin terminar. Terminarán si continúas.",
+        "fr": "{n} requêtes ne sont pas terminées. Elles s'arrêteront si vous continuez.",
+        "ja": "{n} 件のリクエストが終わっていません。続けると中断されます。",
+        "ko": "요청 {n}개가 끝나지 않았습니다. 계속하면 중단됩니다.",
+        "pt": "{n} requisições não terminaram. Elas serão encerradas se você continuar.",
+        "ru": "Незавершённых запросов: {n}. Если продолжить, они прервутся.",
+        "zh": "有 {n} 个请求尚未完成。如果继续，它们会中止。"
     }
 }

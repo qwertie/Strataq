@@ -34,7 +34,7 @@ export type ChatEvent =
     | OutputEvent
     | { kind: 'tool'; activity: ToolActivity }
     | { kind: 'prompt'; text: string; tokens: number }
-    | { kind: 'progress'; read: number; total: number }
+    | { kind: 'progress'; read: number; total: number; reused: number }
     | { kind: 'logprob'; token: string; logprob: number; top: { token: string; logprob: number }[] }
     | { kind: 'done'; stats: DoneStats; finish: 'stop' | 'length' | 'tool_calls' | 'cancel'; promptTokens: number };
 
@@ -73,10 +73,12 @@ export class LoadedModel {
 
     /** Starts the engine of `entry` (found among `engines` unless the model configuration names it; its logs go in
      *  `logsFolder`) and loads its tokenizer and chat template, making the model's pack first if needed, and gets
-     *  ready to read pictures if the model can. `log` gets a line for each step, which the Models tab shows. */
+     *  ready to read pictures if the model can. `log` gets a line for each step, which the Models page shows. Ends
+     *  with the signal's reason if that aborts, but not before the model's pack is made. */
     static async load(entry: ModelConfigEntry, logsFolder: string, engines: EngineFolders,
-        log?: (line: string) => void): Promise<LoadedModel> {
+        log?: (line: string) => void, signal?: AbortSignal): Promise<LoadedModel> {
         const prepared = await prepareModel(entry, log);
+        signal?.throwIfAborted();
         const folder = getTokenizerFolder(prepared);
         const tokenizer = await Tokenizer.load(folder);
         const family = getFamily(prepared.config);
@@ -88,8 +90,8 @@ export class LoadedModel {
             command.args = setArg(command.args, '--vision', 'readers' in setup);
         log?.(STARTING_ENGINE);
 
-        const engine = await Engine.start(command, entry.config.engine_ready_s,
-            status => log?.(status ?? STARTING_ENGINE));
+        const engine = await Engine.start(command, { readyTimeoutS: entry.config.engine_ready_s, signal,
+            onDoing: doing => log?.(doing ?? STARTING_ENGINE) });
         const pictures = await startPictures(setup, tokenizer, path.join(logsFolder, `${entry.name}-pictures.log`))
             .catch((e: Error) => e.message);
         return new LoadedModel({ ...entry, config: { ...entry.config, arch: prepared.config.arch } },
@@ -164,7 +166,7 @@ export class LoadedModel {
                 yield { kind: 'logprob', token: piece(lastToken), logprob: e.logprob,
                     top: e.top.map(([id, logprob]) => ({ token: piece(id), logprob })) };
             } else if (e.type === 'progress') {
-                yield { kind: 'progress', read: e.read, total: e.total };
+                yield { kind: 'progress', read: e.read, total: e.total, reused: e.reused };
             } else if (e.type === 'done') {
                 for (const out of parser.feed(detokenizer.flush()).concat(parser.finish()))
                     yield* emit(out);

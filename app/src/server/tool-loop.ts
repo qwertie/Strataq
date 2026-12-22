@@ -10,7 +10,7 @@ import { type ChatEvent, type ChatOptions, type LoadedModel } from './model.ts';
  *  rounds; after the last one it answers once more with no tools offered. Yields a `tool` event for each call and
  *  each result. A call of one of the conversation's own tools ends the answer as usual (the client runs it), and MCP
  *  calls of the same round are then passed on as calls too, not run. The final `done` event counts the tokens and
- *  times of every round. Used by the Chat tab's `POST /api/chat`. */
+ *  times of every round. Used by the Chat page's `POST /api/chat`. */
 export async function* chatWithTools(model: Pick<LoadedModel, 'chat'>, conversation: Conversation,
     options: ChatOptions, hub: McpHub, servers: readonly string[]): AsyncGenerator<ChatEvent> {
     const own = conversation.tools ?? [];
@@ -67,7 +67,7 @@ export async function* chatWithTools(model: Pick<LoadedModel, 'chat'>, conversat
                 + `characters in ${formatSeconds(outcome.ms / 1000)}`
                 + (outcome.truncated ? ' (cut for the model)' : ''));
             yield { kind: 'tool', activity: { event: 'result', id: call.id, ...outcome } };
-            // Pictures first, as the Chat tab sends them back in later turns, so that the engine's cache holds
+            // Pictures first, as the Chat page sends them back in later turns, so that the engine's cache holds
             results.push({ role: 'tool', content: outcome.pictures
                 ? [...outcome.pictures.map(source => ({ type: 'image' as const, source })),
                     { type: 'text', text: outcome.text }]

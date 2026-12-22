@@ -13,7 +13,7 @@ strata-qwen4 decodes each step as one pass of up to 8 rows in a default CUDA bui
 `kVerifyMaxT`). `STRATA_WINDOW_MAX_T` can set the build's limit to 8, 12 or 16. Each conversation that decodes gets a
 row for its next token; the rows left over go to the drafter's
 guesses, shared evenly, at most "lookahead" per conversation ([MEMORY_MANAGER_PLAN.md](MEMORY_MANAGER_PLAN.md#how-rows-are-shared-the-owners-rule)).
-Both, and the conversations at once, change while the engine runs (the Memory panel, `CHANGE_SETTINGS`).
+Both, and the conversations at once, change while the engine runs (the Memory panel, `set`).
 
 Measured on the Strix Halo (Radeon 8060S) on Windows 11, Qwen3.8 IQ3_S, 204,800 context, int8 K/V, the MTP drafter
 (`--spec-min-p 0.5`), temperature 0, 160 tokens per conversation, 2026-11-01. Three prompts: a story, a Python module

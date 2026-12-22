@@ -1,11 +1,11 @@
 /** Data the engine reports, as the server passes it on to the UI. The protocol that carries it is described in
- *  docs/contracts/requests.md and docs/contracts/memory.md. */
+ *  docs/contracts/protocol.md and docs/contracts/memory.md. */
 
 /** How a generation ended: at an end token, at its token limit, cancelled, or after non-finite logits.
  *  (`preempted` legs are combined by the engine client and never reach callers.) */
 export type FinishReason = 'stop' | 'length' | 'cancel' | 'nonfinite';
 
-/** Statistics of one finished generation, from the engine's `DONE` line (summed over preempted legs). */
+/** Statistics of one finished generation, (summed over preempted legs). */
 export interface DoneStats {
     /** Tokens generated, including the end token if there was one. */
     produced: number;
@@ -71,15 +71,15 @@ export interface MemoryBlock {
 export interface HeldConversation {
     /** The engine's address for it, e.g. `conversation3`, used to read its tokens. */
     id: string;
-    /** Where it is: `vram`, `ram` or `ssd`. */
+    /** Where it is: `vram`, `ram` or `disk`. */
     place: string;
+    /** `holding`, `decoding`, `reading`, `empty` or `parked` (paused). */
     state: string;
     /** Tokens it holds. */
     count: number;
     /** Most tokens it can hold. */
     capacity: number;
     bytes: number;
-    used: number;
     /** Unix time in seconds of the last token that reached it. */
     lastTokensAt?: number;
 }
@@ -87,19 +87,19 @@ export interface HeldConversation {
 /** Values of settings as the engine reports them, by name (see MemoryReport's `settings`). */
 export type LiveValues = Record<string, number | string | undefined>;
 
-/** The engine's answer to `GET_MEMORY_USE` and `CHANGE_SETTINGS`. */
+/** The engine's answer to `memory` and `set`. */
 export interface MemoryReport {
     memories: MemoryInfo[];
-    /** Live settings by their names (their flags without `--`), with values as `CHANGE_SETTINGS` takes them, and
+    /** Live settings by their names (their flags without `--`), with values as `set` takes them, and
      *  figures that are not settings, whose names have `_`, e.g. `{ concurrent: 2, 'tokens-max': 401000, 'gpu-mib':
      *  '55800,9000', drafter: 'auto', context_capacity: 262144 }`. A value is a number where it is one. */
     settings: LiveValues;
     /** Text facts for settings help, e.g. `drafter_label`, `kv_quantization`. */
     details: Record<string, string>;
     conversations: HeldConversation[];
-    /** The paged engines' start-up fill of the expert pools: whether it has ended, and the experts the pools should
-     *  hold and do not yet. Absent from engines that load their experts before `READY`. */
-    expertFill?: { loaded: boolean; pending: number };
+    /** The fill of the expert pools after the engine is ready: whether it has ended, and the experts the pools should
+     *  hold and do not yet. */
+    expertFill: { loaded: boolean; pending: number };
     /** What a change got less of than asked, in the engine's words. */
     shortfall?: string;
     pauseDirectory?: string;
@@ -126,15 +126,34 @@ export interface EngineSetting {
     default?: string;
 }
 
-/** The engine's once-a-second `STATS` line: running totals since it became ready (see requests.md). */
-export interface EngineStats {
+/** An unfinished request in an engine's status. */
+export interface RequestProgress {
+    id: string;
+    state: 'waiting' | 'reading' | 'generating';
+    /** Prompt tokens in the model now, once it reads the prompt (an estimate within a prompt chunk), those of them
+     *  that a kept conversation spared, and the prompt's length. */
+    read?: number;
+    reused?: number;
+    total?: number;
+}
+
+/** What an engine says of itself twice a second, whatever its model does; `gpus`, `decode` and `prefill` are running
+ *  totals (see protocol.md). */
+export interface EngineStatus {
+    /** Seconds since the program started. */
     seconds: number;
-    gpus?: { id: string; to_gpu: number; from_gpu: number; experts?: number }[];
-    /** `routed_rows`: the rows whose experts were counted; `guess_room`: the most guessed tokens the settings let
-     *  each conversation submit, summed over the steps. */
+    /** What it is doing besides its requests, in its own (English) words, e.g. loading the experts. */
+    doing?: string;
+    /** Milliseconds since the model last got further; absent while it has nothing to do. */
+    stepMs?: number;
+    /** Commands (a settings change, say) that wait for the model's current step to end. */
+    waiting?: number;
+    requests?: RequestProgress[];
+    gpus?: { id: string; to_gpu: number; from_gpu: number; experts: number }[];
+    /** `guess_room`: the most guessed tokens the settings let each conversation submit, summed over the steps. */
     decode?: {
-        steps: number; rows: number; conversations: number; routings?: number; experts?: number;
-        cpu_experts?: number; guesses?: number; kept?: number; routed_rows?: number; guess_room?: number;
+        steps: number; rows: number; conversations: number; routings: number; experts: number;
+        cpu_experts: number; guesses: number; kept: number; guess_room: number;
     };
     prefill?: { tokens: number; ms: number };
 }

@@ -271,7 +271,7 @@ private:
 };
 
 /// Settings held only in memory, never in the environment: a change checked before it is made (the paged engine's
-/// CHANGE_SETTINGS), or a test's.  Not thread-safe.
+/// `set`), or a test's.  Not thread-safe.
 class MemorySettings final : public Settings {
 public:
     std::vector<std::string> variable_names() const override {

@@ -809,7 +809,7 @@ describe('buildQwen38Pack (a made-up model)', () => {
                 + 'BF16.\n'
                 + '- 1 tensor (blk.*.attn_q_norm.weight) is IQ2_XXS; the engine reads it as F32.\n'
                 + 'Strataq converts F32, F16, BF16, Q8_0, Q4_K, Q5_K, Q6_K, IQ4_NL tensors. Choose another pack '
-                + '(quantization) of this model on the Download tab.');
+                + '(quantization) of this model on the Get models page.');
     });
 });
 

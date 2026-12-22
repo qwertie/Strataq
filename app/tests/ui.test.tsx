@@ -6,20 +6,21 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi, type MockInstance } from 'vitest';
 
 import { type DownloadsOverview } from '../src/base/downloads.ts';
-import { type MemoryReport } from '../src/base/engine-types.ts';
+import { type EngineStatus, type MemoryReport } from '../src/base/engine-types.ts';
 import { describeUnsupportedTypes } from '../src/base/engine-tensor-types.ts';
 import { type EngineCheck, type EngineSetupCheck } from '../src/base/engines.ts';
-import { type RequestDetail, type ServerStatus } from '../src/base/monitor-types.ts';
+import { type RequestDetail, type ServerStatus, type StatusFeedEvent } from '../src/base/monitor-types.ts';
 import { type NetworkInfo } from '../src/base/network.ts';
+import { defaultPage$ } from '../src/ui/data/navigation.ts';
 
 /** Answers of a fake server with a loaded model, by API path. */
+const ENGINE = makeEngineStatus(3, 20, 22);
 const STATUS: ServerStatus = {
     model: { config: 'iq3_s', modelName: 'qwen3.8', family: 'qwen', maxContext: 65536, info: { engine: '0.1.59' },
-        caps: ['settings'] },
+        engine: ENGINE },
     active: [{ id: 'q2', path: '/v1/chat/completions', startedAt: Date.now(), state: 'reading', stream: true, read: 10,
         promptTokens: 40 }],
     apiBase: 'http://127.0.0.1:8080/v1', finishedDownloads: 0,
-    stats: { seconds: 2, decode: { steps: 10, rows: 20, conversations: 10 } },
 };
 const MEMORY: MemoryReport = {
     memories: [{
@@ -28,7 +29,7 @@ const MEMORY: MemoryReport = {
         extra: {} }],
     settings: { concurrent: 2, rows: 8, drafter: 'on', 'copy-back': 'auto', 'tokens-max': 401000,
         'draft-rule': 'typical', 'gpu-mib': 51200 },
-    details: {}, conversations: [],
+    details: {}, conversations: [], expertFill: { loaded: true, pending: 0 },
 };
 const DETAIL: RequestDetail = { ...STATUS.active[0], input: '{}', prompt: '<|im_start|>user\nHi', reasoning: '',
     output: 'Hello', toolCalls: [] };
@@ -54,7 +55,6 @@ const ANSWERS: Record<string, unknown> = {
         unconfigured: [DOWNLOADS.downloads[0].modelFile] },
     '/api/downloads': DOWNLOADS,
     '/api/memory': MEMORY,
-    '/api/stats': [STATUS.stats, { seconds: 3, decode: { steps: 20, rows: 40, conversations: 22 } }],
     '/api/hardware': { readings: [{ seconds: 1, gpus: [{ device: 0, name: 'Radeon', load: 37, temperature: 61 }],
         cpu: 12 }] },
     '/api/requests': [DETAIL],
@@ -67,12 +67,16 @@ const ANSWERS: Record<string, unknown> = {
 
 describe('App', () => {
     const errors: unknown[] = [];
+    /** The status feeds the pages hold open; each new one starts with the answer of /api/status. */
+    const feeds = new Set<ReadableStreamDefaultController<Uint8Array>>();
     /** The timers the pages started in the test, whose polls it may run (runPolls). */
     let timers: MockInstance<Window['setTimeout']>;
     beforeAll(() => {
         // (an answer that is a Response is sent as it is: a failure, say)
-        vi.stubGlobal('fetch', async (url: string) => {
+        vi.stubGlobal('fetch', async (url: string, options?: RequestInit) => {
             const path = new URL(url, 'http://x').pathname;
+            if (path === '/api/events')
+                return openFeed(options!.signal!);
             const answer = await ANSWERS[path];
             return answer instanceof Response ? answer
                 : new Response(JSON.stringify(answer ?? {}), { status: path in ANSWERS ? 200 : 404 });
@@ -89,31 +93,61 @@ describe('App', () => {
         timers.mockClear();
     });
 
-    it.each([['models', 'iq3_s'], ['download', 'Saved in C:/models/Q/Large'], ['chat', 'Ask qwen3.8'],
-        ['monitor', 'Requests in progress'], ['monitor', '61 °C'], ['settings', 'Live settings'],
-        ['api', 'Context in VRAM'], ['about', 'About Strataq']])('shows the %s tab', async (tab, expected) => {
-        window.location.hash = tab;
+    it.each([['models', 'iq3_s'], ['get-models', 'Saved in C:/models/Q/Large'],
+        ['chat', 'Ask qwen3.8'], ['activity', '10 of 40 tokens'], ['activity', '61 °C'],
+        ['activity', 'Conversations in memory'], ['tuning', 'Live settings'], ['connect', 'Anthropic API'],
+        ['preferences', 'About Strataq']])('shows the %s page', async (page, expected) => {
+        window.location.hash = page;
         const root = await showApp();
         expect(root.textContent).toContain(expected);
         expect(errors).toEqual([]);
     });
 
-    it.each(['models', 'monitor'])('shows and clears engine loading status on %s', async tab => {
-        window.location.hash = tab;
-        const text = 'Loading the experts in the background: 42%';
-        ANSWERS['/api/status'] = { ...STATUS, model: { ...STATUS.model!, engineStatus: text } };
+    it('tells on every page what the engine does, as the server reports it', async () => {
+        window.location.hash = 'connect';
+        const root = await showApp();
+        const bar = root.querySelector('.engine-bar')!;
+        const show = async (change: Partial<ServerStatus>) => {
+            ANSWERS['/api/status'] = { ...STATUS, ...change };
+            await pushStatus();
+            return bar.textContent;
+        };
         try {
-            const root = await showApp();
-            expect(root.textContent).toContain(text);
-            ANSWERS['/api/status'] = STATUS;
-            await runPolls();
-            expect(root.textContent).not.toContain(text);
+            expect(bar.textContent).toContain('Reading the prompt 10 of 40 tokens');
+            expect(bar.querySelector('[role="progressbar"]')!.getAttribute('aria-valuenow')).toBe('25');
+            expect(await show({ active: [], model: { ...STATUS.model!,
+                engine: { ...ENGINE, doing: 'Loading the experts in the background: 42%' } } }))
+                .toContain('Loading the experts in the background: 42%');
+            expect(bar.querySelector('[role="progressbar"]')!.getAttribute('aria-valuenow')).toBe('42');
+            expect(await show({ active: [] })).toContain('Ready');
+            expect(bar.querySelector('[role="progressbar"]')).toBeNull();
+            expect(await show({ active: [], model: undefined })).toContain('No model is loaded');
         } finally {
             ANSWERS['/api/status'] = STATUS;
         }
     });
 
-    it('keeps a chat request alive through status polls and tab changes', async () => {
+    it('stops the request in progress and cancels a load from the engine bar', async () => {
+        window.location.hash = 'models';
+        const root = await showApp();
+        const fetchAnswer = vi.spyOn(globalThis, 'fetch');
+        const bar = root.querySelector('.engine-bar')!;
+        const click = (text: string) => act(async () => [...bar.querySelectorAll('button')]
+            .find(b => b.textContent === text)!.click());
+        try {
+            await click('Stop');
+            expect(fetchAnswer).toHaveBeenLastCalledWith('/api/requests/q2/cancel', expect.anything());
+            ANSWERS['/api/status'] = { ...STATUS, model: undefined, active: [], loading: 'iq3_s' };
+            await pushStatus();
+            await click('Cancel');
+            expect(fetchAnswer).toHaveBeenLastCalledWith('/api/unload', expect.anything());
+        } finally {
+            fetchAnswer.mockRestore();
+            ANSWERS['/api/status'] = STATUS;
+        }
+    });
+
+    it('keeps a chat request alive through status updates and page changes', async () => {
         window.location.hash = 'models';
         const init = vi.spyOn(ArcViewModel.prototype, 'init');
         const originalFetch = globalThis.fetch;
@@ -133,7 +167,7 @@ describe('App', () => {
         try {
             const root = await showApp();
             expect(init).not.toHaveBeenCalled();
-            await act(async () => findButton('Chat').click());
+            await openPage(root, 'Chat');
             const vm = init.mock.instances.at(-1) as ArcViewModel;
             const initializations = init.mock.calls.length;
             await act(async () => {
@@ -141,10 +175,10 @@ describe('App', () => {
                 await started;
             });
             const signal = await started;
-            await runPolls();
+            await pushStatus();
             expect(signal.aborted).toBe(false);
-            await act(async () => findButton('API Monitor').click());
-            expect(getSelectedTab(root)).toBe('API Monitor');
+            await openPage(root, 'Activity');
+            expect(getShownPage(root)).toBe('Activity');
             expect(root.querySelector('[hidden] .arc-shell')).not.toBeNull();
             expect(signal.aborted).toBe(false);
             await act(async () => {
@@ -153,7 +187,7 @@ describe('App', () => {
                 stream.close();
                 await generation;
             });
-            await act(async () => findButton('Chat').click());
+            await openPage(root, 'Chat');
             expect(root.textContent).toContain('Turtles have shells.');
             expect(init).toHaveBeenCalledTimes(initializations);
         } finally {
@@ -167,39 +201,41 @@ describe('App', () => {
     });
 
     it('shows the addresses and the API key for other computers', async () => {
-        window.location.hash = 'models';
+        window.location.hash = 'connect';
         const root = await showApp();
         expect(root.textContent).toContain('Let other computers on my network use Strataq');
-        expect(root.querySelector<HTMLSelectElement>('.app-body select')?.selectedOptions[0].textContent).toContain('(now yes)');
+        expect(root.querySelector<HTMLSelectElement>('.page select')?.selectedOptions[0].textContent)
+            .toContain('(now yes)');
         expect(root.textContent).toContain('http://192.168.1.20:8080');
         expect(root.textContent).toContain('k3y');
         expect(errors).toEqual([]);
     });
 
-    it('opens the model configuration editor with validation, more settings and the advanced settings', async () => {
+    it('opens the model configuration editor with validation, and the settings on its tabs', async () => {
         window.location.hash = 'models';
-        const root = await showApp();
-        const click = (text: string) => act(async () => [...document.querySelectorAll('button')]
-            .find(b => b.textContent === text)!.click());
-        await click('New model configuration');
+        await showApp();
+        const click = (text: string) => act(async () => findButton(text).click());
+        await click('Add a model file…');
         expect(document.body.textContent).toContain('Give the model configuration a name.');
         expect(document.body.textContent).toContain("Choose the model's file or folder.");
         expect(document.body.textContent).not.toContain('Model pack folder');
         expect(document.body.textContent).not.toContain('Browse…');
-        await click('▸ More settings');
+        await click('Performance');
         expect(document.body.textContent).toContain('Rows per step');
         expect(document.body.textContent).toMatch(/Start-up settings.*Live settings/);
         expect(document.querySelector('input[placeholder="default: 8"]')).not.toBeNull();
+        // (what keeps it from being saved is told on every tab)
+        expect(document.querySelector('.dialog-buttons')!.textContent).toContain('Give the model configuration');
+        await click('Files and environment');
         expect(document.body.textContent).toContain('Other engine arguments');
-        await click('Advanced settings…');
+        await click('All engine settings');
         await act(() => new Promise(resolve => setTimeout(resolve, 20)));
         expect(document.body.textContent).toContain('Opt-in: off unless set (1)');
         expect(document.body.textContent).not.toContain('The catalog shows this one.');
         await click('▸ Opt-in: off unless set (1)');
-        expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(2);
+        expect(document.body.textContent).toContain('ds4-chunk-x');
         await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); });
-        expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
-        expect(document.body.textContent).toContain('New model configuration');
+        expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(0);
         expect(errors).toEqual([]);
     });
 
@@ -207,45 +243,45 @@ describe('App', () => {
         window.location.hash = 'models';
         await withModelList({ fromOtherComputer: true }, async () => {
             await showApp();
-            const button = (text: string) => [...document.querySelectorAll('button')].find(b => b.textContent === text)!;
-            await act(async () => button('New model configuration').click());
-            await act(async () => button('▸ More settings').click());
-            const locks = [...document.querySelectorAll('fieldset.remote-lock')];
-            expect(locks.map(f => (f as HTMLFieldSetElement).disabled)).toEqual([true, true, true]);
-            expect(document.body.textContent?.split('Only the computer that runs Strataq can change these'))
-                .toHaveLength(4);
             const field = (label: string) => [...document.querySelectorAll('label.field')]
                 .find(l => l.querySelector('.field-label')?.textContent?.startsWith(label))!;
-            for (const locked of ['Working folder', 'Rows per step', 'Library folders'])
-                expect(field(locked).querySelector(':disabled')).not.toBeNull();
-            for (const open of ['Model', 'GPUs', 'Temperature'])
-                expect(field(open).querySelector(':disabled')).toBeNull();
-            expect(button('Advanced settings…').matches(':disabled')).toBe(true);
+            await act(async () => findButton('Add a model file…').click());
+            for (const [tab, locked, open] of [['Model', ['Context'], ['Model']],
+                ['Performance', ['Rows per step'], []], ['Sampling', [], ['Temperature']],
+                ['Files and environment', ['Working folder', 'Library folders'], ['GPUs']]] as const) {
+                await act(async () => findButton(tab).click());
+                for (const label of locked)
+                    expect(field(label).querySelector(':disabled')).not.toBeNull();
+                for (const label of open)
+                    expect(field(label).querySelector(':disabled')).toBeNull();
+                expect(document.body.textContent?.includes('Only the computer that runs Strataq can change these'))
+                    .toBe(locked.length > 0);
+            }
         });
     });
 
-    it.each([['Download', 'no model configuration and no downloaded model', { configs: [], unconfigured: [] }],
-        ['Models', 'a model configuration', { unconfigured: [] }],
-        ['Models', 'a downloaded model', { configs: [] }]])(
-        'puts Download first, and opens on %s when the reader has %s', async (expected, _, change) => {
-        forgetChosenTab();
+    it.each([['get-models', 'no model configuration and no downloaded model', { configs: [], unconfigured: [] }],
+        ['models', 'a model configuration', { unconfigured: [] }],
+        ['models', 'a downloaded model', { configs: [] }]])(
+        'opens on %s when the reader has %s', async (expected, _, change) => {
+        forgetChosenPage();
         await withModelList(change, async () => {
             const root = await showApp();
-            expect([...root.querySelectorAll('header [role="tab"]')].map(b => b.textContent))
-                .toEqual(['Download', 'Models', 'Chat', 'Monitor', 'Settings', 'API Monitor', 'About']);
-            expect(getSelectedTab(root)).toBe(expected);
+            expect(getShownPage(root)).toBe('Models');
+            expect(root.querySelector('.page [aria-selected="true"]')!.textContent)
+                .toBe(expected === 'models' ? 'My models' : 'Get models');
             expect(window.location.hash).toBe('');
         });
         expect(errors).toEqual([]);
     });
 
     it('opens Models if the list of models cannot be read', async () => {
-        forgetChosenTab();
+        forgetChosenPage();
         const list = ANSWERS['/api/model-configs'];
         delete ANSWERS['/api/model-configs'];
         try {
             const root = await showApp();
-            expect(getSelectedTab(root)).toBe('Models');
+            expect(getShownPage(root)).toBe('Models');
             expect(window.location.hash).toBe('');
         } finally {
             ANSWERS['/api/model-configs'] = list;
@@ -253,40 +289,34 @@ describe('App', () => {
         expect(errors).toEqual([]);
     });
 
-    it.each(['click', 'hash'])('keeps the tab chosen by %s before the model list arrived', async choice => {
-        forgetChosenTab();
+    it.each(['click', 'hash'])('keeps the page chosen by %s before the model list arrived', async choice => {
+        forgetChosenPage();
         let answer!: () => void;
         const list = new Promise(resolve => answer = () => resolve({ ...ANSWERS['/api/model-configs'] as object,
             configs: [], unconfigured: [] }));
         await withModelList(list, async () => {
             const root = await showApp();
-            expect(getSelectedTab(root)).toBeUndefined();
-            await act(async () => {
-                if (choice === 'click')
-                    [...root.querySelectorAll<HTMLElement>('header [role="tab"]')]
-                        .find(b => b.textContent === 'About')!.click();
-                else {
-                    window.location.hash = 'about';
+            expect(getShownPage(root)).toBeUndefined();
+            if (choice === 'click')
+                await openPage(root, 'Preferences');
+            else
+                await act(async () => {
+                    window.location.hash = 'preferences';
                     window.dispatchEvent(new HashChangeEvent('hashchange'));
-                }
-            });
+                });
             answer();
             await act(() => new Promise(resolve => setTimeout(resolve, 50)));
-            expect(getSelectedTab(root)).toBe('About');
-            expect(window.location.hash).toBe('#about');
+            expect(getShownPage(root)).toBe('Preferences');
+            expect(window.location.hash).toBe('#preferences');
         });
         expect(errors).toEqual([]);
     });
 
     it('shows packs once a model is chosen, recommends the larger that fits, sizes a converted add-on', async () => {
-        window.location.hash = 'download';
+        window.location.hash = 'get-models';
         const root = await showApp();
         expect(root.querySelectorAll('table')).toHaveLength(0);
-        const select = root.querySelector('.app-body select')!;
-        await act(async () => {
-            Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(select, 'Q');
-            select.dispatchEvent(new Event('change', { bubbles: true }));
-        });
+        await act(async () => root.querySelector<HTMLElement>('[role="radio"]')!.click());
         const recommended = [...root.querySelectorAll('tr')].find(r => r.textContent?.includes('★ Recommended'));
         expect(recommended?.textContent).toContain('Large');
         expect(root.textContent).toContain('137 GB in all');
@@ -294,8 +324,8 @@ describe('App', () => {
         expect(errors).toEqual([]);
     });
 
-    it('says on the Download tab why no engine can be downloaded, and looks again on request', async () => {
-        window.location.hash = 'download';
+    it('says on the Get models page why no engine can be downloaded, and looks again on request', async () => {
+        window.location.hash = 'get-models';
         const check = (problem: string | undefined, canBuild: boolean): EngineSetupCheck =>
             ({ ready: !problem, downloads: [], problem, canBuild });
         ANSWERS['/api/status'] = { ...STATUS, model: undefined };
@@ -361,11 +391,11 @@ describe('App', () => {
             new Response(JSON.stringify({ error: { message: missing } }), { status: 500 });
         try {
             const root = await showApp();
-            await act(async () => findRow(root, 'iq3_s').querySelector('td')!.click());
             ANSWERS['/api/status'] = { ...STATUS, model: undefined,
                 modelError: { message: `The model could not be loaded: ${missing}` } };
-            await act(async () => findButton('Load model').click());
-            expect(root.querySelector('.error-box')?.textContent).toBe(missing);
+            await act(async () => findButton('Load').click());
+            await pushStatus();
+            expect(root.querySelector('.error-box')?.textContent).toContain(missing);
             // (the server forgets its error too)
             await finishDownload({ modelError: undefined });
             expect(root.textContent).not.toContain(missing);
@@ -385,8 +415,7 @@ describe('App', () => {
             config: { arch: 'qwen4exp', model: DOWNLOADS.downloads[0].modelFile } }] }, async () => {
             try {
                 const root = await showApp();
-                await act(async () => findRow(root, 'q4').querySelector('td')!.click());
-                await act(async () => findButton('Edit').click());
+                await act(async () => root.querySelector<HTMLElement>('[title="Edit"]')!.click());
                 expect(document.body.textContent).toContain(missing);
                 ANSWERS['/api/engines/download'] = { title: 'AMD engines' };
                 await act(async () => findButton('Download it').click());
@@ -406,7 +435,7 @@ describe('App', () => {
         expect(errors).toEqual([]);
     });
 
-    it('adds newly downloaded models to the Models tab without reopening it', async () => {
+    it('adds newly downloaded models to the Models page without reopening it', async () => {
         window.location.hash = 'models';
         await withModelList({ unconfigured: [] }, async () => {
             const root = await showApp();
@@ -424,7 +453,7 @@ describe('App', () => {
     });
 
     it('hides the missing-engine notice while a model is loaded', async () => {
-        window.location.hash = 'download';
+        window.location.hash = 'get-models';
         ANSWERS['/api/engines/setup'] = { ready: false, downloads: [], canBuild: false,
             problem: 'No release has engines.' } satisfies EngineSetupCheck;
         try {
@@ -438,12 +467,8 @@ describe('App', () => {
     it("lists a downloaded model without a model configuration, and starts a new one for it", async () => {
         window.location.hash = 'models';
         const root = await showApp();
-        const row = [...root.querySelectorAll('tr')].find(r => r.textContent === 'Q-Large.gguf');
-        expect(row).toBeDefined();
-        await act(async () => row!.querySelectorAll('td')[1].click());
-        const button = (text: string) => [...root.querySelectorAll('button')].find(b => b.textContent === text)!;
-        expect(button('Edit').disabled).toBe(true);
-        await act(async () => button('New model configuration').click());
+        expect([...root.querySelectorAll('.model-card h2')].map(h => h.textContent)).toEqual(['iq3_s', 'Q-Large.gguf']);
+        await act(async () => findButton('Set up').click());
         expect(document.body.textContent).not.toContain("Choose the model's file or folder.");
         expect([...document.querySelectorAll('input')].some(i => i.value === 'C:/models/Q/Large/Q-Large.gguf'))
             .toBe(true);
@@ -451,7 +476,7 @@ describe('App', () => {
     });
 
     it("draws an APU's dedicated memory, its borrowed RAM on the RAM's bar and the SSD's budget", async () => {
-        const { MemoryBars } = await import('../src/ui/tabs/monitor/MemoryBars.tsx');
+        const { MemoryBars } = await import('../src/ui/pages/tuning/MemoryBars.tsx');
         const root = document.createElement('div');
         const GiB = 2 ** 30, gpu = MEMORY.memories[0];
         const apu: MemoryReport = { ...MEMORY, memories: [
@@ -487,7 +512,7 @@ describe('App', () => {
     });
 
     it.each(['gpu0', 'ram', 'apu', 'legacy'])('draws fixed allocations before the %s pool', async id => {
-        const { MemoryBars } = await import('../src/ui/tabs/monitor/MemoryBars.tsx');
+        const { MemoryBars } = await import('../src/ui/pages/tuning/MemoryBars.tsx');
         const root = document.createElement('div');
         const MiB = 2 ** 20, scaled = id === 'apu', gpu = id === 'gpu0' || scaled;
         const report: MemoryReport = { ...MEMORY, memories: [{
@@ -512,7 +537,7 @@ describe('App', () => {
     });
 
     it('keeps a category spanning the pool boundary in separate segments and one legend entry', async () => {
-        const { MemoryBars } = await import('../src/ui/tabs/monitor/MemoryBars.tsx');
+        const { MemoryBars } = await import('../src/ui/pages/tuning/MemoryBars.tsx');
         const root = document.createElement('div');
         const MiB = 2 ** 20;
         const report: MemoryReport = { ...MEMORY, memories: [{
@@ -530,7 +555,7 @@ describe('App', () => {
         await act(async () => mounted.unmount());
     });
 
-    it('keeps live settings applied without saving for either tab\'s save button', async () => {
+    it('applies live settings, and keeps those it did not save for the save button', async () => {
         const fetchAnswer = fetch, sent: unknown[] = [];
         vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
             if (typeof init?.body === 'string')
@@ -538,7 +563,7 @@ describe('App', () => {
             return fetchAnswer(url, init);
         });
         try {
-            window.location.hash = 'settings';
+            window.location.hash = 'tuning';
             const root = await showApp();
             const button = (text: string) => [...root.querySelectorAll('button')].find(b => b.textContent === text);
             const input = [...root.querySelectorAll('label')]
@@ -547,24 +572,22 @@ describe('App', () => {
                 Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '3');
                 input.dispatchEvent(new Event('input', { bubbles: true }));
             });
-            await act(async () => button('Apply')!.click());
+            await act(async () => button('Apply until unloaded')!.click());
             expect(sent.at(-1)).toEqual({ set: { concurrent: '3' }, save: false, saveAlso: [] });
-            expect(button('Apply and save as default')!.disabled).toBe(false);
-            // Leaving the tab keeps them: the Monitor tab offers to save them
-            await act(async () => {
-                window.location.hash = 'monitor';
-                window.dispatchEvent(new HashChangeEvent('hashchange'));
-            });
-            await act(async () => button('Save changes as default')!.click());
+            // Leaving the page keeps them: it still offers to save them
+            for (const page of ['Activity', 'Tuning'])
+                await openPage(root, page);
+            await act(() => new Promise(resolve => setTimeout(resolve, 50)));
+            await act(async () => button('Save them')!.click());
             expect(sent.at(-1)).toEqual({ set: {}, save: true, saveAlso: ['concurrent'] });
-            expect(button('Save changes as default')).toBeUndefined();
+            expect(button('Save them')).toBeUndefined();
         } finally {
             vi.stubGlobal('fetch', fetchAnswer);
         }
     });
 
     it('shows the pools\' sizes as set, bounded by the memories\' sizes, with what the engine got', async () => {
-        const { LiveSettings } = await import('../src/ui/tabs/settings/LiveSettings.tsx');
+        const { LiveSettings } = await import('../src/ui/pages/tuning/LiveSettings.tsx');
         const root = document.createElement('div');
         document.body.append(root);
         const GiB = 2 ** 30;
@@ -600,7 +623,7 @@ describe('App', () => {
     });
 
     it("shows the RAM's experts that a GPU holds too as copies", async () => {
-        const { MemoryBars } = await import('../src/ui/tabs/monitor/MemoryBars.tsx');
+        const { MemoryBars } = await import('../src/ui/pages/tuning/MemoryBars.tsx');
         const root = document.createElement('div');
         const MiB = 2 ** 20;
         const block = (bytes: number, ids: number[]) =>
@@ -617,7 +640,7 @@ describe('App', () => {
     });
 
     it('grows an SSD budget with nothing paused beyond its current bar span', async () => {
-        const { MemoryBars } = await import('../src/ui/tabs/monitor/MemoryBars.tsx');
+        const { MemoryBars } = await import('../src/ui/pages/tuning/MemoryBars.tsx');
         const root = document.createElement('div');
         const GiB = 2 ** 30;
         const report: MemoryReport = { ...MEMORY, memories: [
@@ -636,7 +659,7 @@ describe('App', () => {
     });
 
     it('keeps zero-residency APU pointer resizing finite and supports cancelling keyboard changes', async () => {
-        const { MemoryBars } = await import('../src/ui/tabs/monitor/MemoryBars.tsx');
+        const { MemoryBars } = await import('../src/ui/pages/tuning/MemoryBars.tsx');
         const root = document.createElement('div');
         const GiB = 2 ** 30;
         const report: MemoryReport = { ...MEMORY, memories: [{ ...MEMORY.memories[0],
@@ -661,7 +684,7 @@ describe('App', () => {
     });
 
     it("lists a part's memory buckets and paused conversations in its tooltip", async () => {
-        const { MemoryBars } = await import('../src/ui/tabs/monitor/MemoryBars.tsx');
+        const { MemoryBars } = await import('../src/ui/pages/tuning/MemoryBars.tsx');
         const root = document.createElement('div');
         document.body.append(root);
         const MiB = 2 ** 20;
@@ -669,7 +692,7 @@ describe('App', () => {
             uses: { paused: 300 * MiB }, extra: {}, pausedBudget: 1024 * MiB,
             blocks: [{ category: 'paused', pool: 'Paused conversations', label: 'conversation3', bytes: 300 * MiB }] }],
             conversations: [{ id: 'conversation3', place: 'disk', state: 'parked', count: 10, capacity: 100,
-                bytes: 300 * MiB, used: 300 * MiB, lastTokensAt: Date.now() / 1000 - 90 }] };
+                bytes: 300 * MiB, lastTokensAt: Date.now() / 1000 - 90 }] };
         const mounted = createRoot(root);
         await act(async () => mounted.render(<MemoryBars report={report} onChange={async () => report}/>));
         await act(async () => root.querySelector('.memory-segment')!.dispatchEvent(new MouseEvent('mouseover',
@@ -682,7 +705,7 @@ describe('App', () => {
     });
 
     it('resizes pools using canonical names and preserves the other cards in report order', async () => {
-        const { MemoryBars } = await import('../src/ui/tabs/monitor/MemoryBars.tsx');
+        const { MemoryBars } = await import('../src/ui/pages/tuning/MemoryBars.tsx');
         const root = document.createElement('div');
         const memory = MEMORY.memories[0];
         const report: MemoryReport = { ...MEMORY,
@@ -717,17 +740,19 @@ describe('App', () => {
         }
     }
 
-    /** Makes the server report one more finished download, with `change` to the rest of its status, and runs the
-     *  pages' polls of the status as if a second had passed. */
+    /** Makes the server report one more finished download, with `change` to the rest of its status. */
     async function finishDownload(change: Partial<ServerStatus> = {}) {
         const status = ANSWERS['/api/status'] as ServerStatus;
         ANSWERS['/api/status'] = { ...status, ...change, finishedDownloads: status.finishedDownloads + 1 };
-        await runPolls();
+        await pushStatus();
     }
 
-    /** Runs the pages' status polls as if a second had passed. */
-    async function runPolls() {
+    /** Sends the answer of /api/status to the open status feeds, and runs the pages' polls as if a second had passed.
+     *  */
+    async function pushStatus() {
         await act(async () => {
+            for (const feed of feeds)
+                feed.enqueue(getFeedEvent());
             for (const [run] of timers.mock.calls.filter(([, delay]) => delay === 1000)) {
                 if (typeof run === 'function')
                     await run();
@@ -736,22 +761,46 @@ describe('App', () => {
         await act(() => new Promise(resolve => setTimeout(resolve, 50)));
     }
 
-    function findRow(root: HTMLElement, name: string) {
-        return [...root.querySelectorAll('tr')].find(r => r.querySelector('td')?.textContent === name)!;
+    /** Answers a page's request for the status feed, which stays open until `signal` aborts. */
+    function openFeed(signal: AbortSignal) {
+        return new Response(new ReadableStream<Uint8Array>({
+            start(feed) {
+                feeds.add(feed);
+                feed.enqueue(getFeedEvent([makeEngineStatus(2, 10, 10), ENGINE]));
+                signal.addEventListener('abort', () => {
+                    feeds.delete(feed);
+                    feed.error(signal.reason);
+                });
+            },
+        }));
+    }
+
+    function getFeedEvent(history?: EngineStatus[]) {
+        const event: StatusFeedEvent = { status: ANSWERS['/api/status'] as ServerStatus, history };
+        return new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`);
     }
 
     function findButton(text: string) {
         return [...document.querySelectorAll('button')].find(b => b.textContent === text)!;
     }
 
-    /** Forgets the tab that an earlier test chose, as on a page opened without one. */
-    function forgetChosenTab() {
+    /** Opens a page by its entry in the navigation rail. */
+    async function openPage(root: HTMLElement, label: string) {
+        await act(async () => {
+            [...root.querySelectorAll<HTMLElement>('nav a')].find(a => a.textContent === label)!.click();
+            await new Promise(resolve => setTimeout(resolve, 20)); // (the hash changes after the click)
+        });
+    }
+
+    /** Forgets the page that an earlier test chose, as on a page opened without one. */
+    function forgetChosenPage() {
+        defaultPage$.set(undefined);
         history.replaceState(null, '', window.location.pathname);
         window.dispatchEvent(new HashChangeEvent('hashchange'));
     }
 
-    function getSelectedTab(root: HTMLElement) {
-        return root.querySelector('header [role="tab"][aria-selected="true"]')?.textContent;
+    function getShownPage(root: HTMLElement) {
+        return root.querySelector('nav [aria-current]')?.textContent;
     }
 
     /** Shows the page in a new element, waiting for its first answers. The page is removed after the test. */
@@ -766,3 +815,9 @@ describe('App', () => {
         return root;
     }
 });
+
+/** Gets the status of an engine that ran `steps` decode steps of 2 rows and wrote `tokens` tokens. */
+function makeEngineStatus(seconds: number, steps: number, tokens: number): EngineStatus {
+    return { seconds, decode: { steps, rows: 2 * steps, conversations: tokens, routings: 0, experts: 0,
+        cpu_experts: 0, guesses: 0, kept: 0, guess_room: 0 } };
+}

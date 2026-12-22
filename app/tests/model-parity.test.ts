@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { type DoneStats } from '../src/base/engine-types.ts';
+import { type DoneStats, type MemoryReport } from '../src/base/engine-types.ts';
 import { type ExpertPlacement, type ExpertRecord, type GenerateOptions } from '../src/engine/engine.ts';
 import { compareRows, findSnapshot, getKlDivergence, getPackKey, report, SNAPSHOTS, type ParityResult, type Row,
     type Setup } from '../scripts/parity/results.ts';
@@ -266,8 +266,8 @@ function makeEngine(how: {
         placeExperts: async lists => how.place(lists ?? {}),
         startExpertRecord: async () => {},
         stopExpertRecord: async () => how.record(),
-        getMemory: async () => ({ memories: [], settings: {}, details: {}, conversations: [] }),
-        changeSettings: async () => ({ memories: [], settings: {}, details: {}, conversations: [] }),
+        getMemory: async () => NO_MEMORY,
+        changeSettings: async () => NO_MEMORY,
         async *generate(_tokens, options) {
             const { hash, decodeMs, delayMs } = how.run(options);
             await new Promise(resolve => setTimeout(resolve, delayMs ?? 0));
@@ -277,3 +277,6 @@ function makeEngine(how: {
         },
     };
 }
+
+const NO_MEMORY: MemoryReport = { memories: [], settings: {}, details: {}, conversations: [],
+    expertFill: { loaded: true, pending: 0 } };

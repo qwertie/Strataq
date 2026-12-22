@@ -27,10 +27,10 @@ lacks the libraries of its package), the page asks once:
 
 with a second line that says what it downloads, from where, and how much (`app/src/ui/parts/offer-engine-downloads.tsx`,
 `GET /api/engines/setup`). Nothing is downloaded unless the reader says yes. A "Not now" lasts until Strataq starts
-again: the server keeps it in memory, so reloading the page does not ask again, but the next start does. Meanwhile the Models tab still offers the download (**Download it** beside a missing engine, **Download them**
+again: the server keeps it in memory, so reloading the page does not ask again, but the next start does. Meanwhile the Models page still offers the download (**Download it** beside a missing engine, **Download them**
 beside an engine that lacks its libraries).
 
-When the PC needs an engine but none can be downloaded, the page does not ask. Instead the Download tab says that an
+When the PC needs an engine but none can be downloaded, the page does not ask. Instead the Get models page says that an
 engine is required but none was found to download online, and why: no release has engines for the PC's system and
 kind of card, no release has engines that fit this version of Strataq, GitHub could not be reached (with the error),
 or no NVIDIA or AMD card was found. When a downloaded package has AMD's files that every card needs but its
@@ -93,7 +93,7 @@ must stay under about 126 characters, and the app data folder's under about 110.
 
 - The app starts the programs with the folder's short (8.3) name (`C:\Users\<name>\AppData\Local\Temp\EXAMPL~1\...`)
   when the drive keeps short names. The libraries work as well from it.
-- When even that is too long, the Download tab says so before anything is downloaded, and asks for a shorter data
+- When even that is too long, the Get models page says so before anything is downloaded, and asks for a shorter data
   folder (`--app-data`).
 - The engine checks the libraries' folders too (`engine/include/strata/base/platform/library_paths.hpp`), for when it
   is started by hand. It skips hipBLASLt with one line in its log (the prompt's matrix products then run on hipBLAS).
@@ -128,7 +128,7 @@ number is its own:
 
 - When it looks for a package to download, it skips drafts and prereleases, and then releases whose package's
   manifest gives no number or another one. It takes the newest release left. If releases have packages for the PC but
-  none fits, the Download tab says "No release of Strataq has engines that fit this version of Strataq yet."
+  none fits, the Get models page says "No release of Strataq has engines that fit this version of Strataq yet."
 - It ignores downloaded packages in `<app data>/engines` whose number is not its own, so it offers the right download
   instead. Builds of a source checkout have no manifest, and are used as they are.
 
@@ -244,7 +244,7 @@ The app ignores draft releases. To test one before publishing it, either:
 An installed Strataq keeps the reader's files where the system's conventions say: model configurations and `mcp.json` in
 `%APPDATA%\Strataq` (Linux: `~/.config/strataq`), downloaded engines and GPU libraries, logs and the downloads' state
 in `%LOCALAPPDATA%\Strataq` (`~/.local/share/strataq`), models in `~/Strataq/models` unless the reader chooses
-another folder, and the Chat tab's files in `~/Strataq/work` until the reader picks another folder there. Uninstalling
+another folder, and the Chat page's files in `~/Strataq/work` until the reader picks another folder there. Uninstalling
 leaves them.
 
 Installers built before the installation folder moved (up to v0.2.60-rc2) installed Strataq in `%LOCALAPPDATA%\Strataq`,

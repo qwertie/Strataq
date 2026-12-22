@@ -348,37 +348,16 @@ void Model::Impl::save_profile() const {
         std::fprintf(stderr, "error: ds4: %s\n", err.c_str());
 }
 
-std::vector<std::string> Model::Impl::info_lines() const {
-    std::vector<std::string> v;
-    int nh = 0;
-    for (const Layer& l : L) nh += l.n_exp - l.n_vram;
-    char b[512];
-    // kv=fp4: DeepSeek's own cache layout (the compressed KV and the index keys FP4, the window FP8)
-    std::snprintf(b, sizeof b, "INFO context=%lld kv=fp4 kv_resident=%lld expert_slots=%d engine_kind=ds4 "
-                               "cpu_experts=%d ram_experts=%d engine=ds4-0.1",
-                  (long long) o.max_context, (long long) o.max_context, g.nl * g.n_exp - nh, nh, 0);
-    v.push_back(b);
-    if (pk.eg_layers > 0) {   // the n-gram memory's (Engram's) table rows a token reads, for the Monitor
-        std::snprintf(b, sizeof b, "INFO engram_layers=%d engram_lookups=%d", pk.eg_layers,
-                      pk.eg_layers * (pk.eg_ngram - 1) * pk.eg_heads);
-        v.push_back(b);
-    }
-    if (img_tok >= 0) {   // the server's image resize (DeepSeek's image_processor.py)
-        std::snprintf(b, sizeof b,
-                      "INFO vision=ds4 vision_patch=%d vision_merge=%d vision_min_pixels=%lld vision_max_tokens=%d "
-                      "vision_max_wh_ratio=%lld image_token=%d vision_gpu=%d vision_mib=%lld vision_lazy=%d",
-                      vg.patch, vg.merge, (long long) pk.num("vision.min_pixels", 0), vg.max_tokens,
-                      (long long) pk.num("vision.max_wh_ratio", 0), img_tok, vt.device(),
-                      (long long) (vt.device_bytes() >> 20), vt.lazy() ? 1 : 0);
-        v.push_back(b);
-    } else if (!vision_err.empty()) {   // (the server offers no pictures and says why)
-        std::string why = vision_err;
-        for (char& ch : why)
-            if (ch == '\n' || ch == '\r') ch = ' ';
-        v.push_back("NOTE images: OFF - the model's vision tower did not load (" + why + ")");
-        v.push_back("INFO vision=off");
-    }
-    return v;
+void Model::Impl::describe(strata::Json& info) const {
+    int64_t on_cpu = 0;
+    for (const Layer& l : L)
+        on_cpu += l.n_exp - l.n_vram;
+    // kv: DeepSeek's own cache layout (the compressed KV and the index keys FP4, the window FP8)
+    info.add("engine", "ds4-0.1").add("kv", "fp4").add("resident_experts", (int64_t) g.nl * g.n_exp - on_cpu)
+        .add("cpu_experts", on_cpu);
+    if (pk.eg_layers > 0)   // the n-gram memory's (Engram's) table rows a token reads
+        info.add("engram_layers", pk.eg_layers).add("engram_lookups", pk.eg_layers * (pk.eg_ngram - 1) * pk.eg_heads);
+    info.add("vision", img_tok >= 0 ? "on" : vision_err.empty() ? "off" : "off: " + vision_err);
 }
 
 // ---- Model, which calls Impl
@@ -595,6 +574,6 @@ std::string Model::slot_identity() const { return p_->slot_identity(); }
 bool Model::router_nonfinite() { return p_->router_nonfinite(); }
 void Model::save_profile() const { p_->save_profile(); }
 const Stats& Model::stats() const { return p_->st; }
-std::vector<std::string> Model::info_lines() const { return p_->info_lines(); }
+void Model::describe(strata::Json& info) const { p_->describe(info); }
 
 }  // namespace strata::ds4

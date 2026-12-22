@@ -2,12 +2,12 @@ import { type ModelFamily } from '../base/model-configs.ts';
 import { type Tokenizer } from './tokenizer.ts';
 
 /**
- *  Where a request asks the engine to keep restore points (docs/contracts/requests.md). A restore point is the
+ *  Where a request asks the engine to keep restore points (docs/contracts/protocol.md). A restore point is the
  *  engine's state at one position of the prompt. When a later prompt matches this one only up to that point, the
  *  engine goes back there instead of reading the prompt again from an earlier point, or from the start. The engine
  *  keeps some points on its own (the end of the last prompt, and for Qwen the end of the system prompt and of the
  *  chat's history); these keys ask for the places a later prompt is likely to leave this one. Every client gets them,
- *  the Chat tab and the OpenAI and Anthropic APIs alike, since the server places them from the prompt's tokens.
+ *  the Chat page and the OpenAI and Anthropic APIs alike, since the server places them from the prompt's tokens.
  *
  *  The engine decides how many points to retain and which to evict
  *  (engine/include/strata/common/state/restore_points.hpp). Rewinding to an older turn reads from the nearest

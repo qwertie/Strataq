@@ -102,6 +102,11 @@ export class EventStream {
         this.res.write(`${event ? `event: ${event}\n` : ''}data: ${body}\n\n`);
     }
 
+    /** True while the client has not taken what was sent before, which then waits in memory. */
+    get isBehind() {
+        return this.res.writableNeedDrain;
+    }
+
     end() {
         clearInterval(this.keepAlive);
         this.res.end();

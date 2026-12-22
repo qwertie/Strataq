@@ -34,8 +34,8 @@ have picked (teacher forcing, the request key `force=`). At each position it rep
 the forced token's log probability and a hash of all the logits. So every setup is scored on the same positions, and
 one different expert sum cannot make the rest of the answer go elsewhere.
 
-First a probe at the engine's own placement records which experts the answer reaches (`EXPERT_RECORD`). Then each
-setup places them (`EXPERT_PLACE`; [contracts/requests.md](../../../docs/contracts/requests.md)) and runs again:
+First a probe at the engine's own placement records which experts the answer reaches (`record_experts`). Then each
+setup places them (`place_experts`; [contracts/protocol.md](../../../docs/contracts/protocol.md)) and runs again:
 
 | Setup | Experts the answer reaches |
 |---|---|
@@ -127,8 +127,8 @@ order of sums as for their own experts. The check tests whether this gives the s
 in neither pool is left to the CPU, as is one in RAM that the engine could not page-lock. The adaptive tier still
 moves experts into the GPU's pool by popularity.
 
-The `gpu_stream` setup asks the RAM's pool to hold every expert the answer reaches (`EXPERT_PLACE ram=`), those the
-GPUs lack first, and runs the answer. If the CPU computed any (`EXPERT_RECORD`'s `cpu_computed`), it adds newly reached
+The `gpu_stream` setup asks the RAM's pool to hold every expert the answer reaches (`place_experts ram=`), those the
+GPUs lack first, and runs the answer. If the CPU computed any (`record_experts`'s `cpuComputed`), it adds newly reached
 experts and repeats, at most eight runs. It stops earlier if the RAM list did not fit or no new experts were reached.
 It is compared with the snapshot's `gpu_stream` when present, otherwise its `gpu`.
 

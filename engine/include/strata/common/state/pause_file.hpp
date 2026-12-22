@@ -49,8 +49,6 @@ public:
 /// Returns false with `err` on failure.
 bool write_pause_file(const std::string& path, const SessionFileIdentity& identity, const PauseHeader& head,
                       const std::vector<PauseSection>& sections, std::string& err);
-/// Copies a complete pause file through a temporary file, flushed and published as write_pause_file does.
-bool copy_pause_file(const std::string& from, const std::string& to, std::string& err);
 /// Opens the pause file `path` and reads its header into `head`, leaving `file` at the first section.  Gets none, or
 /// the reason the file was refused: invalid for a file that is not a pause file, is damaged, was written for another
 /// `identity`, or holds more than `max_tokens` tokens; io when it cannot be read.

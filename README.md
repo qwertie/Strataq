@@ -83,9 +83,9 @@ Because upstream didn't impress:
   with little RAM to one that holds every expert on the GPU, no specialized modes or code paths. Experts move
   between the GPU and RAM by how often they are used.
 - **Live settings.** Most settings (conversations at once, token budgets, the VRAM reserve, pool sizes, drafting,
-  prompt chunk size and more) change while the model runs, from the Settings tab. Each setting has a
+  prompt chunk size and more) change while the model runs, from the Tuning page. Each setting has a
   tooltip that says what it is for and how to use it.
-- **Raw context windows.** The API monitor lists every conversation the engine holds (in VRAM, RAM or on the SSD) with
+- **Raw context windows.** The Activity page lists every conversation the engine holds (in VRAM, RAM or on the SSD) with
   its size, and shows the exact tokens of the one you pick, with token ids, ready to save as text.
 - **Several GPUs on a layer split.** Each card holds its own layers and its own page pool, loads only its own
   layers' weights, and with `--layer-split auto` the split may move when a card's memory setting changes
@@ -128,7 +128,7 @@ Strataq is a C++ engine with a Node.js server and a page you use in a browser or
 [releases page](https://github.com/qwertie/Strataq/releases): `Strataq-<version>-windows-x64-setup.exe` on Windows (it
 installs for you alone, with no administrator rights, and adds Strataq to the Start menu), or
 `Strataq-<version>-linux-amd64.deb` or `Strataq-<version>-linux-x86_64.AppImage` on Linux.
-Start Strataq: it offers to download the engines for your graphics card, and the **Download** tab downloads a model
+Start Strataq: it offers to download the engines for your graphics card, and **Models → Get models** downloads a model
 (see step 4 below). The installers are not signed yet, so Windows asks you to confirm the first start (**More
 info**, then **Run anyway**).
 
@@ -180,31 +180,30 @@ desktop's app menu, so you can start it from there afterwards.
 
 #### 4. Get a model and load it
 
-**Download a model** on the **Download** tab: choose the model and a pack (a version of its files; the tab says how
-much memory each needs and recommends one that fits your PC), tick the add-ons you want (the picture reader, and the
-drafter that writes faster), check the folder, and click **Download**. Downloads are large (tens to hundreds of GB),
-go on by themselves after a lost connection or a restart, and can be paused. When a pack has finished, **Make a
-model configuration** sets it up. Add-ons you skipped can be downloaded later from its **Add-ons** row. A model that needs a Hugging Face account gets it from `HF_TOKEN`.
+**Download a model** under **Models → Get models**: choose the model and a pack (a version of its files; the page
+says how much memory each needs and recommends one that fits your PC), tick the add-ons you want (the picture reader,
+and the drafter that writes faster), check the folder, and click **Download**. Downloads are large (tens to hundreds of GB),
+go on by themselves after a lost connection or a restart, and can be paused. When a pack has finished, click
+**Set up** to choose its settings. Add-ons you skipped can be downloaded later from its **Add-ons** row. A model that needs a Hugging Face account gets it from `HF_TOKEN`.
 
-Or use GGUF files you already have (for DeepSeek, also the Engram and DSpark files that come with the ISTA-DAS sets).
-On the **Models** tab, click **New model configuration** and choose the model's GGUF file (the first one, if the model
-comes in several), or the folder that holds it: in the desktop window **Browse…** opens your system's file dialog;
-in a browser, type or paste the path. Strataq tells the model from the file, names the model configuration after it
-and finds the engine program for it (`strata-qwen4` for Qwen3.8, Qwen4 and Qwen3.6, `strata-ds41` for DeepSeek) among
-the engines it downloaded and the programs built in its folder. `strata-qwen4` was called `strata-q38` before, and
-Qwen3.6 had its own engine, `strata-q36`; model configurations can keep either old program name, and run
-`strata-qwen4`. If that engine is not there yet, click **Download it** for
-the prebuilt engines of the newest release, or, in a source checkout, **Build it**: Strataq first checks the tools (and
-lists any that are missing), then a window opens and builds it, which you can also do yourself with `Build-engine.cmd`
-(Windows) or `./Build-engine.sh` (Linux) in the checkout ([DEVELOPING.md](docs/DEVELOPING.md#building-by-hand) says how
-to build it by hand). After you update Strataq's source, the Models tab says when the engine is older than its source
-and offers to build it again. Choose the largest context a conversation may have, and save. Select the model
-configuration and click **Load model**. The first time a model loads, Strataq prepares the files its engine needs (an
-index of the model's parts and its tokenizer) in a `strataq-packs` folder beside the model, so the first load takes
-longer; if you delete that folder, it is made again. Every other engine setting is under **Advanced**, each with an
-explanation behind its 🛈. A model configuration is a file, `<name>.json`, in the checkout's `user-data` folder; model
-configurations written by Strata's setup (`strata-<name>.json`) work there too once their `cwd` is changed from `.` to
-`..`.
+Or use GGUF files you already have (for DeepSeek, also the Engram and DSpark files that come with the ISTA-DAS sets). On
+the **Models** page, click **Set up** beside a downloaded model, or **Add a model file…** and choose the model's GGUF
+file (the first one, if the model comes in several), or the folder that holds it: in the desktop window **Browse…**
+opens your system's file dialog; in a browser, type or paste the path. Strataq tells the model from the file, names the
+model configuration after it and finds the engine program for it (`strata-qwen4` for Qwen3.8, Qwen4 and Qwen3.6,
+`strata-ds41` for DeepSeek) among the engines it downloaded and the programs built in its folder. `strata-qwen4` was
+called `strata-q38` before, and Qwen3.6 had its own engine, `strata-q36`; model configurations can keep either old
+program name, and run `strata-qwen4`. If that engine is not there yet, click **Download it** for the prebuilt engines of
+the newest release, or, in a source checkout, **Build it**: Strataq first checks the tools (and lists any that are
+missing), then a window opens and builds it, which you can also do yourself with `Build-engine.cmd` (Windows) or
+`./Build-engine.sh` (Linux) in the checkout ([DEVELOPING.md](docs/DEVELOPING.md#building-by-hand) says how to build it
+by hand). After you update Strataq's source, the Models page says when the engine is older than its source and offers to
+build it again. Choose the largest context a conversation may have, save, and click **Load**. The first time a model
+loads, Strataq prepares the files its engine needs (an index of the model's parts and its tokenizer) in a
+`strataq-packs` folder beside the model, so the first load takes longer; if you delete that folder, it is made again.
+Every other engine setting is on the editor's other tabs, each with an explanation behind its 🛈. A model configuration
+is a file, `<name>.json`, in the checkout's `user-data` folder; model configurations written by Strata's setup
+(`strata-<name>.json`) work there too once their `cwd` is changed from `.` to `..`.
 
 #### If the build fails
 
@@ -222,10 +221,12 @@ configurations written by Strata's setup (`strata-<name>.json`) work there too o
 ## Using it
 
 - **Chat** talks to the loaded model; **Add picture** (or pasting or dropping one) sends pictures with a message.
-  **Monitor** shows the speeds, each memory (GPU, RAM, SSD) with a divider you can
-  drag to resize the engine's pool while it runs. **Settings** changes the live settings. **API Monitor** shows each
-  request to the APIs with the prompt exactly as the model read it, and the raw contexts the engine holds.
-- **Tools on the Chat tab.** The model can use the tools of MCP servers (Model Context Protocol), for example to read
+  **Activity** shows the speeds, each request to the APIs with the prompt exactly as the model read it, and the raw
+  contexts the engine holds. **Tuning** shows each memory (GPU, RAM, SSD) with a divider you can drag to resize the
+  engine's pool while it runs, and changes the live settings. **Connect** shows how to use the model from other apps.
+- The bar above every page says what the model is doing now: how far it is in a prompt and about how long that still
+  takes, or how fast it writes. It also switches models, cancels a load and stops an answer.
+- **Tools on the Chat page.** The model can use the tools of MCP servers (Model Context Protocol), for example to read
   your files or search the web. Open **Tools** under the message box, paste the servers in Claude Desktop's format
   (its `mcpServers` block) into **Edit the server list**, save, and tick the servers this chat may use. The list is
   kept in `mcp.json` beside the model configurations (`--mcp FILE` chooses another file). Each tool call shows in the
@@ -233,7 +234,7 @@ configurations written by Strata's setup (`strata-<name>.json`) work there too o
   page can use them only on the computer that runs Strataq, and apps that connect to the APIs never get them (they bring
   their own tools).
 - Apps connect to `http://127.0.0.1:8080/v1` (OpenAI Chat Completions, and the Responses API that Codex uses) or
-  `http://127.0.0.1:8080` (Anthropic Messages). The Models tab shows the addresses and examples for Claude Code,
+  `http://127.0.0.1:8080` (Anthropic Messages). The Connect page shows the addresses and examples for Claude Code,
   Codex and OpenAI-compatible apps.
 - Without the page: `npm start -- --load <config name>`, in the checkout's `app/` folder, serves a model
   configuration from the command line (`npm start -- --help` lists the options; `npm start` passes `--checkout ..`,
@@ -249,7 +250,7 @@ checkout) opens a terminal window beside the page. It shows the page's address a
 stop Strataq.
 
 Other computers on your network can use Strataq too: open its page there, or point apps at it. Whether they may is
-the setting **Let other computers on my network use Strataq**, in **Connect your apps** on the Models tab:
+the setting **Let other computers on my network use Strataq**, on the Connect page:
 
 - **Auto** (the first choice): yes when Strataq runs in your browser, no in its desktop window.
 - **Yes** or **No**: always, or never.
@@ -278,7 +279,7 @@ On the command line, `--network-exposed yes`, `no` or `auto` wins over the saved
 
 ## Models
 
-**Note:** Strataq's Download tab can download a model for you.
+**Note:** Strataq's Get models page can download a model for you.
 
 The sizes below are the model's weights in RAM plus graphics memory. Leave room for the system and other programs;
 on a PC whose graphics card shares the RAM (Strix Halo), count the memory once. If RAM is short, the engine reads
@@ -300,7 +301,7 @@ Gyro-M: the least memory, slower), Coder (IQ1_M, for coding, around 32 GB of RAM
 
 ### Qwen4-35B-A3B
 
-Tested with Unsloth `UD-Q4_K_S` (34.2 GB in two files). Other quantizations, which the Download tab also offers, are untested (let me know if they work for you!)
+Tested with Unsloth `UD-Q4_K_S` (34.2 GB in two files). Other quantizations, which the Get models page also offers, are untested (let me know if they work for you!)
 
 ### Qwen3.6-35B-A3B
 

@@ -1989,7 +1989,7 @@ int Model::open_expert_cache(LoadState& ls) {
             std::fprintf(stderr, "                 PROFILE, ranked by routing frequency, no eviction.\n");
         }
     }
-    // (strata-qwen4 fills the experts' pools after READY, by PagedEngine::fill_experts)
+    // (strata-qwen4 fills the experts' pools after `ready`, by PagedEngine::fill_experts)
     return 0;
 }
 

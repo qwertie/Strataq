@@ -19,7 +19,7 @@ export const ApiKeyDialog = observer(function ApiKeyDialog() {
             <Button variant="primary" disabled={!key.trim()} onClick={send}>{t('Use this key')}</Button>}>
             <p>{question.refused ? t('Strataq did not accept the API key this browser kept.') + ' ' : ''}
                 {t('This page was opened from another computer, so Strataq asks for its API key. You find it on the '
-                    + 'computer that runs Strataq, in the Connect your apps section of the Models tab. This browser '
+                    + 'computer that runs Strataq, on the Connect page. This browser '
                     + 'keeps it for next time.', 'api-key.question')}</p>
 
             <input type="text" className="mono" style={{ width: '100%' }} autoFocus value={key}

@@ -14,19 +14,20 @@ export interface ChatHost {
 }
 
 /** Generates a model's answer to a conversation as events: LoadedModel.chat, or chatWithTools for a chat of the
- *  Chat tab that uses tools. */
+ *  Chat page that uses tools. */
 export type ChatGenerator = (model: LoadedModel, conversation: Conversation, options: ChatOptions)
     => AsyncGenerator<ChatEvent>;
 
 /** Starts a chat generation for an API request, recorded in the API monitor. The first event is read before
  *  returning, so that a prompt that does not fit throws (a 400) before any response is sent. The generation is
- *  cancelled if the client disconnects. */
+ *  cancelled if the client disconnects or a person cancels it on the page. */
 export async function openChat(host: ChatHost, req: IncomingMessage, res: ServerResponse, body: object,
     conversation: Conversation, options: ChatOptions, stream: boolean,
     generate: ChatGenerator = (model, c, o) => model.chat(c, o)) {
     const model = host.requireModel();
     const record = host.monitor.begin(new URL(req.url ?? '', 'http://x').pathname, body, stream, model.modelName);
-    const events = recordChat(record, generate(model, conversation, { ...options, signal: getDisconnectSignal(res) }));
+    const signal = host.monitor.getSignal(record, getDisconnectSignal(res));
+    const events = recordChat(record, generate(model, conversation, { ...options, signal }));
     const first = await events.next();
     async function* all(): AsyncGenerator<ChatEvent> {
         if (!first.done)

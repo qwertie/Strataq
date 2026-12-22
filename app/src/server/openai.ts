@@ -10,7 +10,7 @@ import { EventStream, readJson, sendJson } from './http.ts';
 
 /** Answers `POST /v1/chat/completions` (OpenAI Chat Completions), streamed or not. Reasoning is returned as
  *  `reasoning_content`, the field llama.cpp and vLLM use. `getGenerator` may choose how the answer is generated for
- *  a request (the Chat tab's `POST /api/chat` runs tools with it); the steps of running tools are returned as
+ *  a request (the Chat page's `POST /api/chat` runs tools with it); the steps of running tools are returned as
  *  `strataq_tool` in chunks with an empty delta, or as the message's `strataq_tools`. */
 export async function handleChatCompletions<B extends OpenAIChatRequest>(host: ChatHost, req: IncomingMessage,
     res: ServerResponse, getGenerator?: (body: B) => ChatGenerator | undefined) {

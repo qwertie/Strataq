@@ -15,7 +15,7 @@ const engineSetup$ = observable<EngineSetupCheck | undefined>();
 
 /** Asks the reader, when the page opens, to download the engines for the computer's graphics card if it cannot run
  *  any yet (the engine package or the GPU libraries it needs are missing), unless they declined since the server
- *  started; the Models tab still offers them then. On yes, queues the downloads and calls `showDownloads`. If none
+ *  started; the Models page still offers them then. On yes, queues the downloads and calls `showDownloads`. If none
  *  can be downloaded, EngineSetupNotice says why. Does nothing on a page of another computer, whose server refuses. */
 export async function offerEngineDownloads(showDownloads: () => void) {
     const check = await callApi<EngineSetupCheck>('GET', '/api/engines/setup').catch(() => undefined);
@@ -41,7 +41,7 @@ export async function offerEngineDownloads(showDownloads: () => void) {
     }
 }
 
-/** Says, for the Download tab, that the computer has no engine for its card and none can be downloaded, and why
+/** Says, for the Get models page, that the computer has no engine for its card and none can be downloaded, and why
  *  (EngineSetupCheck.problem); nothing otherwise. "Look again" checks again, and offers the downloads if there are
  *  some now. */
 export const EngineSetupNotice = observer(function EngineSetupNotice() {
@@ -73,7 +73,7 @@ export const EngineSetupNotice = observer(function EngineSetupNotice() {
                 </>}
                 {check.canBuild && <span>{t('This Strataq runs from its source code, so you can build the engines '
                     + 'instead: run Build-engine.cmd (Windows) or Build-engine.sh (Linux) in its folder, or click '
-                    + 'Build it beside the engine in a model configuration on the Models tab.', 'engine-setup.build')}
+                    + 'Build it beside the engine in a model configuration on the Models page.', 'engine-setup.build')}
                 </span>}
 
             </FlexColumn>
@@ -89,7 +89,7 @@ export const EngineSetupNotice = observer(function EngineSetupNotice() {
     }
 });
 
-/** Refreshes the Download tab's notice when opened or downloads finish, without asking to download again. */
+/** Refreshes the Get models page's notice when opened or downloads finish, without asking to download again. */
 export async function refreshEngineSetup() {
     const check = await callApi<EngineSetupCheck>('GET', '/api/engines/setup').catch(() => undefined);
     if (check)

@@ -5,7 +5,7 @@ import { getFamily, type ModelConfig } from './model-configs.ts';
  *  from Qwen3.8, which run on one engine at different sizes. */
 export type SizedModel = 'qwen38' | 'qwen4' | 'deepseek41' | 'qwen36';
 
-/** Short names of the models, as the Models tab shows them. */
+/** Short names of the models, as the Models page shows them. */
 export const MODEL_NAMES: Readonly<Record<SizedModel, string>> = {
     qwen38: 'Qwen3.8', qwen4: 'Qwen4', deepseek41: 'DeepSeek V4.1', qwen36: 'Qwen3.6',
 };
@@ -30,7 +30,7 @@ export interface ConversationSizes {
 /**
  *  The measured conversation sizes of every model. Measured on an AMD Ryzen AI Max+ 395 (Radeon 8060S, one GPU)
  *  at commit 3fc2863f6, by starting each engine (no request) with `--max-context` 32768 and 131072 and otherwise
- *  equal settings, and reading GET_MEMORY_USE:
+ *  equal settings, and reading the memory report:
  *  - Paged engines (Qwen3.8, Qwen4, DeepSeek V4.1, Qwen3.6 on strata-qwen4): `perToken` and `perConversation` are
  *    the `token_bytes` and `conversation_bytes` it reports at 32768 (at 131072 they are under 1% smaller, from page
  *    padding);

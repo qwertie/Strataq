@@ -4,7 +4,7 @@ import { type AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
-import { type EngineStats, type LiveValues, type MemoryReport } from '../base/engine-types.ts';
+import { type EngineStatus, type LiveValues, type MemoryReport } from '../base/engine-types.ts';
 import { type ChatTabRequest } from '../base/mcp-types.ts';
 import { type ServerStatus } from '../base/monitor-types.ts';
 import { getProblem, type Problem } from '../base/problems.ts';
@@ -46,6 +46,7 @@ import { handleChatCompletions, handleModels } from './openai.ts';
 import { handleResponses } from './responses.ts';
 import { ModelConfigStore } from './model-config-store.ts';
 import { checkRemoteEdit } from './remote-edits.ts';
+import { StatusFeed } from './status-feed.ts';
 import { chatWithTools } from './tool-loop.ts';
 import { findUnconfiguredModels } from './unconfigured-models.ts';
 import { getEngineFolders, type StrataqFolders } from './user-folders.ts';
@@ -61,15 +62,15 @@ export interface AppOptions extends NetworkOptions {
     /** Folder of the benchmark results (the checkout's `benchmarks`), served read-only at `/benchmarks/` for the
      *  benchmarks page; not served if absent. */
     benchmarksFolder?: string;
-    /** The tool server file: the MCP servers whose tools the Chat tab can use, in Claude Desktop's format. Default:
+    /** The tool server file: the MCP servers whose tools the Chat page can use, in Claude Desktop's format. Default:
      *  `mcp.json` in the user data folder. */
     mcpFile?: string;
     /** Enables server-side agent script execution and working-folder access (`--grant-agent-access`). */
     grantAgentAccess?: boolean;
 }
 
-/** Number of `STATS` lines kept for the Monitor tab's charts (one a second). */
-const STATS_HISTORY = 300;
+/** Number of engine statuses kept for the Activity page's charts (two a second). */
+const STATUS_HISTORY = 240;
 
 /** The refusal of the MCP routes for clients on other computers. */
 const MCP_ONLY_LOCAL = 'Tools from MCP servers can be used and set up only on the computer that runs Strataq.';
@@ -104,15 +105,16 @@ export class AppServer implements ChatHost {
     /** True once the reader declined the engine downloads that the page offers when it opens ("Not now"), so that
      *  the page does not ask again until the server starts again. */
     private isSetupDeclined = false;
-    /** The GPUs', disks', processors' and RAM's readings for the Monitor tab. */
+    /** The GPUs', disks', processors' and RAM's readings for the Activity page. */
     readonly hardware = new HardwareMonitor(() => this.findHardwareCommand());
     model?: LoadedModel;
-    private loading?: string;
-    private loadingStep?: string;
+    /** The load under way: the model configuration's name, what it does now and what cancels it. */
+    private loading?: { name: string; step?: string; abort: AbortController; done: Promise<void> };
     private modelError?: Problem;
     /** ServerStatus.finishedDownloads. */
     private finishedDownloads = 0;
-    private readonly statsHistory: EngineStats[] = [];
+    private readonly statusHistory: EngineStatus[] = [];
+    private readonly feed = new StatusFeed(() => this.getStatus(), () => this.statusHistory);
     private readonly router = new Router();
     private url = '';
     /** The server's own settings, read again whenever it decides where to listen. */
@@ -126,6 +128,7 @@ export class AppServer implements ChatHost {
         this.engineFolders = getEngineFolders(options.folders);
         this.downloads = new DownloadQueue(path.join(options.folders.appData, 'downloads.json'), () => {
             this.finishedDownloads++;
+            this.feed.push();
             // A download can supply a missing engine; unrelated load failures still need attention.
             if (this.modelError?.message.includes('not on this computer yet'))
                 this.modelError = undefined;
@@ -183,8 +186,8 @@ export class AppServer implements ChatHost {
 
     requireModel(): LoadedModel {
         if (!this.model?.engine.isRunning)
-            throw new HttpError(503, this.loading ? `The model "${this.loading}" is still loading.`
-                : 'No model is loaded. Open the Strataq page and load one on the Models tab.');
+            throw new HttpError(503, this.loading ? `The model "${this.loading.name}" is still loading.`
+                : 'No model is loaded. Open the Strataq page and load one on the Models page.');
         return this.model;
     }
 
@@ -195,15 +198,22 @@ export class AppServer implements ChatHost {
     /** Loads the model named by a configuration, unloading the current one first. */
     async load(name: string) {
         if (this.loading)
-            throw new HttpError(409, `"${this.loading}" is loading; wait for it to finish.`);
-        this.loading = name;
+            throw new HttpError(409, `"${this.loading.name}" is loading; wait for it to finish, or cancel it.`);
+        const abort = new AbortController();
+        let finish!: () => void;
+        const done = new Promise<void>(resolve => finish = resolve);
+        const loading: AppServer['loading'] = this.loading = { name, abort, done };
         this.modelError = undefined;
+        this.feed.push();
         try {
             const entry = await this.configs.get(name);
-            await this.unload();
-            const model = this.model = await LoadedModel.load(entry, this.options.folders.logs, this.engineFolders,
-                line => this.loadingStep = line);
-            this.statsHistory.length = 0;
+            await this.unloadModel();
+            const model = await LoadedModel.load(entry, this.options.folders.logs, this.engineFolders, step => {
+                loading.step = step;
+                this.feed.push();
+            }, abort.signal);
+            this.model = model;
+            this.statusHistory.length = 0;
             model.engine.once('exit', () => {
                 if (this.model !== model)
                     return;
@@ -211,22 +221,39 @@ export class AppServer implements ChatHost {
                 void model.unload().catch(error => console.error('[strataq] Could not close the model:', error));
                 const stop = model.engine.describeStop('The engine stopped by itself');
                 this.modelError = { ...stop, message: `${stop.message} Its log is in ${this.options.folders.logs}.` };
+                this.feed.push();
             });
-            model.engine.on('stats', (s: EngineStats) => {
-                this.statsHistory.push(s);
-                if (this.statsHistory.length > STATS_HISTORY)
-                    this.statsHistory.shift();
+            model.engine.on('status', (status: EngineStatus) => {
+                this.statusHistory.push(status);
+                if (this.statusHistory.length > STATUS_HISTORY)
+                    this.statusHistory.shift();
+                this.feed.push();
             });
         } catch (e) {
+            if (abort.signal.aborted)
+                throw new HttpError(409, `Loading "${name}" was cancelled.`);
             const problem = getProblem(e);
             this.modelError = { ...problem, message: `The model could not be loaded: ${problem.message}` };
             throw e;
         } finally {
-            this.loading = this.loadingStep = undefined;
+            this.loading = undefined;
+            finish();
+            this.feed.push();
         }
     }
 
+    /** Unloads the model, or cancels its load; resolves once its engine has ended. */
     async unload() {
+        if (this.loading) {
+            this.loading.abort.abort(new Error('cancelled'));
+            this.feed.push();
+            await this.loading.done;
+        }
+        await this.unloadModel();
+        this.feed.push();
+    }
+
+    private async unloadModel() {
         const model = this.model;
         this.model = undefined;
         await model?.unload();
@@ -235,6 +262,7 @@ export class AppServer implements ChatHost {
     /** Unloads the model and ends the MCP servers and the hardware readers, before the server exits. */
     async close() {
         this.hardware.stop();
+        this.feed.close();
         await Promise.all([this.downloads.close(), this.unload(), this.mcp.close()]);
     }
 
@@ -243,12 +271,12 @@ export class AppServer implements ChatHost {
         return {
             model: m && {
                 config: m.entry.name, modelName: m.modelName, family: m.family, maxContext: m.engine.maxContext,
-                info: m.engine.info, caps: [...m.engine.caps], picturesOff: m.picturesOff,
-                engineStatus: m.engine.status,
+                info: m.engine.info, picturesOff: m.picturesOff, engine: m.engine.status,
             },
-            loading: this.loading, loadingStep: this.loadingStep, modelError: this.modelError ?? m?.engine.problem,
+            loading: this.loading?.name, loadingStep: this.loading?.step,
+            isCancelling: this.loading?.abort.signal.aborted, modelError: this.modelError ?? m?.engine.problem,
             finishedDownloads: this.finishedDownloads, active: this.monitor.getActive(),
-            stats: m?.engine.stats, apiBase: `${this.url}/v1`,
+            apiBase: `${this.url}/v1`,
             agentAccess: !!this.options.grantAgentAccess,
             workFolder: this.options.grantAgentAccess ? this.options.folders.work : undefined,
         };
@@ -309,6 +337,7 @@ export class AppServer implements ChatHost {
         addAgentRoutes(r, this.mcp, !!this.options.grantAgentAccess, requireLocalHost, this.options.folders.work);
 
         r.add('GET', '/api/status', (_, res) => sendJson(res, 200, this.getStatus()));
+        r.add('GET', '/api/events', (_, res) => this.feed.add(res));
         r.add('GET', '/api/network', (req, res) =>
             sendJson(res, 200, this.getNetworkInfo(isFromThisComputer(req.socket.remoteAddress))));
         r.add('PUT', '/api/network', async (req, res) => {
@@ -341,8 +370,6 @@ export class AppServer implements ChatHost {
             sendJson(res, 200, this.getStatus());
         });
         r.add('POST', '/api/unload', async (_, res) => {
-            if (this.loading)
-                throw new HttpError(409, 'Wait for the model to finish loading before unloading it.');
             await this.unload();
             sendJson(res, 200, this.getStatus());
         });
@@ -450,7 +477,6 @@ export class AppServer implements ChatHost {
             }
             sendJson(res, 200, await addSystemSizes(report));
         });
-        r.add('GET', '/api/stats', (_, res) => sendJson(res, 200, this.statsHistory));
         r.add('GET', '/api/hardware', (req, res) => {
             // (the readings start strataq-util)
             requireLocal(req, 'The hardware readings are shown only on the computer that runs Strataq.');
@@ -464,11 +490,14 @@ export class AppServer implements ChatHost {
                 throw new HttpError(404, 'That request is no longer kept.');
             sendJson(res, 200, record);
         });
-        r.add('GET', '/api/context', async (_, res) =>
-            sendJson(res, 200, await this.requireModel().engine.listConversations()));
+        r.add('POST', '/api/requests/:id/cancel', (_, res, p) => {
+            if (!this.monitor.cancel(p.id))
+                throw new HttpError(404, 'That request is no longer kept.');
+            sendJson(res, 200, {});
+        });
         r.add('GET', '/api/context/:id', async (_, res, p) => {
             const model = this.requireModel();
-            const tokens = (await model.engine.getContextWindows([p.id])).get(p.id);
+            const tokens = await model.engine.getContext(p.id);
             if (!tokens)
                 throw new HttpError(404, 'The engine no longer holds that conversation.');
             sendJson(res, 200, { id: p.id, tokens, text: model.tokenizer.decode(tokens),
@@ -491,7 +520,7 @@ export class AppServer implements ChatHost {
         return titles.join(' and ');
     }
 
-    /** Gets what the Download tab shows: the catalog, the downloads, where they go and the computer's memory. */
+    /** Gets what the Get models page shows: the catalog, the downloads, where they go and the computer's memory. */
     private async getDownloadsOverview(): Promise<DownloadsOverview> {
         return { catalog: await readCatalog(CATALOG_FILE), downloads: this.downloads.getStates(),
             modelsFolder: this.options.folders.models, ramGB: os.totalmem() / 1e9,

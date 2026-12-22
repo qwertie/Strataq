@@ -2,6 +2,7 @@
 // Prefill::Impl, the state of one stage's prompt path.
 #pragma once
 
+#include "strata/base/gpu/stream_pacer.hpp"
 #include "strata/base/gpu/managed_memory.hpp"
 #include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
@@ -621,6 +622,9 @@ inline constexpr int64_t kLmDefaultOnTokens = 32768;
 }  // namespace detail
 using namespace detail;
 
+/// The fewest tokens of a chunk whose layers are worth pacing (StreamPacer): fewer take a fraction of a second in all.
+inline constexpr int64_t kPacedTokens = 1024;
+
 struct Prefill::Impl {
     const core::WeightTable* wt = nullptr;
     const core::ModelGeometry* g = nullptr;
@@ -632,6 +636,7 @@ struct Prefill::Impl {
     int64_t T = 0, T_max = 0;
     bool borrowed = false, borrow_spill = false;
     cudaStream_t cs = nullptr, copy = nullptr;
+    gpu::StreamPacer pacer;   // on cs, in chunks of at least kPacedTokens
     Gemm gemm;
     std::vector<void*> owned;
     // chunk buffers

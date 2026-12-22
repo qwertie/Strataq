@@ -11,7 +11,7 @@ changed while they run, and the record of the steps that built them. It is built
 
 ## What the user gets
 
-A panel in the page's Monitor tab shows, for each memory, what it holds now, and lets the user move the boundaries
+A panel on the app's Tuning page shows, for each memory, what it holds now, and lets the user move the boundaries
 while the model runs:
 
 ```
@@ -326,16 +326,19 @@ The boundaries between a bar's segments can be dragged (step M6).
 
 - While dragging, the bar shows the new boundary and its numbers, and nothing is sent to the engine. The change is
   sent (`CHANGE_SETTINGS`) only when the mouse button is released; Escape cancels; arrow keys move a divider and
-  Enter applies (`app/src/ui/tabs/monitor/MemoryBars.tsx`). Only the engine refuses a size: the panel sends it even
+  Enter applies (`app/src/ui/pages/tuning/MemoryBars.tsx`). Only the engine refuses a size: the panel sends it even
   when it shows red (owner, 2026-11-21).
 - How a GPU pool grows on a PC whose graphics memory is the system RAM, and the question the panel then asks about
   shared memory:
   [ENGINE_NOTES_SETTINGS.md](ENGINE_NOTES_SETTINGS.md#how-a-gpu-pool-grows-on-a-strix-halo-under-windows).
   GPU pools ignore Windows' commit charge; only the RAM pool is capped by free commit (owner, 2026-11-22).
 - The other live settings are a form that stages edits until **Apply** or **Apply and save as default**
-  (`app/src/ui/tabs/settings/LiveSettings.tsx`).
+  (`app/src/ui/pages/tuning/LiveSettings.tsx`).
 
 ## The protocol
+
+(The protocol has since changed: `GET_MEMORY_USE` is now `memory`, `CHANGE_SETTINGS` is `set`, and SAVE and RESTORE
+are gone; see [protocol.md](contracts/protocol.md).)
 
 `GET_MEMORY_USE` reports every pool and the live settings; `CHANGE_SETTINGS <name>=<value> [...]` changes settings
 by their names in the settings list and answers with the new report or `ERR <why>` (for example "the biggest active
@@ -354,7 +357,7 @@ conversation needs 3.1 GiB"). Both are in [contracts/memory.md](contracts/memory
 | Qwen3.8 rows with parent table, its regions, its drafter | `engine/src/models/qwen38/` |
 | DeepSeek's rows with parent table, its regions, its drafter | `engine/src/models/deepseekv41/` |
 | `/api/memory`, saving defaults | `app/src/server/`, `app/src/engine/memory-report.ts` |
-| The panel | `app/src/ui/tabs/monitor/`, `app/src/ui/tabs/settings/` |
+| The panel | `app/src/ui/pages/tuning/` |
 
 ## Steps
 
@@ -363,7 +366,7 @@ Where these rows leave a check to "the NVIDIA session", it still has to be run o
 | Step | Work | Checked by |
 |---|---|---|
 | M0 | `GET_MEMORY_USE` in the three existing engines (read-only), the server's memory endpoint (then `/v1/memory`), the panel without controls | the panel matches the engines' own numbers on Qwen3.8, Qwen3.6, DeepSeek. Done: `dffd3a25` |
-| M0b | The desktop app shows the same panel | the app and the web page draw the same bars. Done in the old Python server and Electron app (`memory-panel.js`); in Strataq the desktop window shows the server's own page, so there is one panel (`app/src/ui/tabs/monitor/MemoryBars.tsx`) |
+| M0b | The desktop app shows the same panel | the app and the web page draw the same bars. Done in the old Python server and Electron app (`memory-panel.js`); in Strataq the desktop window shows the server's own page, so there is one panel (`app/src/ui/pages/tuning/MemoryBars.tsx`) |
 | M1 | The page pool and page lists: chunks, growing and shrinking, experts and conversations trading pages, with unit tests (CPU). Done: `engine/src/common/state/page_pool.cpp` | unit tests: allocation, growth, emptying a chunk, a full pool, no thrashing (`page_pool_test`) |
 | M2a | The pool holds Qwen3.8's state: fixed regions in consecutive pages (its GDN state is 112 MiB), truncation, `describe_conversation`. Done: `45eb5a07` | unit tests |
 | M2b | Qwen3.8's attention kernels read K/V and the indexer keys from pool pages: a page stride per array (today one row index serves four packed arrays), in the decode, prompt, append and gather kernels. Done: `c4d1578a` (NVIDIA-only variants compiled, not run: run `kv_units_parity` on an NVIDIA PC) | a parity test (pool layout bit-identical to today's layout); the old engine's tokens and speed unchanged |

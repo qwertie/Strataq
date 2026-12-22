@@ -135,6 +135,7 @@ PagedEngine::~PagedEngine() {
     ram_.set_before_reuse(nullptr);
     ram_.set_gpu_residency(nullptr);
     model_.set_expert_room(nullptr);
+    protocol_.set_hooks({});
     for (const Paused& p : paused_)
         drop_pages(p);
 }
@@ -212,60 +213,41 @@ int PagedEngine::serve() {
     }
     if (!steer_drafter(-1))
         return 1;
-    model_.print_info(get_most_concurrent(), step_.settings.lookahead > 0 ?
-                         std::min(step_.settings.rows, step_.settings.lookahead + 1) : 0);
-    print_response("INFO concurrent=%d\n", settings_.step.concurrent);
-    print_response("INFO vram_conversations=%lld\n", (long long) settings_.vram_conversations);
-    print_response("INFO conversation_idle_seconds=%lld\n", (long long) settings_.conversation_idle_seconds);
-    print_response("INFO save_on_shutdown=%d\n", settings_.save_on_shutdown ? 1 : 0);
-    print_response("INFO tokens_max=%lld\n", (long long) settings_.tokens_max);
-    print_response("INFO context_capacity=%lld\n", (long long) facts_.context);
+    Json info = Json::object();
+    model_.describe(info);
+    info.add("spec", step_.settings.lookahead > 0 ?
+                         std::min(step_.settings.rows, step_.settings.lookahead + 1) : 0)
+        .add("slots", get_most_concurrent())
+        .add("concurrent", settings_.step.concurrent)
+        .add("vram_conversations", settings_.vram_conversations)
+        .add("save_on_shutdown", settings_.save_on_shutdown)
+        .add("tokens_max", settings_.tokens_max)
+        .add("context_capacity", facts_.context);
     if (settings_.batch_groups != 1) {
-        print_response("INFO batch_groups=%d\n", step_.settings.groups);
+        info.add("batch_groups", step_.settings.groups);
         if (step_.settings.groups == 1)
             say("--batch-groups %lld: one group (needs stage launch/poll support and a divisor of live concurrency)\n",
                 (long long) settings_.batch_groups);
     }
-    print_response("INFO request_capacity=%d request_queue=1\n", get_most_concurrent());
-    print_response(
-        "READY %lld stop conversations memory preempt settings requests\n", (long long) settings_.conversation_context);
-    live_stats_ = std::jthread([this](std::stop_token stop) { send_live_stats(stop); });
+    protocol_.set_doing("");
+    publish_report();
+    protocol_.set_hooks({[this](Json& status) { add_totals(status); },
+                         [this](const Command& query) { return answer_from_published(query); }});
+    protocol_.write_line("ready", Json::object().add("maxContext", settings_.conversation_context).add("info", info));
+    protocol_.start_input();
     start_fill_experts_ = std::max<uint64_t>(count_fill_experts(), 1);
-    say_fill_status(false);
-    strata::serve::EngineHooks hooks;
-    hooks.before_line = [this](const std::string&) { return wait_model_state(); };
-    hooks.is_busy = [this] { return !pending_.empty() || is_decoding() || filling_since_.has_value(); };
-    hooks.step = [this] {
-        return fatal_error_.empty() && admit_pending_request() &&
-               (is_decoding() ? decode_step() : !filling_since_ || fill_experts());
-    };
-    hooks.list_conversations = [this] { return list_conversations(); };
-    hooks.describe_memory = [this] { return describe_memory(); };
-    hooks.change_settings = [this](const SettingValues& values, std::string& shortfall) {
-        return change_settings(values, shortfall);
-    };
-    strata::serve::Loop loop(input_, hooks);
-    command_loop_ = &loop;
-    std::string line;
-    while (loop.next(line)) {
-        if (line == "QUIT") break;
-        if (line.rfind("RUN ", 0) == 0 || line.rfind("RUNI ", 0) == 0) {
-            if (!serve_request(line)) return 1;
-            continue;
-        }
-        if (line.rfind("SAVE ", 0) == 0 || line.rfind("RESTORE ", 0) == 0) {
-            run_session_command(line);
-            continue;
-        }
-        if (line.rfind("EXPERT_RECORD ", 0) == 0 || line.rfind("EXPERT_PLACE ", 0) == 0) {
-            run_expert_command(line);
-            continue;
-        }
-        print_response("ERR %s does not take %s\n", facts_.name.c_str(), line.substr(0, line.find(' ')).c_str());
+    say_fill_status();
+    for (Command command;;) {
+        const bool is_busy = !pending_.empty() || is_decoding() || filling_since_.has_value();
+        if (!(is_busy ? protocol_.try_next(command) : protocol_.next(command))) {
+            if (protocol_.is_ending() && pending_.empty() && !is_decoding())   // (the requests' steps end them)
+                break;
+            if (!run_step())
+                return 1;
+        } else if (!wait_model_state() || !run_command(command))
+            return 1;
     }
-    command_loop_ = nullptr;
-    if (loop.is_failed())
-        return 1;
+    protocol_.set_doing(settings_.save_on_shutdown ? "Saving the conversations" : "");
     add_routed_since_seen();
     if (settings_.save_on_shutdown)
         save_conversations_for_restart();
@@ -273,83 +255,91 @@ int PagedEngine::serve() {
 }
 
 
-bool PagedEngine::serve_request(const std::string& line, bool admit) {
-    strata::serve::RequestLine req;
+bool PagedEngine::run_step() {
+    return fatal_error_.empty() && admit_pending_request() &&
+           (is_decoding() ? decode_step() : !filling_since_ || fill_experts());
+}
+
+bool PagedEngine::run_command(Command& command) {
+    if (command.name == "generate")
+        return serve_request(command);
+    if (command.is_query()) {
+        publish_report();
+        protocol_.answer_queries();
+    } else if (command.name == "set") {
+        std::string shortfall;
+        const std::string why = command.args.empty() ? "set names no setting"
+                                                     : change_settings(command.args, shortfall);
+        if (!why.empty()) {
+            protocol_.refuse(command.id, why);
+            return true;
+        }
+        publish_report(shortfall);
+        protocol_.write_event(command.id, *answer_from_published({"memory"}));
+        publish_report();   // (the shortfall belongs to this answer only)
+    } else if (command.name == "record_experts" || command.name == "place_experts") {
+        run_expert_command(command);
+    } else
+        protocol_.refuse(command.id, facts_.name + " has no command " + command.name);
+    return true;
+}
+
+bool PagedEngine::serve_request(Command& command, bool admit) {
     strata::serve::Sampling smp = facts_.sampling;
     std::vector<int64_t> ids;
     std::string err;
-    if (!strata::serve::parse_request_line(line, req) || req.request_id.empty()) {
-        print_response("ERR malformed RUN request\n");
-        return true;
-    }
-    const strata::serve::RequestOutput output(req.request_id);
-    if (std::any_of(held_.begin(), held_.end(), [&](const auto& h) {
-            return h->decoding && h->request_id == req.request_id;
-        }) || std::any_of(pending_.begin(), pending_.end(), [&](const PendingRequest& request) {
-            return request.id == req.request_id;
-        })) {
-        input_.finish_request(req.request_id);
-        print_response("ERR duplicate request identity\n");
-        return true;
-    }
-    struct Admission {
-        Input& input;
-        const std::string& id;
-        bool retained = false;
-        ~Admission() {
-            if (!retained)
-                input.finish_request(id);
-        }
-    } admission{input_, req.request_id};
-    if (req.max_new < 1 || !parse_i64_list(req.ids.c_str(), ids, err)) {
-        print_response("ERR malformed RUN request\n");
+    const std::string id = command.id;
+    const std::string* const tokens = command.find("tokens");
+    const std::string* const most = command.find("max_new");
+    const int64_t max_new = most ? std::atoll(most->c_str()) : 0;
+    if (max_new < 1 || !tokens || !parse_i64_list(tokens->c_str(), ids, err)) {
+        protocol_.refuse(id, "generate takes max_new=<1 or more> and tokens=<id,id,...>" +
+                                 (err.empty() ? "" : ": " + err));
         return true;
     }
     int64_t priority = 0;
     strata::serve::LogprobRequest logprobs;
     strata::serve::RestorePointRequest restore;
     std::vector<int64_t> forced;
-    for (const auto& [key, value] : req.keys)
+    for (const auto& [key, value] : command.args)
         if (key == "priority")
             priority = std::atoll(value.c_str());
         else if (key == "force") {
             if (!parse_i64_list(value.c_str(), forced, err)) {
-                print_response("ERR malformed force= list: %s\n", err.c_str());
+                protocol_.refuse(id, "malformed force= list: " + err);
                 return true;
             }
         } else if (!strata::serve::read_logprob_key(key, value, logprobs) &&
                  !strata::serve::read_restore_point_key(key, value, restore))
             (void) strata::serve::read_sampling_key(key, value, smp);   // the other engines' keys are not this one's
     const int64_t n = (int64_t) ids.size();
-    if (input_.is_cancel_requested(req.request_id)) {
-        print_response("DONE 0 %lld 0 0 cancel\n", (long long) n);
+    if (protocol_.should_stop(id)) {
+        finish_request(id, {.prompt = n, .finish = "cancel"});
         return true;
     }
     if (n >= settings_.conversation_context) {
-        print_response("ERR the prompt (%lld tokens) does not fit the per-conversation limit (%lld)\n",
-                                      (long long) n, (long long) settings_.conversation_context);
+        protocol_.refuse(id, "the prompt (" + std::to_string(n) + " tokens) does not fit the per-conversation limit (" +
+                                 std::to_string(settings_.conversation_context) + ")");
         return true;
     }
     if (n >= settings_.tokens_max) {
-        print_response("ERR the prompt (%lld tokens) does not fit the shared GPU token budget (%lld)\n",
-                    (long long) n, (long long) settings_.tokens_max);
+        protocol_.refuse(id, "the prompt (" + std::to_string(n) + " tokens) does not fit the shared GPU token " +
+                                 "budget (" + std::to_string(settings_.tokens_max) + ")");
         return true;
     }
-    if (!admit || !can_admit_conversation(n, priority)) {
-        pending_.push_back({line, req.request_id, priority, n});
-        admission.retained = true;
+    const auto queue = [&] {
+        pending_.push_back({std::move(command), priority, n});
         return true;
-    }
+    };
+    if (!admit || !can_admit_conversation(n, priority))
+        return queue();
     size_t target = 0;
     while (target < at_.size() && get_held(target).decoding)
         ++target;
     if (target == at_.size() && at_.size() >= (size_t) get_most_concurrent()) {
         Held* victim = find_decoding_victim(nullptr, priority);
-        if (!victim) {
-            pending_.push_back({line, req.request_id, priority, n});
-            admission.retained = true;
-            return true;
-        }
+        if (!victim)
+            return queue();
         target = (size_t) victim->position;
         end_preempted(target);
     }
@@ -357,24 +347,26 @@ bool PagedEngine::serve_request(const std::string& line, bool admit) {
         print_error_or_exit(err);
         return false;
     }
-    print_response("STARTED\n");
-    ImageKeys images;
-    if (!model_.prepare_images(req, ids, images, err)) {
-        print_error_or_exit(err);
+    const auto refuse = [&] {   // (the engine stays up)
+        exit_if_gpu_fatal(err);
+        protocol_.refuse(id, err);
         return true;
-    }
-    input_.clear_stop();   // a STOP between requests is stale
+    };
+    protocol_.set_reading(id, 0, n, 0);
+    ImageKeys images;
+    if (!model_.prepare_images(command, ids, images, err))
+        return refuse();
     const Clock::time_point t0 = Clock::now();
     const auto policy = find_draft_policy(ids, images);
     const int64_t resume = take_conversation(target, ids, images, priority, forced.empty());
     Held& h = get_held(target);
-    h.request_id = req.request_id;
+    h.request_id = id;
     const int session = h.session;
     h.used = ++requests_;
     h.dec = strata::spec::Decoding{};
     h.dec.priority = priority;
     h.dec.draft_limits = draft_limits_;
-    for (const auto& [key, value] : req.keys) {
+    for (const auto& [key, value] : command.args) {
         const float floor = std::strtof(value.c_str(), nullptr);
         if (key == "spec")
             h.dec.draft_enabled = std::atoi(value.c_str()) != 0;
@@ -387,30 +379,24 @@ bool PagedEngine::serve_request(const std::string& line, bool admit) {
     }
     if (facts_.has_drafter)
         model_.forget_drafts(session);
-    if (!h.has_pages() && !init_pages(h, err, priority)) {
-        print_error_or_exit(err);
-        return true;
-    }
+    if (!h.has_pages() && !init_pages(h, err, priority))
+        return refuse();
     if (resume == 0)
         (void) go_back(h, 0);
     h.policy = policy;
-    print_response("RESUME %lld\n", (long long) resume);
+    protocol_.set_reading(id, resume, n, resume);
     h.images = std::move(images);
     model_.attach_images(h.parts);
-    model_.start_request(session, {smp, req.keys, restore.get_shared()});
+    model_.start_request(session, {smp, command.args, restore.get_shared()});
     h.dec.forced.assign(forced.begin(), forced.end());
     model_.logprobs[(size_t) session].start(std::move(logprobs), n - 1, h.dec.forced);
     const char* finish = "length";
     int64_t read_to = resume;   // the prompt tokens the session holds
-    if (!make_room(h, n - 1, err, priority)) {   // refused: the engine stays up
-        print_error_or_exit(err);
-        return true;
-    }
+    if (!make_room(h, n - 1, err, priority))
+        return refuse();
     const PromptLoan loan{*this};
-    if (n - 1 > resume && !lend_prompt_buffers(n - 1 - resume, err)) {   // refused: the engine stays up
-        print_error_or_exit(err);
-        return true;
-    }
+    if (n - 1 > resume && !lend_prompt_buffers(n - 1 - resume, err))
+        return refuse();
     if (n - 1 > resume) {
         bool fatal = false;
         int64_t tail = -1;
@@ -419,12 +405,12 @@ bool PagedEngine::serve_request(const std::string& line, bool admit) {
         const bool ok = read_prompt(h, ids, resume, n - 1, cuts, tail, t0, read_to, fatal, err);
         if (fatal)
             return false;
-        if (!ok && err != "cancelled" && err != "settings pending") {
+        if (!ok && err != kCancelled && err != kSettingsWait) {
             print_error_or_exit(err);
             return false;
         }
         if (!ok)
-            finish = err == "settings pending" ? "preempted" : "cancel";
+            finish = err == kSettingsWait ? "preempted" : "cancel";
     }
     h.live.assign(ids.begin(), ids.begin() + read_to);
     if (h.gpu_tokens.get_used() > (uint64_t) read_to)
@@ -432,14 +418,13 @@ bool PagedEngine::serve_request(const std::string& line, bool admit) {
             part->truncate(read_to);
     h.gpu_tokens.shrink_to((uint64_t) read_to);
     const double prompt_ms = get_ms_since(t0);
-    print_response("REUSED %lld\n", (long long) resume);
     const Clock::time_point d0 = Clock::now();
     h.t0 = d0;
     if (read_to == n - 1 && std::string_view(finish) == "length") {
         h.dec.session = session;
         h.dec.next = (int32_t) ids[(size_t) (n - 1)];
         h.dec.pos = n - 1;
-        h.dec.max_new = std::min<int64_t>(req.max_new, settings_.conversation_context - n);
+        h.dec.max_new = std::min<int64_t>(max_new, settings_.conversation_context - n);
         // Mixed sampled windows need per-row proposal distributions before lookup can be enabled.
         const bool lookup = smp.temperature <= 0.0f;
         // Auto may load the model drafter during this request; its proposal callback checks whether it is loaded.
@@ -466,9 +451,10 @@ bool PagedEngine::serve_request(const std::string& line, bool admit) {
     h.resumed = resume;
     h.prompt_read = std::max<int64_t>(read_to - resume, 0);
     h.prompt_ms = prompt_ms;
-    if (!h.decoding)
+    if (h.decoding)
+        protocol_.set_generating(id);
+    else
         finish_request(h, finish);
-    admission.retained = h.decoding;
     return true;
 }
 
@@ -476,7 +462,7 @@ bool PagedEngine::admit_pending_request() {
     if (pending_.empty())
         return true;
     auto request = std::find_if(pending_.begin(), pending_.end(), [&](const PendingRequest& pending) {
-        return input_.is_cancel_requested(pending.id);
+        return protocol_.should_stop(pending.command.id);
     });
     if (request == pending_.end())
         request = std::max_element(pending_.begin(), pending_.end(), [](const auto& a, const auto& b) {
@@ -484,14 +470,14 @@ bool PagedEngine::admit_pending_request() {
         });
     const bool invalid = request->prompt_tokens >= settings_.conversation_context ||
                          request->prompt_tokens >= settings_.tokens_max;
-    if (!input_.is_cancel_requested(request->id) && !invalid &&
+    if (!protocol_.should_stop(request->command.id) && !invalid &&
         !can_admit_conversation(request->prompt_tokens, request->priority))
         return true;
     if (!wait_model_state())
         return false;
-    std::string line = std::move(request->line);
+    Command command = std::move(request->command);
     pending_.erase(request);
-    return serve_request(line, true);
+    return serve_request(command, true);
 }
 
 bool PagedEngine::create_conversation(std::string& err) {
@@ -510,12 +496,16 @@ bool PagedEngine::create_conversation(std::string& err) {
 }
 
 void PagedEngine::finish_request(Held& h, const char* finish) {
-    const strata::serve::RequestOutput output(h.request_id);
-    input_.finish_request(h.request_id);
-    model_.print_done({h.dec.produced, h.prompt_tokens, h.resumed, h.prompt_read, h.prompt_ms,
-                       get_ms_since(h.t0), finish, h.dec.guessed, h.dec.guessed_right});
     h.decoding = false;
+    finish_request(h.request_id, {h.dec.produced, h.prompt_tokens, h.resumed, h.prompt_ms, get_ms_since(h.t0), finish,
+                                  h.dec.guessed, h.dec.guessed_right});
     model_.end_request();
+}
+
+void PagedEngine::finish_request(const std::string& id, const RequestDone& done) {
+    protocol_.finish(id, Json::object().add("produced", done.produced).add("promptTokens", done.prompt)
+        .add("promptMs", done.prompt_ms).add("decodeMs", done.decode_ms).add("finish", done.finish)
+        .add("reused", done.resumed).add("draftsAccepted", done.guessed_right).add("draftsOffered", done.guessed));
 }
 
 std::vector<strata::core::MarkAt> PagedEngine::plan_restore_points(const strata::serve::RestorePointRequest& asked,
@@ -550,41 +540,41 @@ bool PagedEngine::read_prompt(Held& h, const std::vector<int64_t>& ids, int64_t 
                               int64_t& read_to, bool& fatal, std::string& err) {
     reading_ = &h;
     h.live.assign(ids.begin(), ids.begin() + from);
-    double decode_ms = 0;                       // the turns given to decoding conversations since t0
-    PromptProgress progress{from, Clock::now()};
+    int64_t run_start = from, run_tokens = 0;   // the model's current read
+    int64_t counted_to = from;                  // the position the totals and the status line have (an estimate)
+    Clock::time_point counted_at = Clock::now();
     PagedModel::PromptControl control;
-    control.progress = [&](int64_t pos) {
-        const double ms = get_ms_since(t0), reading_ms = ms - decode_ms;
-        print_response("PP %lld %lld %.0f %.1f\n", (long long) pos, (long long) ids.size(), ms,
-                       reading_ms > 0 ? 1000.0 * (double) (pos - from) / reading_ms : 0.0);
+    control.on_progress = [&](int64_t pos) {
+        const Clock::time_point now = Clock::now();
+        totals_.prompt_us += std::chrono::duration_cast<std::chrono::microseconds>(now - counted_at).count();
+        totals_.prompt_tokens += std::max<int64_t>(pos - counted_to, 0);
+        counted_at = now;
+        counted_to = std::max(counted_to, pos);
+        protocol_.set_reading(h.request_id, counted_to, (int64_t) ids.size(), from);
         strata::core::progress_beat();
-    };
-    const auto report = [&](int64_t pos, Clock::time_point now) {
-        totals_.prompt_us += std::chrono::duration_cast<std::chrono::microseconds>(now - progress.counted).count();
-        totals_.prompt_tokens += progress.advance(pos, now);
-        control.progress(progress.position);
-        if (command_loop_)
-            command_loop_->poll_inspections();
-    };
-    control.on_layer = [&](int64_t pos) {
-        const auto now = Clock::now();
-        if (progress.is_due(now))
-            report(pos, now);
     };
     control.on_chunk = [&](int64_t pos0, int64_t T, std::string& e) -> bool {
         read_to = pos0 + T;
         h.live.insert(h.live.end(), ids.begin() + h.live.size(), ids.begin() + read_to);
         h.last_tokens_at = (uint64_t) std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
-        report(read_to, Clock::now());
-        if (input_.is_stop_requested() || input_.is_cancel_requested(h.request_id))
-            e = "cancelled";
-        else if (input_.has_pending_settings())
-            e = "settings pending";
+        control.on_progress(read_to);
+        publish_report_if_old();
+        if (protocol_.should_stop(h.request_id))
+            e = kCancelled;
+        else if (protocol_.is_waiting("set"))
+            e = kSettingsWait;
         else
             return true;
         return false;
     };
-    control.should_stop = [&] { return input_.is_stop_requested(); };
+    bool gives_way = false;   // the model's read was given up for a settings change
+    control.should_stop = [&] {
+        // (past its half, a read is finished first: that takes less time than reading it again)
+        gives_way = gives_way || (facts_.keeps_read_start && counted_to - run_start < run_tokens / 2 &&
+                                  protocol_.is_waiting("set"));
+        return gives_way || protocol_.should_stop(h.request_id);
+    };
+    publish_report_if_old();
     const int64_t piece = std::max<int64_t>(model_.get_prompt_chunk(to - from, !is_decoding()), 1);
     size_t next_cut = 0;
     int64_t grid = from;   // where the read's chunks are counted from: only a point it was asked for restarts them
@@ -598,8 +588,9 @@ bool PagedEngine::read_prompt(Held& h, const std::vector<int64_t>& ids, int64_t 
     if (!cuts.empty() && cuts[0].pos == from)   // (the state as it is)
         ok = keep_next_cut();
     Clock::time_point turn = Clock::now();
-    const auto should_yield = [&] {
-        return get_ms_since(turn) >= (double) settings_.prompt_turn_ms && is_decoding() && can_decode_while_reading();
+    const std::function<bool()> should_yield = [&] {
+        return protocol_.is_waiting("set") || (get_ms_since(turn) >= (double) settings_.prompt_turn_ms &&
+                                               is_decoding() && can_decode_while_reading());
     };
     double read_ms[2] = {0, 0};   // the model's reads before `tail` and from it
     bool measure_tail = has_read_prompt_ && tail > from && tail < to;
@@ -608,7 +599,9 @@ bool PagedEngine::read_prompt(Held& h, const std::vector<int64_t>& ids, int64_t 
         if (next_cut < cuts.size() && cuts[next_cut].pos < q + n)
             n = cuts[next_cut].pos - q;
         control.should_yield = settings_.decode_share_percent > 0 && is_decoding()
-                                   ? should_yield : std::function<bool()>{};
+                                   ? should_yield : [&] { return protocol_.is_waiting("set"); };
+        run_start = q;
+        run_tokens = n;
         ok = model_.wait_state(err) && (!publishes_each_step() || publish_residency(err));
         if (ok && filling_since_ && q + n < to) {
             // Expert refills can change the prompt's cache between the two measured runs.
@@ -620,6 +613,12 @@ bool PagedEngine::read_prompt(Held& h, const std::vector<int64_t>& ids, int64_t 
         ok = ok && model_.read_prompt(h.parts, ids, q, n, is_model_drafting(), control, took, err);
         if (!ok && took < 0)
             read_to = go_back(h, read_to);
+        if (!ok && gives_way && err == kCancelled && !protocol_.should_stop(h.request_id))
+            err = kSettingsWait;
+        if (ok && took < n && protocol_.is_waiting("set")) {
+            err = kSettingsWait;
+            ok = false;
+        }
         measure_tail = measure_tail && took == n;   // (a yield splits the measured runs)
         if (ok && measure_tail)
             ok = model_.wait_state(err);
@@ -638,8 +637,7 @@ bool PagedEngine::read_prompt(Held& h, const std::vector<int64_t>& ids, int64_t 
             fatal = !decode_step();
             ok = !fatal;
         }
-        decode_ms += get_ms_since(td);
-        turn = progress.counted = Clock::now();
+        turn = counted_at = Clock::now();
     }
     if (ok && measure_tail)
         tail_cost_.measure_tail(facts_.name.c_str(), read_ms[0], (size_t) (tail - from), read_ms[1],
@@ -672,7 +670,7 @@ bool PagedEngine::decode_step() {
         if (!victim)
             victim = find_decoding_victim();
         if (!victim) {
-            print_response("ERR the GPU conversation budget has no room for a decode step\n");
+            say("error: the GPU conversation budget has no room for a decode step\n");
             return false;
         }
         pause_for_capacity(*victim);
@@ -739,7 +737,6 @@ bool PagedEngine::decode_step() {
     totals_.guess_room += count_guesses(&strata::spec::Decoding::guess_room) - room_before;
     int64_t written = 0;
     for (Held* h : going) {
-        const strata::serve::RequestOutput output(h->request_id);
         strata::spec::Decoding& d = h->dec;
         written += (int64_t) d.emitted.size();
         if (d.planner)
@@ -748,10 +745,8 @@ bool PagedEngine::decode_step() {
         h->gpu_tokens.shrink_to(h->live.size());
         if (!d.fed.empty() || !d.emitted.empty())
             h->last_tokens_at = (uint64_t) std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
-        // the i-th token emitted follows the row at d.pos - emitted + i
-        for (size_t i = 0; i < d.emitted.size(); ++i)
-            print_response("T %d\n%s", (int) d.emitted[i], model_.logprobs[(size_t) h->session].take(
-                d.pos - (int64_t) d.emitted.size() + (int64_t) i).c_str());
+        if (!d.emitted.empty())
+            send_tokens(*h);
         if (d.finish == nullptr)
             continue;
         if (!wait_model_state())
@@ -782,7 +777,6 @@ bool PagedEngine::decode_step() {
         }
         finish_request(*h, d.finish);
     }
-    telemetry_.print_due(!is_decoding());
     strata::core::progress_beat();
     if (!steer_drafter(written))
         return false;
@@ -798,75 +792,110 @@ bool PagedEngine::decode_step() {
 void PagedEngine::poll_cancellations() {
     for (const auto& h : held_)
         if (h->decoding)
-            h->dec.stop |= input_.is_cancel_requested(h->request_id);
+            h->dec.stop |= protocol_.should_stop(h->request_id);
 }
 
 bool PagedEngine::is_decoding() const {
     return std::any_of(held_.begin(), held_.end(), [](const std::unique_ptr<Held>& h) { return h->decoding; });
 }
 
-std::vector<strata::core::HeldConversation> PagedEngine::list_conversations() const {
-    std::vector<strata::core::HeldConversation> list;
+std::vector<HeldConversation> PagedEngine::list_conversations() const {
+    std::vector<HeldConversation> list;
     for (size_t i = 0; i < at_.size(); ++i) {
-        const size_t place = i;
-        const Held& h = get_held(place);
+        const Held& h = get_held(i);
         if (h.live.empty() && !h.decoding && &h != reading_)
             continue;
-        strata::core::HeldConversation c;
-        c.id = "conversation" + std::to_string(h.session);
-        c.state = &h == reading_ ? "reading" : h.decoding ? "decoding" : h.live.empty() ? "empty" : "holding";
-        c.ids = h.live.data();
-        c.n = h.live.size();
-        c.capacity = (uint64_t) settings_.conversation_context;
-        c.bytes = c.used = h.get_bytes();
-        c.last_tokens_at = h.last_tokens_at;
-        list.push_back(c);
+        list.push_back({.id = h.get_id(),
+                        .state = &h == reading_ ? "reading" : h.decoding ? "decoding"
+                                 : h.live.empty() ? "empty" : "holding",
+                        .count = h.live.size(), .capacity = (uint64_t) settings_.conversation_context,
+                        .bytes = h.get_bytes(), .last_tokens_at = h.last_tokens_at});
     }
-    for (const Paused& p : paused_) {
-        strata::core::HeldConversation c;
-        c.id = "parked" + std::to_string(p.serial);
-        c.place = p.file.empty() ? "ram" : "disk";
-        c.state = "parked";
-        c.ids = p.head.live.data();
-        c.n = c.capacity = p.head.live.size();
-        c.bytes = c.used = p.bytes;
-        c.last_tokens_at = p.head.last_tokens_at;
-        list.push_back(c);
-    }
+    for (const Paused& p : paused_)
+        list.push_back({.id = p.get_id(), .place = p.file.empty() ? "ram" : "disk", .state = "parked",
+                        .count = p.head.live.size(), .capacity = p.head.live.size(), .bytes = p.bytes,
+                        .last_tokens_at = p.head.last_tokens_at});
     return list;
 }
 
-void PagedEngine::send_live_stats(std::stop_token stop) const {
-    const Clock::time_point t0 = Clock::now();
-    std::mutex mu;
-    std::condition_variable_any tick;
-    std::unique_lock lock(mu);
-    while (!tick.wait_for(lock, stop, std::chrono::seconds(1), [&] { return stop.stop_requested(); })) {
-        print_response("STATS {\"seconds\":%.3f,\"gpus\":[", get_ms_since(t0) / 1000.0);   // a line ends at its "\n"
-        bool first = true;
-        for (size_t k = 0; k < cards_.size(); ++k) {
-            if (std::any_of(cards_.begin(), cards_.begin() + k,
-                            [&](const PagedCard& c) { return c.dev == cards_[k].dev; }))
-                continue;
-            const strata::core::GpuTraffic t = strata::core::get_gpu_traffic(cards_[k].dev);
-            print_response("%s{\"id\":\"%s\",\"to_gpu\":%llu,\"from_gpu\":%llu,\"experts\":%llu}", first ? "" : ",",
-                           cards_[k].id.c_str(), (unsigned long long) t.to_gpu, (unsigned long long) t.from_gpu,
-                           (unsigned long long) t.experts);
-            first = false;
+std::vector<std::pair<std::string, const std::vector<int32_t>*>> PagedEngine::get_held_tokens() const {
+    std::vector<std::pair<std::string, const std::vector<int32_t>*>> held;
+    for (size_t i = 0; i < at_.size(); ++i)
+        held.emplace_back(get_held(i).get_id(), &get_held(i).live);
+    for (const Paused& p : paused_)
+        held.emplace_back(p.get_id(), &p.head.live);
+    return held;
+}
+
+void PagedEngine::send_tokens(Held& h) {
+    const strata::spec::Decoding& d = h.dec;
+    Json event = Json::object().add("tokens", Json::make_array(d.emitted));
+    if (RowLogprobs& noted = model_.logprobs[(size_t) h.session]; noted.are_wanted()) {
+        Json rows = Json::array(), hashes = Json::array();
+        const int64_t first = d.pos - (int64_t) d.emitted.size();   // (the first token follows the row there)
+        for (size_t i = 0; i < d.emitted.size(); ++i) {
+            const TokenLogprobs one = noted.take(first + (int64_t) i);
+            rows.add(one.row);
+            hashes.add(one.hash);
         }
-        const LiveTotals& t = totals_;
-        const strata::kernels::RoutingCounts r = strata::kernels::get_routing_counts();
-        print_response("],\"decode\":{\"steps\":%lld,\"rows\":%lld,\"conversations\":%lld,\"routed_rows\":%lld,"
-                       "\"routings\":%lld,\"experts\":%lld,\"cpu_experts\":%lld,\"guesses\":%lld,\"kept\":%lld,"
-                       "\"guess_room\":%lld},"
-                       "\"prefill\":{\"tokens\":%lld,\"ms\":%.3f}}\n",
-                       (long long) t.steps.load(), (long long) t.rows.load(), (long long) t.conversations.load(),
-                       (long long) t.rows.load(),   // routed_rows: for Monitors that know older engines
-                       (long long) r.routings, (long long) r.experts, (long long) t.cpu_experts.load(),
-                       (long long) t.guesses.load(), (long long) t.kept.load(), (long long) t.guess_room.load(),
-                       (long long) t.prompt_tokens.load(),
-                       (double) t.prompt_us.load() / 1000.0);
+        event.add("logprobs", rows);
+        if (!d.forced.empty())
+            event.add("hashes", hashes);
     }
+    protocol_.write_event(h.request_id, event);
+}
+
+void PagedEngine::publish_report(const std::string& shortfall) {
+    MemoryReport report = describe_memory();
+    report.shortfall = shortfall;
+    std::map<std::string, std::vector<int32_t>> tokens;
+    for (const auto& [id, held] : get_held_tokens())
+        tokens[id] = *held;
+    const std::string text = format_memory_report(std::move(report)).text();
+    const std::lock_guard lock(published_mutex_);
+    published_ = {text, std::move(tokens), Clock::now()};
+}
+
+void PagedEngine::publish_report_if_old() {
+    if (get_ms_since(published_.at) >= 500)   // (only this thread writes it)
+        publish_report();
+}
+
+std::optional<Json> PagedEngine::answer_from_published(const Command& query) const {
+    const std::lock_guard lock(published_mutex_);
+    Json answer = Json::object().add("ageMs", (int64_t) get_ms_since(published_.at));
+    if (query.name == "memory")
+        return answer.add("done", Json::raw(published_.report));
+    Json contexts = Json::object();
+    const std::string* const ids = query.find("conversations");
+    std::istringstream list(ids ? *ids : "");
+    for (std::string id; std::getline(list, id, ',');)
+        if (const auto found = published_.tokens.find(id); found != published_.tokens.end())
+            contexts.add(id, Json::make_array(found->second));
+        else
+            contexts.add(id, nullptr);
+    return answer.add("done", contexts);
+}
+
+void PagedEngine::add_totals(Json& status) const {
+    Json gpus = Json::array();
+    for (size_t k = 0; k < cards_.size(); ++k) {
+        if (std::any_of(cards_.begin(), cards_.begin() + k,
+                        [&](const PagedCard& c) { return c.dev == cards_[k].dev; }))
+            continue;
+        const strata::core::GpuTraffic t = strata::core::get_gpu_traffic(cards_[k].dev);
+        gpus.add(Json::object().add("id", cards_[k].id).add("to_gpu", t.to_gpu).add("from_gpu", t.from_gpu)
+            .add("experts", t.experts));
+    }
+    const LiveTotals& t = totals_;
+    const strata::kernels::RoutingCounts r = strata::kernels::get_routing_counts();
+    status.add("gpus", gpus)
+        .add("decode", Json::object().add("steps", t.steps.load()).add("rows", t.rows.load())
+            .add("conversations", t.conversations.load()).add("routings", r.routings).add("experts", r.experts)
+            .add("cpu_experts", t.cpu_experts.load()).add("guesses", t.guesses.load()).add("kept", t.kept.load())
+            .add("guess_room", t.guess_room.load()))
+        .add("prefill", Json::object().add("tokens", t.prompt_tokens.load())
+            .add("ms", (double) t.prompt_us.load() / 1000.0));
 }
 
 
@@ -889,11 +918,7 @@ strata::spec::StepModel PagedEngine::get_step_model() {
         for (const auto& row : rows)
             histories.push_back(&held_[(size_t) row.session]->live);
         model_.set_step_histories(histories);
-        const Clock::time_point t0 = Clock::now();
-        if (!time_step_if(settings_.step_profile, verify_ms_, [&] { return model_.run_rows(rows, picks, err); }))
-            return false;
-        telemetry_.add_window(rows, t0, Clock::now());
-        return true;
+        return time_step_if(settings_.step_profile, verify_ms_, [&] { return model_.run_rows(rows, picks, err); });
     };
     if (model_.get_pipeline_stages() > 1) {
         model.run_groups = [this](std::vector<strata::spec::StepGroup>& groups, std::string& err) {
@@ -907,17 +932,10 @@ strata::spec::StepModel PagedEngine::get_step_model() {
                 return g.rows.empty() || model_.prepare_group(group, g.rows, err);
             };
             stages.launch = [this](int stage, int group, std::string& err) {
-                const Clock::time_point started = Clock::now();
-                if (!model_.launch_group(stage, group, err))
-                    return false;
-                telemetry_.start_stage(stage, started);
-                return true;
+                return model_.launch_group(stage, group, err);
             };
             stages.poll = [this](int stage, int group, strata::spec::StepGroup& g, std::string& err) {
-                const int done = model_.poll_group(stage, group, g.picks, err);
-                if (done == 1)
-                    telemetry_.end_stage(stage, Clock::now());
-                return done;
+                return model_.poll_group(stage, group, g.picks, err);
             };
             stages.finish = [this](int group, strata::spec::StepGroup& g, std::string& err) {
                 return model_.finish_group(group, g.picks, err);
@@ -927,14 +945,8 @@ strata::spec::StepModel PagedEngine::get_step_model() {
             // No admission, page trade, restore or settings command runs until this wave has drained.
             int peak = 0;
             stages.peak_in_flight = &peak;
-            const Clock::time_point t0 = Clock::now();
             const bool ok = time_step_if(settings_.step_profile, verify_ms_,
                 [&] { return strata::spec::run_stage_groups(std::move(stages), groups, err); });
-            if (ok) {
-                const Clock::time_point drained = Clock::now();
-                for (const auto& g : groups)
-                    telemetry_.add_window(g.rows, t0, drained);
-            }
             if (peak > pipeline_peak_) {
                 pipeline_peak_ = peak;
                 say("pipeline: groups=%zu stages=%d peak_in_flight=%d\n", groups.size(),

@@ -1,7 +1,7 @@
 #include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
 #include "strata/common/kernels/routing_stats.hpp"
-#include "strata/common/serve/request_output.hpp"
+#include "strata/common/serve/protocol.hpp"
 #include "strata/base/gpu/managed_memory.hpp"
 // src/models/qwen38/paged_model.cpp - strata-qwen4: Qwen3.8 on the shared paged engine (paged_model.hpp): its start
 // and its side of the engine's model interface (strata/common/serve/paged_model.hpp).
@@ -59,7 +59,6 @@
 #include <utility>
 #include <vector>
 
-using strata::serve::print_response;
 
 namespace strata::qwen38 {
 namespace {
@@ -188,7 +187,7 @@ public:
               const strata::core::RamExperts& ram, const strata::core::ExpertFiles& files,
               ConversationDrafter* drafter, int sessions, int prompt_rows);
 
-    bool prepare_images(const strata::serve::RequestLine& request, const std::vector<int64_t>& ids,
+    bool prepare_images(const strata::serve::Command& request, const std::vector<int64_t>& ids,
                         std::vector<strata::core::ConversationImageKey>& images, std::string& err) override;
     void attach_images(const PagedParts& parts) override {
         Part& lead = get_part(*parts.front());
@@ -316,8 +315,8 @@ public:
     bool switch_drafter(bool on, std::string& err) override;
     void set_draft_rule(strata::kernels::DraftRule rule) override { conv_.ver.set_draft_rule(rule); }
     bool wait_state(std::string& err) override;
-    void print_info(int slots, int spec) const override;
-    void print_done(const strata::serve::RequestDone& done) const override;
+    void describe(strata::Json& info) const override;
+    void end_request() override;
 
 private:
     /// One card's part of the state a restore point keeps, taken while the other cards may be at other positions.
@@ -562,7 +561,7 @@ int run_paged_engine(int argc, char** argv) {
         PagedCard& card = add_card(m, conv, cards, model_cards, &st);
         return open_pages(m, card, model_cards[card.index], settings, get_pool_max_experts(m), err);
     };
-    strata::serve::say_status("Reading the model's weights");
+    strata::serve::get_protocol().start_status("Reading the model's weights");
     if (const int status = m.load(); status != 0) return status;
     drafting = drafting && !o.mtp.empty();   // (Model::load clears --mtp when the drafter does not load)
     settings.drafter = settings.drafter && drafting;
@@ -683,6 +682,7 @@ PagedQwen::PagedQwen(Model& m, Conversation& conv, PagedCards& cards, ModelCards
         facts.restore_points = strata::core::get_restore_point_cap(sizes.gdn, o.prompt_cache);
     if (o.prompt_cache > 0)
         facts.checkpoints = {o.turn_token, o.tail_role_token, o.prompt_cache_root, o.prompt_cache_every};
+    facts.keeps_read_start = cards_.size() == 1 && o.prompt_cache > 0;
     facts.drafter_label = "MTP";
     facts.kv_quantization = core::qsa_kv_q4() ? "Q4_0" : core::qsa_kv_int8() ? "INT8" : "FP16";
     facts.draft_limits.confidence = (float) o.spec_min_p;
@@ -1103,12 +1103,13 @@ void PagedQwen::report_hops() const {
                          pcards_[k].id.c_str(), (long long) hop.experts(), (long long) hop.entries(), hop.ms_wait);
 }
 
-bool PagedQwen::prepare_images(const strata::serve::RequestLine& request, const std::vector<int64_t>& ids,
+bool PagedQwen::prepare_images(const strata::serve::Command& request, const std::vector<int64_t>& ids,
                                 std::vector<strata::core::ConversationImageKey>& images, std::string& err) {
     pending_positions_.clear();
     image_rows_.clear();
     image_row_ptrs_.clear();
-    if (!request.pictures)
+    const std::string* const file = request.find("pictures");
+    if (!file)
         return true;
     if (!m_.o.vision) {
         err = "this engine was started without --vision";
@@ -1116,10 +1117,10 @@ bool PagedQwen::prepare_images(const strata::serve::RequestLine& request, const 
     }
     pending_positions_.resize(m_.mrope_host.size());
     std::vector<uint64_t> keys;
-    for (const auto& [name, value] : request.keys)
+    for (const auto& [name, value] : request.args)
         if (name == "img_keys")
             keys = strata::serve::parse_hex_list(value);
-    return strata::models::read_prompt_images(request.file, ids, m_.g.n_embd, keys, pending_positions_, image_rows_,
+    return strata::models::read_prompt_images(*file, ids, m_.g.n_embd, keys, pending_positions_, image_rows_,
                                               image_row_ptrs_, images, err);
 }
 
@@ -1504,18 +1505,26 @@ bool PagedQwen::read_prompt_core(const PagedParts& parts, const std::vector<int6
                     d.pop_front();
             return true;
         };
-    if (cards_.size() == 1)
-        last.on_layer = control.on_layer;
-    // Single-chunk reads keep their completed chunk on STOP, through on_chunk alone.
-    conv_.sp.should_stop = n > conv_.sp.chunk() ? control.should_stop : std::function<bool()>{};
+    last.on_progress = control.on_progress;
+    conv_.sp.should_stop = control.should_stop;
+    // A read stopped inside a chunk has overwritten the running state: what it was at `from` becomes a restore point.
+    std::optional<PartState> start;
+    if (facts.keeps_read_start && from > 0 && image_row_ptrs_.empty() && get_part(*parts.front()).checkpoint_enabled &&
+        !save_part_state(get_part(*parts.front()), from, start.emplace(), err))
+        return false;
     const bool ok = conv_.read_prompt(ids.data() + from, n, from, err);
-    last.on_layer = nullptr;
+    last.on_progress = nullptr;
     conv_.sp.should_stop = nullptr;
     last.on_chunk = nullptr;
     for (ModelCard& card : cards_)
         card.sp->on_stage_chunk = nullptr;
-    if (!ok && n > conv_.sp.chunk())   // (layer-major or on a layer split, earlier layers ran past the last on_chunk)
+    if (!ok && !(refused && n <= conv_.sp.chunk()))   // (else a layer may have run past the last on_chunk)
         took = -1;
+    const PartStates at_start{start ? &*start : nullptr};
+    if (std::string why; !ok && !refused && start && err == "cancelled" &&
+                         !keep_restore_point_from(parts, ids, from, false, &at_start, why))
+        std::fprintf(stderr, "warning: strata: the stopped prompt's restore point at token %lld was not kept: %s\n",
+                     (long long) from, why.c_str());
     if (!ok && keep_on_stop && refused && read_by_all > from)
         keep_read_by_all(parts, ids, read_by_all, ahead);
     return ok;
@@ -1775,19 +1784,12 @@ bool PagedQwen::switch_drafter(bool on, std::string& err) {
     return true;
 }
 
-void PagedQwen::print_info(int slots, int spec) const {
-    const Options& o = m_.o;
+void PagedQwen::describe(strata::Json& info) const {
     int64_t resident = 0;
-    uint64_t expert_bytes = 0;
-    for (size_t k = 0; k < cards_.size(); ++k) {
-        resident += cards_[k].cache->resident();
-        expert_bytes += pcards_[k].experts.pool().report().experts.bytes;
-    }
-    std::printf("INFO context=%lld kv=%s expert_slots=%lld expert_cache_mib=%lld spec=%d prefill_cap=%lld%s engine="
-                STRATA_VERSION "\n",
-                (long long) o.max_context, o.kv.c_str(), (long long) resident, (long long) (expert_bytes >> 20), spec,
-                (long long) o.prefill_chunk,
-                slots > 0 ? (" batch_slots=" + std::to_string(slots) + " slot_cache=0").c_str() : "");
+    for (const ModelCard& card : cards_)
+        resident += card.cache->resident();
+    info.add("engine", STRATA_VERSION).add("kv", m_.o.kv).add("resident_experts", resident)
+        .add("prefill_chunk", m_.o.prefill_chunk);
 }
 
 strata::serve::PromptBuffers PagedQwen::get_prompt_buffers(const PagedCard& card, int64_t chunk,
@@ -1817,12 +1819,7 @@ bool PagedQwen::lay_out_prompt(const PagedCard& card, int64_t chunk, uint8_t* de
     return sp.relayout(chunk, device, b.device, err, host, b.host);
 }
 
-void PagedQwen::print_done(const strata::serve::RequestDone& d) const {
-    // the fields of the old engine's DONE that this one has (no expert counts)
-    print_response("DONE %lld %lld %.1f %.1f %s %lld %lld %lld 0 0 0 0 0.0 %lld 0 chunk=%lld experts_streamed=0\n",
-                (long long) d.produced, (long long) d.prompt, d.prompt_ms, d.decode_ms, d.finish,
-                (long long) d.guessed_right, (long long) d.guessed, (long long) d.resumed, (long long) d.read,
-                (long long) conv_.sp.chunk());
+void PagedQwen::end_request() {
     if (conv_.ver.early_used + conv_.ver.early_dropped > 0)
         std::fprintf(stderr, "strata-qwen4: early launch: %lld windows so far opened at their step, %lld undone\n",
                      (long long) conv_.ver.early_used, (long long) conv_.ver.early_dropped);

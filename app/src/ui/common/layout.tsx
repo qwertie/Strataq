@@ -38,6 +38,21 @@ export function Section(p: { title: ReactNode; info?: ReactNode; actions?: React
         </section>);
 }
 
+/** A page's column of content under its title; `wide` for pages with charts and tables. */
+export function PageColumn(p: { title: ReactNode; actions?: ReactNode; wide?: boolean; children: ReactNode }) {
+    return (
+        <div className={`page-column${p.wide ? ' is-wide' : ''}`}>
+            <FlexRow align="center" className="page-title" wrap><h1>{p.title}</h1><div style={{ flex: 1 }}/>{p.actions}
+            </FlexRow>
+            {p.children}
+        </div>);
+}
+
+/** What a page says when it has nothing to show, with a button for what to do about it. */
+export function EmptyState(p: { children: ReactNode; action?: ReactNode }) {
+    return <FlexColumn align="center" gap={14} className="empty-state"><div>{p.children}</div>{p.action}</FlexColumn>;
+}
+
 /** Content hidden behind a clickable heading, e.g. "Advanced settings". Children are rendered only while
  *  expanded. */
 export function Expander(p: { title: ReactNode; initiallyOpen?: boolean; children: ReactNode }) {

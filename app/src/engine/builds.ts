@@ -83,7 +83,7 @@ function getRuntime(root: string, gpuLibraries: string)
 const ENGINE_SOURCES = ['src', 'include', 'cmake', 'tools/vision', 'third_party/strata-ggml', 'CMakeLists.txt',
     'third_party/llama.cpp.commit'];
 
-/** How long getSourceChangedAt keeps its answer, in milliseconds: the Models tab asks every few seconds, and a walk
+/** How long getSourceChangedAt keeps its answer, in milliseconds: the Models page asks every few seconds, and a walk
  *  of the engine's source takes tens of milliseconds. */
 const SOURCE_TIME_LIFE = 30_000;
 

@@ -57,7 +57,7 @@ mkdirSync(contents, { recursive: true });
 
 const programs = PROGRAMS.filter(p => existsSync(path.join(buildFolder, exe(p))));
 // Build-engine only warns when a picture reader fails to build
-// The app runs strataq-util to read the GPUs for the Monitor tab, and to find the chip of an AMD card on Windows
+// The app runs strataq-util to read the GPUs for the Activity page, and to find the chip of an AMD card on Windows
 const required = ['strata-qwen4', 'strata-vision', 'strataq-util', ...backend === 'hip' ? ['strata-vision-hip'] : []];
 for (const program of required) {
     if (!programs.includes(program))

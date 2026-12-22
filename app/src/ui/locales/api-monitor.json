@@ -279,16 +279,6 @@
         "ru": "отменено",
         "zh": "已取消"
     },
-    "Context in VRAM": {
-        "de": "Kontext im VRAM",
-        "es": "Contexto en la VRAM",
-        "fr": "Contexte en VRAM",
-        "ja": "VRAM 内のコンテキスト",
-        "ko": "VRAM의 컨텍스트",
-        "pt": "Contexto na VRAM",
-        "ru": "Контекст в VRAM",
-        "zh": "VRAM 中的上下文"
-    },
     "context.help": {
         "en": "The conversations the engine keeps (in the GPU, RAM or on the SSD) so that a client continuing one does not make it read the whole prompt again. Select one to see its raw context.",
         "de": "Die Unterhaltungen, die die Engine aufbewahrt (in der GPU, im RAM oder auf der SSD), damit sie nicht den ganzen Prompt erneut lesen muss, wenn ein Client eine davon fortsetzt. Wähle eine aus, um ihren rohen Kontext zu sehen.",
@@ -299,16 +289,6 @@
         "pt": "As conversas que o motor guarda (na GPU, na RAM ou no SSD) para não reler todo o prompt quando um cliente continua uma delas. Selecione uma para ver o contexto bruto.",
         "ru": "Беседы, которые хранит движок (в GPU, ОЗУ или на SSD), чтобы не читать весь промпт заново, когда клиент продолжает одну из них. Выберите беседу, чтобы увидеть её исходный контекст.",
         "zh": "引擎保留的对话（在 GPU、内存或 SSD 上），这样客户端继续某个对话时无需重新读取整个提示词。选择一个以查看其原始上下文。"
-    },
-    "Refresh": {
-        "de": "Aktualisieren",
-        "es": "Actualizar",
-        "fr": "Actualiser",
-        "ja": "更新",
-        "ko": "새로 고침",
-        "pt": "Atualizar",
-        "ru": "Обновить",
-        "zh": "刷新"
     },
     "The engine holds no conversations.": {
         "de": "Die Engine hält keine Unterhaltungen.",

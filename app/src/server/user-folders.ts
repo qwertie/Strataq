@@ -20,14 +20,14 @@ export interface StrataqFolders {
     appData: string;
     /** Where downloaded models go unless the reader chooses another folder. */
     models: string;
-    /** The Chat tab's starting working folder, where the model reads and writes files until the reader picks
+    /** The Chat page's starting working folder, where the model reads and writes files until the reader picks
      *  another. */
     work: string;
 }
 
 /** Gets the folders in which Strataq keeps the user's files, by the system's conventions: settings in `%APPDATA%`
  *  (Windows) or `~/.config` (Linux, or `$XDG_CONFIG_HOME`), its own data in `%LOCALAPPDATA%` or `~/.local/share`
- *  (`$XDG_DATA_HOME`), and models and the Chat tab's files in the `Strataq/models` and `Strataq/work` folders of the
+ *  (`$XDG_DATA_HOME`), and models and the Chat page's files in the `Strataq/models` and `Strataq/work` folders of the
  *  home folder, where people can find them. */
 export function getUserFolders(): Omit<StrataqFolders, 'checkout' | 'logs'> {
     const home = os.homedir();

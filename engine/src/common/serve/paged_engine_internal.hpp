@@ -3,7 +3,6 @@
 
 #include "strata/common/serve/paged_engine.hpp"
 #include "strata/base/settings.hpp"
-#include "strata/common/serve/request_output.hpp"
 
 #include "strata/base/gpu/memory_info.hpp"
 #include "strata/base/gpu/on_device.hpp"
@@ -17,8 +16,8 @@
 #include "strata/common/serve/decode_selection.hpp"
 #include "strata/common/serve/conversation_residency.hpp"
 #include "strata/common/serve/gpu_fatal.hpp"
-#include "strata/common/serve/loop.hpp"
-#include "strata/common/serve/step_telemetry.hpp"
+#include "strata/common/serve/memory_report.hpp"
+#include "strata/common/serve/protocol.hpp"
 #include "strata/common/serve/token_budget.hpp"
 #include "strata/common/settings_list.hpp"
 #include "strata/common/state/pause_file.hpp"
@@ -31,7 +30,6 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
-#include <condition_variable>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -43,15 +41,12 @@
 #include <mutex>
 #include <numeric>
 #include <optional>
-#include <stop_token>
+#include <sstream>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
-
-using strata::serve::print_response;
 
 namespace strata::serve::detail {
 
@@ -90,7 +85,12 @@ auto time_step_if(bool enabled, double& elapsed, F&& operation) -> decltype(oper
     return result;
 }
 
-/// CHANGE_SETTINGS' fields: names and values, in order.
+/// Why a prompt's read ended early without a failure: its request was cancelled (or the engine ends), or a `set`
+/// waits for the model.
+constexpr const char* kCancelled = "cancelled";
+constexpr const char* kSettingsWait = "settings pending";
+
+/// The settings a `set` changes: names and values, in order.
 using SettingValues = std::vector<std::pair<std::string, std::string>>;
 
 /// A prompt's pictures in prompt order: where each starts and a hash of its content (PagedModel::prepare_images).
@@ -118,6 +118,8 @@ struct Held {
     uint64_t used = 0;
     uint64_t last_tokens_at = 0; ///< Unix seconds when prompt or output tokens last reached this conversation.
 
+    /// Gets the name the app has for it.
+    std::string get_id() const { return "conversation" + std::to_string(session); }
     /// Gets its place in the order in which conversations give way to others (smallest first): the lowest priority,
     /// then the least recently used.
     std::pair<int64_t, uint64_t> get_yield_order() const { return {dec.priority, used}; }
@@ -162,7 +164,7 @@ struct Held {
 /// model kept beside them.
 struct Paused {
     std::optional<strata::spec::DraftPolicy> policy; ///< Restored in-process; session files rebuild the cost history.
-    uint64_t serial = 0;              ///< its number (LIST_CONVERSATIONS' parked<serial>) and its id in the RAM's pool
+    uint64_t serial = 0;              ///< its number (parked<serial>) and its id in the RAM's pool
     /// its tokens, the positions short of its end it can go back to (get_rewind_points), the model's state beside the
     /// pages (save_state) and, on the SSD, the layer cut its file has the cards' sections at (get_cut)
     strata::core::PauseHeader head;
@@ -170,6 +172,9 @@ struct Paused {
     uint64_t used = 0;                ///< Held::used
     uint64_t bytes = 0;               ///< its pages' bytes
     std::string file;                 ///< on the SSD: its pause file (get_pause_file); empty: in the RAM's pool
+
+    /// Gets the name the app has for it.
+    std::string get_id() const { return "parked" + std::to_string(serial); }
 };
 
 /// A file in the pause folder that adopt_pause_files could not take (another model's or other settings', damaged, or
@@ -182,7 +187,7 @@ struct UnusablePauseFile {
 
 /// Keeps admission metadata without allocating conversation state while capacity is occupied.
 struct PendingRequest {
-    std::string line, id;
+    Command command;
     int64_t priority = 0, prompt_tokens = 0;
 };
 
@@ -198,11 +203,16 @@ public:
 
     /// Opens the shared memory pools and runtime resources; conversations are created on admission.
     bool init();
-    /// Answers the server's commands until QUIT or the end of stdin; returns the exit status.
+    /// Answers the server's commands until `quit` or the end of stdin; returns the exit status.
     int serve();
 
 private:
-    /// Changes the settings CHANGE_SETTINGS names (memory_report.hpp): the prompt chunk and each live setting of the
+    /// Does the work that goes on between commands: admits a waiting request, then decodes a step or loads experts;
+    /// false is a failure that ends the engine.
+    bool run_step();
+    /// Runs a command between two steps, and answers it; false is a failure that ends the engine.
+    bool run_command(Command& command);
+    /// Changes the settings a `set` names (memory_report.hpp): the prompt chunk and each live setting of the
     /// list (src/common/settings_list.cpp), such as the pools' sizes (gpu-mib, ram-mib), by its name or an alias,
     /// which it then writes to strata::settings().  Gets why not, having changed nothing, or an empty string.  When a
     /// memory gives less than asked (a failed allocation, or a GPU's pool larger than get_largest_gpu with
@@ -309,33 +319,21 @@ private:
     /// kRamReserveBytes free.
     uint64_t get_smallest_ram() const;
     uint64_t get_largest_ram() const;
-    /// Validates RUN, then queues it or admits a queued request at a model boundary.
-    bool serve_request(const std::string& line, bool admit = false);
+    /// Validates a `generate`, then queues it or admits a queued request at a model boundary.
+    bool serve_request(Command& command, bool admit = false);
     /// Admits the highest-priority waiting request when capacity permits; cancellations take precedence.
     bool admit_pending_request();
     /// Allocates state only when admission needs another conversation.
     bool create_conversation(std::string& err);
     /// Emits one terminal record and releases request transport state.
     void finish_request(Held& h, const char* finish);
-    /// Runs one `SAVE <path>` or `RESTORE <path>` line (the path runs to the line's end) between requests, and answers
-    /// with SAVED or RESTORED, or SERR when it refused or failed with nothing changed.  The server's /slots/0 sends
-    /// them; the "session" is the conversation most recently used, on the GPUs or paused.
-    void run_session_command(const std::string& line);
-    /// Runs one `EXPERT_RECORD start|stop` or `EXPERT_PLACE default|[gpu=<layer:expert,...>] [ram=<...>]` line
-    /// between requests, for checks that compare answers by where the experts run (app/scripts/model-parity.ts;
-    /// contracts/requests.md).
-    void run_expert_command(const std::string& line);
-    /// Reads an EXPERT_PLACE list (comma-separated layer:expert or layer:*, possibly empty) into `experts`, sorted and
+    void finish_request(const std::string& id, const RequestDone& done);
+    /// Runs `record_experts` or `place_experts` between requests, for checks that compare answers by where the experts
+    /// run (app/scripts/model-parity.ts; docs/contracts/protocol.md).
+    void run_expert_command(const Command& command);
+    /// Reads a place_experts list (comma-separated layer:expert or layer:*, possibly empty) into `experts`, sorted and
     /// without repeats; false when it is malformed or names an expert the model lacks.
     bool read_expert_list(const std::string& text, std::vector<strata::core::ExpertKey>& experts) const;
-    /// Writes the conversation most recently used (one that does not decode) to the pause file `path`, so that a
-    /// RESTORE of it, also by another run of the engine, continues that conversation.  When there is none or the file
-    /// could not be written, `path` is as it was.
-    void save_session(const std::string& path);
-    /// Reads the pause file `path` into the paused conversations, as the most recently used: the next request whose
-    /// prompt starts with its tokens continues it, reading only the rest.  When the file was refused or could not be
-    /// copied, nothing changed.
-    void restore_session(const std::string& path);
     /// Claims compatible orphaned SSD pauses, the most recently active ranked highest, even beyond --ssd-pause-mib
     /// (trim_ssd waits for the next pause), and says why it leaves each other pause file in `dir` (unreadable,
     /// foreign, or its engine still runs).  Those of an engine that still runs stay untouched; the others go into
@@ -345,13 +343,6 @@ private:
     /// order) up to --ssd-pause-mib, and lets go of the files so that ~PagedEngine leaves them for the next start
     /// (PagedSettings::save_on_shutdown).
     void save_conversations_for_restart();
-    /// Prints a SERR line (SessionError `kind`, `why`) for a refused or failed SAVE or RESTORE `action` of `path`, and
-    /// says it on stderr.
-    void refuse_session(const char* action, const std::string& path, strata::core::SessionError kind,
-                        std::string why) const;
-    /// Announces on stdout a step of a SAVE or RESTORE that blocks without output, over `bytes`: `phase` (one word) and
-    /// the seconds the server allows it (SWAIT).
-    void announce_wait(const char* phase, uint64_t bytes) const;
     /// Gets the identity files are bound to into identity_ unless it is there: the model's (PagedModel::
     /// get_session_identity) and the layout of the pages.  False (and `err`) when the model files cannot be read.
     bool find_identity(std::string& err);
@@ -365,10 +356,9 @@ private:
     /// Reads `ids[from, to)` into `h` (the request began at `t0`), keeping a restore point at each of `cuts`
     /// (plan_restore_points, whose `tail` the read's times measure for tail_cost_); `read_to` gets the tokens `h`
     /// holds then.  Conversations that decode meanwhile take steps where the model yields between the prompt's turns
-    /// (PagedSettings::decode_share_percent and prompt_turn_ms).  False with `err` "cancelled" after a STOP or a
-    /// CANCEL of its request (at the end of a chunk, keeping the chunks read), else on a
-    /// failure that ends the engine (`fatal`: a decode step failed, its ERR printed, or an expert fill failed,
-    /// reported on stderr).
+    /// (PagedSettings::decode_share_percent and prompt_turn_ms).  False with `err` "cancelled" after a cancel of
+    /// its request (keeping the chunks read), else on a failure that ends the engine (`fatal`: a decode step failed, or
+    /// an expert fill failed, reported on stderr).
     bool read_prompt(Held& h, const std::vector<int64_t>& ids, int64_t from, int64_t to,
                      const std::vector<strata::core::MarkAt>& cuts, int64_t tail, Clock::time_point t0,
                      int64_t& read_to, bool& fatal, std::string& err);
@@ -471,7 +461,7 @@ private:
     /// Gets the bytes --ssd-pause-mib limits: the paused conversations' files and the unusable pause files.
     uint64_t get_ssd_pause_bytes() const;
     /// Gets the bytes the conversations paused in RAM may take: one conversation of --tokens-max tokens, or none while
-    /// an EXPERT_PLACE ram= list holds the RAM's pool (a pause would push its experts out).
+    /// an place_experts ram= list holds the RAM's pool (a pause would push its experts out).
     uint64_t get_ram_pause_budget() const;
     /// Gets the pause file of the conversation of Paused::serial `serial`.
     std::string get_pause_file(uint64_t serial) const;
@@ -533,15 +523,15 @@ private:
     bool admit_claims();
     /// Sets room_ from the pools' free pages: per card, the experts of its layers that its pool can take now without
     /// evicting, at most a refill's batch (PagedCard::refill_batch), so that admit_claims takes about a refill's time;
-    /// none while EXPERT_PLACE pins the pools (pinned_).
+    /// none while place_experts pins the pools (pinned_).
     void update_room();
     /// Tells whether a pool can take more of the start-up fill's experts now (ExpertPages::is_refill_wanted).
     bool is_fill_wanted() const;
     /// Gets about how many experts a fill would load now: those each pool lacks, at most as many as fit in it.
     uint64_t count_fill_experts() const;
-    /// Says on a STATUS line how far the start-up fill has got (start_fill_loaded_ of start_fill_experts_), or that it
-    /// has finished.
-    void say_fill_status(bool is_progress);
+    /// Says in the status line how far the start-up fill has got (start_fill_loaded_ of start_fill_experts_), or that
+    /// it has finished.
+    void say_fill_status();
     /// Uploads the cards' residency tables when experts came or left since the last upload; while the GPUs read
     /// experts from the RAM's pool (is_ram_read) also when experts came, left or moved there (host_at_), and keeps them
     /// in place during the steps (RamExperts::keep_places), bringing in the ones read from the SSD between them
@@ -586,10 +576,18 @@ private:
              : is_lent(l, e)                  ? &cards_[(size_t) holder_[(size_t) l]]
                                               : nullptr;
     }
-    /// Describes the conversations for LIST_CONVERSATIONS and GET_CONTEXT_WINDOWS.
-    std::vector<strata::core::HeldConversation> list_conversations() const;
-    /// Describes the memories for GET_MEMORY_USE, and the start-up fill (EXPERT_FILL): loaded once it has ended.
+    std::vector<HeldConversation> list_conversations() const;
+    /// Gets the tokens of each conversation the engine holds, by its name.
+    std::vector<std::pair<std::string, const std::vector<int32_t>*>> get_held_tokens() const;
+    /// Describes the memories, the start-up fill (loaded once it has ended), the settings and the conversations.
     strata::serve::MemoryReport describe_memory() const;
+    /// Publishes the memory report and the conversations' tokens for answer_from_published: before the model thread
+    /// starts a step that can take long, and to answer a query itself.
+    void publish_report(const std::string& shortfall = {});
+    /// Publishes them again when the last ones are half a second old.
+    void publish_report_if_old();
+    /// Gets the answer to `memory` or `context` from what was published last; also on the status thread.
+    std::optional<Json> answer_from_published(const Command& query) const;
     /// Gets each card's get_card_mib, comma-separated in the cards' order; with `asked`, a card's --gpu-mib instead
     /// where it was given (at the start or by a change): gpu-mib's value.
     std::string get_gpu_mib(bool asked) const;
@@ -597,9 +595,11 @@ private:
     int64_t get_card_mib(const PagedCard& card) const;
     /// Gets the RAM's pool and the ring buffer it holds besides in MiB now: ram_mib_actual.
     int64_t get_ram_mib() const;
-    /// Writes a STATS line (contracts/requests.md) once a second until `stop` is requested.  Runs on its own thread,
-    /// so that a long prompt chunk does not hold the lines up: it reads only what is safe beside the step loop.
-    void send_live_stats(std::stop_token stop) const;
+    /// Adds the totals since the start to a status line. Runs on the status thread, so it reads only what is safe
+    /// beside the steps.
+    void add_totals(Json& status) const;
+    /// Sends the tokens that the last step wrote for `h`, with their log probabilities if its request asked for them.
+    void send_tokens(Held& h);
     /// Gets the step's view of the model: PagedModel's rows over the conversations' state.
     strata::spec::StepModel get_step_model();
     /// Adds one prepared group's rows and conversation windows to decode_step's counters.
@@ -615,9 +615,8 @@ private:
     PagedCards& cards_;
     strata::core::RamExperts& ram_;
     PagedSettings settings_;
-    strata::serve::Input input_;
+    strata::serve::Protocol& protocol_ = strata::serve::get_protocol();
     strata::spec::Step step_;
-    strata::serve::StepTelemetry telemetry_;   ///< the decode steps' BSTAT and PSTAT lines
     strata::serve::TokenBudget gpu_token_budget_; ///< Outlives the reservations owned by held_.
     std::vector<std::unique_ptr<Held>> held_;   ///< by session index
     /// Maps scheduler positions to lazily created conversation state.
@@ -627,7 +626,7 @@ private:
     std::vector<UnusablePauseFile> unusable_;   ///< the oldest first
     uint64_t serial_ = 0;              ///< the last paused conversation's Paused::serial
     std::string pause_prefix_;         ///< a paused conversation's file is this, its serial and ".bin"
-    /// what pause files are bound to (find_identity): computed at the first pause to the SSD or SAVE, which reads the
+    /// what pause files are bound to (find_identity): computed at the first pause to the SSD, which reads the
     /// model files
     std::optional<strata::core::SessionFileIdentity> identity_;
     uint64_t requests_ = 0;            ///< the requests served so far (Held::used)
@@ -635,14 +634,20 @@ private:
     /// What stopping a prompt's read at its tail restore point costs on this PC, over every conversation's reads
     strata::core::TailCost tail_cost_;
     bool has_read_prompt_ = false; ///< Excludes startup work from the paged loop's tail-cost samples.
-    strata::serve::Loop* command_loop_ = nullptr; ///< The active serve loop, used at prompt-chunk boundaries.
+    /// What publish_report made last, which the status thread answers queries from.
+    struct Published {
+        std::string report;   ///< JSON
+        std::map<std::string, std::vector<int32_t>> tokens;
+        Clock::time_point at{};
+    } published_;
+    mutable std::mutex published_mutex_;
     std::string fatal_error_; ///< Stops serving when the model cannot recover its layer ownership.
     bool residency_changed_ = false;   ///< the model's residency table changed since the devices' were uploaded
     /// While is_ram_read (else empty): per expert of the trunk's layers, where the GPUs read its copy in the RAM's pool
     /// when their pools lack it (RamExperts::device_alias), else null; and the RAM's places it was made from
     std::vector<const uint8_t*> host_at_;
     uint64_t host_places_ = UINT64_MAX;
-    /// get_cpu_experts when EXPERT_RECORD started
+    /// get_cpu_experts when record_experts started
     int64_t record_cpu_from_ = 0;
     bool prompt_lent_ = false;         ///< the pools lend the prompt path its buffers (lend_prompt_buffers)
     /// While try_lend_prompt's GPU lends run: an expert evicted now leaves for a prompt's buffers (is_copy_back_worth)
@@ -666,15 +671,15 @@ private:
     /// resets it, and says on stderr how long the fill took.
     std::optional<Clock::time_point> filling_since_;
     bool refilling_ = false;
-    /// About how many experts the start-up fill loads (count_fill_experts), while STATUS lines report its progress
+    /// About how many experts the start-up fill loads (count_fill_experts), while the status line reports its progress
     /// (0 once it has finished), and how many it has loaded.
     uint64_t start_fill_experts_ = 0, start_fill_loaded_ = 0;
     /// the model's usage counts when adapt_experts last decayed them, or serve() seeded them: a count above its entry
     /// is a use since then
     std::vector<float> seen_;
-    /// The GPUs' pools hold the experts EXPERT_PLACE gave them, and the adaptive tier moves none
+    /// The GPUs' pools hold the experts place_experts gave them, and the adaptive tier moves none
     bool pinned_ = false;
-    /// The RAM's pool holds the experts EXPERT_PLACE ram= gave it, and the GPUs' evicted experts are not copied back
+    /// The RAM's pool holds the experts place_experts ram= gave it, and the GPUs' evicted experts are not copied back
     /// to it, which would push them out
     bool ram_placed_ = false;
     /// The pools' free room that the expert skips claim (PagedModel::set_expert_room); null unless a setting turned
@@ -707,7 +712,7 @@ private:
     /// Since the last report: the decode steps that routed on the CPU's side (not every expert on the GPU), their
     /// rows, and the experts they routed to, each counted once a step (docs/ENGINE_NOTES.md, rows per step)
     int64_t routed_steps_ = 0, routed_rows_ = 0, routed_experts_ = 0;
-    /// Totals since the engine started, which the STATS lines report (send_live_stats reads them from its thread).
+    /// Totals since the engine started, which the status line reports (add_totals reads them on its thread).
     /// Counters are individually atomic; a sample can straddle a step's updates.
     struct LiveTotals {
         /// Completed decode steps and their rows (tokens, guesses too); conversations count once per step.
@@ -719,9 +724,6 @@ private:
         /// prompt tokens read, and the time reading them (read_prompt's, less the turns it gives decoding)
         std::atomic<int64_t> prompt_tokens{0}, prompt_us{0};
     } totals_;
-    /// Sends the STATS lines (send_live_stats) while the engine serves.  Last, so that it stops before the members it
-    /// reads are destroyed.
-    std::jthread live_stats_;
 };
 
 /// Gets the layers [lb, le) card `k` runs at layer cut `cut` (PagedEngine::get_cut's form) of a model of `n_layers`.

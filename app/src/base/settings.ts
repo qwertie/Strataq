@@ -11,7 +11,7 @@ import { t } from './translation.ts';
 export interface SettingInfo {
     /** Engine flag that sets it at start, e.g. `--max-context`. */
     flag: string;
-    /** True if it can change while the model runs: `CHANGE_SETTINGS` takes it, and the engine reports it, by its
+    /** True if it can change while the model runs: `set` takes it, and the engine reports it, by its
      *  name (getSettingName). */
     live?: boolean;
     label: string;
@@ -81,7 +81,7 @@ const EXPERT_SKIP_HELP = t('How skipping experts works:\n'
 const EXAMPLE_TOKENS = 500_000;
 
 /** Every setting Strataq shows, in the order the model configuration editor (`basic` ones at the top, the rest under
- *  "More settings") and the Settings tab show them. */
+ *  "More settings") and the Tuning page show them. */
 export const SETTINGS: readonly SettingInfo[] = [
     {
         flag: '--pack', label: t('Model pack folder'), kind: 'folder', basic: true,
@@ -156,12 +156,12 @@ export const SETTINGS: readonly SettingInfo[] = [
     },
     {
         // (gpu_size_mib, ram_size_mib: the memories' sizes; gpu_smallest_mib, ram_smallest_mib: the smallest pools
-        // the engine takes now; the Settings tab adds them, getMemorySizes)
+        // the engine takes now; the Tuning page adds them, getMemorySizes)
         flag: '--gpu-mib', live: true, label: t('GPU pool size (MiB)'), kind: 'int-list', actual: 'gpu_mib_actual',
         minEach: s => getNumberList(s.gpu_smallest_mib), maxEach: s => getNumberList(s.gpu_size_mib),
         help: t('Size of the main graphics memory allocation. Used for dense weights, experts, conversations, prompt '
             + 'processing and the drafter. With the model split over several GPUs, give one size per GPU, separated '
-            + 'by commas. Drag a GPU bar\'s divider on the Monitor tab to change it while the model runs.',
+            + 'by commas. Drag a GPU bar\'s divider on the Tuning page to change it while the model runs.',
             'setting.gpu-mib'),
     },
     {
@@ -400,7 +400,7 @@ export function findSetting(flag: string): SettingInfo | undefined {
 }
 
 /** Gets the name of setting `s` in the engine's list (`max-context` for `--max-context`), by which the engine
- *  reports it and `CHANGE_SETTINGS` takes it. */
+ *  reports it and `set` takes it. */
 export function getSettingName(s: SettingInfo): string {
     return s.flag.slice(2);
 }

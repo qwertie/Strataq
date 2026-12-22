@@ -1251,6 +1251,10 @@ bool Model::Impl::run_dev_layers(int di, const Run& run, std::string& err) {
             }
             const bool kvo = run.kv_only(k, il);
             if (!run_layer(L0, 0, p0, T, wp, S, err, run, k, il)) return false;
+            (void) c.pacer.finish_step(s);
+            // (the share of the layers every chunk went through: li layers, and k of the chunks one more)
+            passed.store((int64_t) (run.p0[(size_t) k] + T - run.p0[0] + (run.p0.back() + run.T.back() - run.p0[0]) *
+                                    (int64_t) li) / g.nl, std::memory_order_relaxed);
             if (kvo) continue;   // (no layer after it reads this chunk's state)
             if (!last_l) {   // the chunk's state kept for the next layer
                 const Xfer x = chunk_xfer(c.lm_state + (size_t) k * hb, c, T, true);
@@ -1280,7 +1284,6 @@ bool Model::Impl::run_dev_layers(int di, const Run& run, std::string& err) {
                     return false;
             }
         }
-        lm_layers.store((int) li + 1, std::memory_order_release);
     }
     return true;
 }
@@ -1445,6 +1448,10 @@ bool Model::Impl::run_dev_chunks(int di, const Run& run, std::string& err) {
                 }
             }
             if (!run_layer(L0, mi, p0, T, wp, S, err, run, k, il)) return false;
+            (void) c.pacer.finish_step(s);
+            if (di == head_dev)
+                passed.store(p0 - run.p0[0] + T * std::max<int64_t>(il + 1 - strata::gpu::StreamPacer::kAhead, 0) / g.nl,
+                             std::memory_order_relaxed);
             const bool last = il + 1 == g.nl || L[(size_t) il + 1].grp != L0.grp;
             if (last && mi == 0 && il + 1 < g.nl) {   // the hand-off, once the next group took the chunk before last
                 const int nnext = L[(size_t) il + 1].nm;
@@ -1557,7 +1564,6 @@ bool Model::Impl::lm_begin(const Run& run) {
     c.lc_of.assign(n_exp, -1);
     c.lc_writer.assign(n_exp, -1);
     c.lm = true;
-    lm_layers.store(0);
     return true;
 }
 
@@ -1674,7 +1680,7 @@ bool Model::Impl::forward_chunks(const int* tk, int n, int logits_rows, std::str
     const int T_last = run.T.back();
     n_logits = logits_all ? 0 : std::min(logits_rows, T_last);
     const double tl = now_ms();
-    {   // each chunk's end on the head device, for the progress reports
+    {   // each chunk's end on the head device, for the yields
         cudaSetDevice(devs[(size_t) head_dev].id);
         while (chunk_done.size() < run.T.size()) {
             cudaEvent_t e = nullptr;
@@ -1703,13 +1709,13 @@ bool Model::Impl::forward_chunks(const int* tk, int n, int logits_rows, std::str
         halt_seen = -1;
     }
     bool halting = false, stopping = false;
+    passed.store(0);
     run_yields = yield_to != nullptr && !lm && !logits_all;
     for (size_t di = 0; di < devs.size(); ++di)
         workers[di]->submit([this, di, &run, &errs] {
             std::string e;
             if (!run_dev_chunks((int) di, run, e)) errs[di] = e.empty() ? "a device's thread failed" : e;
         });
-    size_t reported = 0;
     for (;;) {
         bool all = true;
         for (auto& w : workers) all = all && w->idle();
@@ -1725,16 +1731,7 @@ bool Model::Impl::forward_chunks(const int* tk, int n, int logits_rows, std::str
             if (halt_k == INT_MAX) halt_k = halt_seen + 1;
             halt.store(true, std::memory_order_release);
         }
-        if (progress && lm) {   // (layer-major: the share of the layers every chunk went through)
-            const int nd = lm_layers.load(std::memory_order_acquire);
-            if (nd > 0 && nd < g.nl) progress((int64_t) n * nd / g.nl);
-        } else if (progress) {   // chunks through every layer (the last layer's device past their event)
-            while (reported < run.T.size() && chunk_rec[reported].load(std::memory_order_acquire) &&
-                   gpu::query_event(chunk_done[reported]) == cudaSuccess)
-                ++reported;
-            if (reported > 0 && reported < run.T.size())
-                progress(run.p0[reported - 1] + run.T[reported - 1] - run.p0[0]);
-        }
+        if (progress) progress(passed.load(std::memory_order_relaxed));
         if (all) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }

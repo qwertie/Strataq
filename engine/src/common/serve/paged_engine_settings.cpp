@@ -149,7 +149,7 @@ strata::serve::MemoryReport PagedEngine::describe_memory() const {
                          {"expert_weights_mib", (int64_t) (expert_weights >> 20)},
                          {"experts_per_token", model_.get_experts_per_token()},
                          {"experts_per_layer", facts_.n_expert}});
-    report.per_conversation = true;
+    report.conversations = list_conversations();
     return report;
 }
 
@@ -358,7 +358,7 @@ std::string PagedEngine::change_settings(const SettingValues& values, std::strin
         strata::settings().set(name.c_str(), value.c_str());
     }
     if (!shortfall.empty())
-        say("warning: CHANGE_SETTINGS changed less than asked: %s\n", shortfall.c_str());
+        say("warning: the settings changed less than asked: %s\n", shortfall.c_str());
     return {};
 }
 

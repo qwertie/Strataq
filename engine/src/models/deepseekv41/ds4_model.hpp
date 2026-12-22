@@ -11,6 +11,8 @@
 // truncated by position) so a conversation can go back to the end of its last prompt.
 #pragma once
 
+#include "strata/base/json.hpp"
+
 #include "strata/common/experts/expert_files.hpp"
 #include "strata/common/experts/expert_room.hpp"
 #include "strata/common/experts/expert_skips.hpp"
@@ -408,8 +410,8 @@ public:
 
     void save_profile() const;
     const Stats& stats() const;
-    /// INFO / VRAM lines for the server's Monitor.
-    std::vector<std::string> info_lines() const;
+    /// Adds the model's facts for people to `info`.
+    void describe(strata::Json& info) const;
 
     struct Impl;
 

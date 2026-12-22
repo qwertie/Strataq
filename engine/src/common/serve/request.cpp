@@ -8,54 +8,10 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <numeric>
 #include <sstream>
 
 namespace strata::serve {
-
-namespace {
-void read_keys(const char*& p, std::vector<std::pair<std::string, std::string>>& keys);
-}
-
-bool parse_request_line(const std::string& line, RequestLine& out) {
-    out = RequestLine{};
-    out.pictures = line.rfind("RUNI ", 0) == 0;
-    if (!out.pictures && line.rfind("RUN ", 0) != 0)
-        return false;
-    const char* p = line.c_str() + (out.pictures ? 5 : 4);
-    const char* end = std::strchr(p, ' ');
-    if (!end || end == p)
-        return false;
-    out.request_id.assign(p, (size_t) (end - p));
-    if (!is_protocol_identity(out.request_id))
-        return false;
-    p = end + 1;
-    char* e = nullptr;
-    out.max_new = std::strtoll(p, &e, 10);
-    out.has_max_new = e != p;
-    p = e;
-    read_keys(p, out.keys);
-    if (out.pictures) {
-        const char* gap = std::strchr(p, ' ');
-        if (gap != nullptr) {
-            out.file.assign(p, (size_t) (gap - p));
-            p = gap;
-        }
-    }
-    out.ids = p;
-    return true;
-}
-
-bool is_protocol_identity(const std::string& id) {
-    if (id.empty())
-        return false;
-    for (char c : id)
-        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
-              (c >= 'A' && c <= 'Z') || c == '_' || c == '-'))
-            return false;
-    return true;
-}
 
 bool read_sampling_key(const std::string& key, const std::string& value, Sampling& s) {
     const char* v = value.c_str();
@@ -99,21 +55,19 @@ bool read_restore_point_key(const std::string& key, const std::string& value, Re
     return true;
 }
 
-std::string format_logprob_line(const float* logits, int64_t vocab, int32_t token, const LogprobRequest& r) {
+TokenLogprobs get_token_logprobs(const float* logits, int64_t vocab, int32_t token, const LogprobRequest& r) {
+    TokenLogprobs out;
     if (logits == nullptr || token < 0 || token >= vocab)
-        return "LP nan\n";
+        return out;
     const float most = *std::max_element(logits, logits + vocab);
     double sum = 0.0;
     for (int64_t v = 0; v < vocab; ++v)
         sum += std::exp((double) logits[v] - (double) most);
     const double lse = (double) most + std::log(sum);
-    char buf[64];
-    std::snprintf(buf, sizeof buf, "LP %.6f", (double) logits[token] - lse);
-    std::string line = buf;
-    const auto add = [&](int32_t id) {
-        std::snprintf(buf, sizeof buf, " %d:%.6f", (int) id, (double) logits[id] - lse);
-        line += buf;
-    };
+    // (a millionth is finer than any reader needs, and keeps the line short)
+    const auto get_logprob = [&](int32_t id) { return std::round(((double) logits[id] - lse) * 1e6) / 1e6; };
+    out.row = Json::array().add(get_logprob(token));
+    const auto add = [&](int32_t id) { out.row.add(Json::array().add(id).add(get_logprob(id))); };
     if (!r.allowed.empty()) {
         for (const int32_t id : r.allowed)
             if (id != token && id >= 0 && id < vocab)
@@ -127,41 +81,35 @@ std::string format_logprob_line(const float* logits, int64_t vocab, int32_t toke
         for (int64_t j = 0; j < k; ++j)
             add(order[(size_t) j]);
     }
-    return line + "\n";
+    return out;
 }
 
 void RowLogprobs::start(LogprobRequest r, int64_t first, std::vector<int32_t> forced) {
     request_ = std::move(r);
     first_ = first;
     forced_ = std::move(forced);
-    lines_.clear();
+    noted_.clear();
 }
 
 void RowLogprobs::note(int64_t pos, int32_t token, int64_t vocab, const std::function<bool(float*)>& copy) {
-    if (request_.top < 0 || pos < first_ || token < 0)
+    if (!are_wanted() || pos < first_ || token < 0)
         return;
     logits_.resize((size_t) vocab);
     const float* logits = copy(logits_.data()) ? logits_.data() : nullptr;
     const size_t answer = (size_t) (pos - first_);   // the answer token's index
-    std::string& line = lines_[pos] =
-        format_logprob_line(logits, vocab, answer < forced_.size() ? forced_[answer] : token, request_);
+    TokenLogprobs& noted = noted_[pos] =
+        get_token_logprobs(logits, vocab, answer < forced_.size() ? forced_[answer] : token, request_);
     if (answer < forced_.size() && logits) {
-        char buf[24];
-        std::snprintf(buf, sizeof buf, " h=%016llx",
+        char hash[20];
+        std::snprintf(hash, sizeof hash, "%016llx",
                       (unsigned long long) strata::core::fnv1a64(logits, sizeof(float) * (size_t) vocab));
-        line.insert(line.size() - 1, buf);
+        noted.hash = hash;
     }
 }
 
-std::string RowLogprobs::take(int64_t pos) {
-    if (request_.top < 0)
-        return "";
-    const auto found = lines_.find(pos);
-    if (found == lines_.end())
-        return "LP nan\n";
-    std::string line = std::move(found->second);
-    lines_.erase(found);
-    return line;
+TokenLogprobs RowLogprobs::take(int64_t pos) {
+    auto noted = noted_.extract(pos);
+    return noted.empty() ? TokenLogprobs{} : std::move(noted.mapped());
 }
 
 std::vector<uint64_t> parse_hex_list(const std::string& text) {
@@ -196,23 +144,5 @@ bool parse_i64_list(const char* s, std::vector<int64_t>& out, std::string& err) 
     if (out.empty()) { err = "token list was empty"; return false; }
     return true;
 }
-
-namespace {
-/// Appends the key=value words at `p` to `keys`, up to the first word without '=', and leaves `p` at that word.
-void read_keys(const char*& p, std::vector<std::pair<std::string, std::string>>& keys) {
-    for (;;) {
-        while (*p == ' ') ++p;
-        const char* start = p;
-        while (*p != '\0' && *p != ' ') ++p;
-        const std::string word(start, (size_t) (p - start));
-        const size_t eq = word.find('=');
-        if (word.empty() || eq == std::string::npos) {
-            p = start;
-            return;
-        }
-        keys.emplace_back(word.substr(0, eq), word.substr(eq + 1));
-    }
-}
-}  // namespace
 
 }  // namespace strata::serve

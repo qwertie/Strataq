@@ -1,15 +1,15 @@
 # Closing: what ends the engine, and when
 
 The server stops its engine when it unloads a model or shuts down cleanly. A server that crashes or is killed
-closes the engine's input pipe, and the engine then ends as it does after `QUIT`, even in the middle of an answer.
+closes the engine's input pipe, and the engine then ends as it does after `quit`, even in the middle of an answer.
 
 ## The clean path
 
 The server stops on Ctrl+C or SIGTERM (`app/src/server/main.ts`), and unloads a model when another is loaded. Either
 way `AppServer.close()` or `unload()` (`app/src/server/app.ts`) stops what the model started:
 
-- **The engine** (`Engine.stop()`, `app/src/engine/engine.ts`): writes `STOP` (running answers end at their next step)
-  and `QUIT`, closes the engine's input, and kills it if it has not ended after 20 s, or 140 s when it saves
+- **The engine** (`Engine.stop()`, `app/src/engine/engine.ts`): writes `quit` (running answers end at their next step),
+  closes the engine's input, and kills it if it has not ended after 20 s, or 140 s when it saves
   conversations on shutdown (`save-on-shutdown`).
 - **The picture reader** (`app/src/engine/picture-reader.ts`): `QUIT`, then killed after 10 s.
 - **MCP servers** (`app/src/mcp/transports.ts`): their input is closed; after 2 s their process tree gets SIGTERM,
@@ -21,17 +21,17 @@ clean path does not run then; the engine's input closes, as below.
 ## End of input
 
 The end of the engine's input means the server has stopped, or is gone and reads no more answers. The engine's
-loop uses `Input` (`engine/src/common/serve/loop.cpp`), which then raises the stop flag for every request, so a
-prompt read stops at its next chunk. After taking any queued command lines, `Loop::next` ends the loop without
-waiting for running answers to finish (`app/tests/engine.test.ts` checks this with the protocol driver).
-Closing input also cancels work when commands come from a file or pipe; keep input open to receive the answers.
+`Protocol` (`engine/src/common/serve/protocol.cpp`) then stops every request, so a prompt read ends within a few
+layers. After the queued commands, `Protocol::next` ends the loop without waiting for running answers to finish
+(`app/tests/engine.test.ts` checks this with the protocol driver). Closing input also cancels work when commands come
+from a file or pipe; keep input open to receive the answers.
 
 - The paged engines (`strata-qwen4`, `strata-ds41`) then save conversations when `save-on-shutdown` is on
-  (`PagedEngine::serve`), as after `QUIT`.
+  (`PagedEngine::serve`), as after `quit`.
 - The picture reader (`strata-vision`) ends at `QUIT` or at the end of its input.
 
 On Linux, a program that writes to a pipe no one reads gets SIGPIPE, which ends it at once. The engine writes a
-`STATS` line every second, so after a server crash it would end before it could save. `Input` ignores SIGPIPE, so
+`status` line every 500 ms, so after a server crash it would end before it could save. `Protocol` ignores SIGPIPE, so
 such a write fails instead (read from the code, not tested on Linux). Windows has no SIGPIPE; the write fails.
 
 The engine's input thread uses `read()` on the descriptor, not `std::cin`, so an engine ending on an error cannot
@@ -49,5 +49,5 @@ Strataq keeps no record of the processes it started, so it does not look for lef
 ## Tests
 
 `app/tests/lifecycle.test.ts` checks `Engine` with a fake child process: start failures, the startup log kept for an
-early exit, `QUIT` to an engine too old for the request protocol, and refusing work after the engine has ended. No
+early exit, refusing an engine that speaks an older protocol, and refusing work after the engine has ended. No
 test kills a real server and checks that its engine ended or that the GPU memory came back.

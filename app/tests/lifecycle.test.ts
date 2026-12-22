@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { Engine } from '../src/engine/engine.ts';
+import { Engine, type StartOptions } from '../src/engine/engine.ts';
 
 const { spawn } = vi.hoisted(() => ({ spawn: vi.fn() }));
 vi.mock('node:child_process', () => ({ spawn }));
@@ -55,7 +55,7 @@ describe('Engine lifecycle', () => {
     it.each(['error: strata-qwen4: expert upload failed', 'strata-qwen4: fatal: expert upload failed'])(
         'exposes runtime diagnostic %s while leaving warnings and progress alone', async diagnostic => {
         const starting = start();
-        child.stdout.write('READY 8192 requests\n');
+        child.stdout.write(READY);
         const engine = await starting;
         child.stderr.write('strata: warning: recovery from an error: succeeded\nstrata: reading weights\n');
         expect(engine.problem).toBeUndefined();
@@ -68,7 +68,7 @@ describe('Engine lifecycle', () => {
 
     it('keeps an old error visible without attributing a later crash to it', async () => {
         const starting = start();
-        child.stdout.write('READY 8192 requests\n');
+        child.stdout.write(READY);
         const engine = await starting;
         child.stderr.write('error: an earlier operation failed\n' + 'progress\n'.repeat(80));
         child.emit('exit', 3);
@@ -78,7 +78,7 @@ describe('Engine lifecycle', () => {
 
     it('retains a fatal diagnostic after long cleanup output', async () => {
         const starting = start();
-        child.stdout.write('READY 8192 requests\n');
+        child.stdout.write(READY);
         const engine = await starting;
         child.stderr.write('strata-qwen4: FATAL GPU failure\n' + 'cleanup\n'.repeat(80));
         child.emit('exit', 3);
@@ -103,70 +103,80 @@ describe('Engine lifecycle', () => {
         await expectEarlyExitLog(child, lines, expected);
     });
 
-    it('ignores loading status after a startup timeout while the process is still exiting', async () => {
+    it('fails a start that takes too long once the process has ended, and ignores its status until then', async () => {
         vi.useFakeTimers();
         try {
             child.kill.mockImplementation(() => true);
-            const onStatus = vi.fn();
-            const starting = start(onStatus);
-            const rejected = expect(starting).rejects.toThrow('not ready after 1 s');
+            const onDoing = vi.fn();
+            const starting = start({ onDoing });
+            const onEnd = vi.fn();
+            const rejected = expect(starting.finally(onEnd)).rejects.toThrow('not ready after 1 s');
             await vi.advanceTimersByTimeAsync(1000);
-            await rejected;
-            child.stdout.write('STATUS Late loading update\n');
-            expect(onStatus).not.toHaveBeenCalled();
+            expect(child.kill).toHaveBeenCalled();
+            child.stdout.write('{"status":{"seconds":1,"doing":"Late loading update"}}\n');
+            await vi.advanceTimersByTimeAsync(10);
+            expect(onDoing).not.toHaveBeenCalled();
+            expect(onEnd).not.toHaveBeenCalled();
             child.emit('exit', 0);
+            await rejected;
         } finally {
             vi.useRealTimers();
         }
     });
 
-    it('stops an engine that has no request protocol', async () => {
+    it('ends an engine that speaks an older protocol', async () => {
         const starting = start();
-        child.stdin.on('data', data => {
-            if (data.toString().includes('QUIT'))
-                child.emit('exit', 0);
-        });
-        child.stdout.write('READY 8192\n');
+        child.stdout.write('READY 8192 stop requests\n');
         await expect(starting).rejects.toThrow('too old');
+        expect(child.kill).toHaveBeenCalled();
     });
 
-    it('keeps the STATUS text the engine says while it loads, before READY and after it', async () => {
+    it('ends a start that is cancelled', async () => {
+        const abort = new AbortController();
+        const starting = start({ signal: abort.signal });
+        abort.abort(new Error('changed my mind'));
+        await expect(starting).rejects.toThrow('changed my mind');
+        expect(child.kill).toHaveBeenCalled();
+    });
+
+    it('says what the engine is doing before it is ready and after it, until it exits', async () => {
         const seen: (string | undefined)[] = [];
-        const starting = start(status => seen.push(status));
-        child.stdout.write("STATUS Reading the model's weights\nSTATUS Setting up the memory pools\n");
-        child.stdout.write('READY 8192 requests\n');
+        const starting = start({ onDoing: doing => seen.push(doing) });
+        child.stdout.write(`${say("Reading the model's weights")}\nsome library's chatter\n${say('Setting up')}\n`);
+        child.stdout.write(READY);
         const engine = await starting;
-        expect(seen).toEqual(["Reading the model's weights", 'Setting up the memory pools']);
-        expect(engine.status).toBeUndefined();   // (READY ends the start's status)
-        const lines: string[] = [];
-        engine.on('line', (line: string) => lines.push(line));
-        await writeLines('STATUS Loading the experts in the background: 42%', 'SOMETHING new');
-        expect(engine.status).toBe('Loading the experts in the background: 42%');
-        expect(lines).toEqual(['SOMETHING new']);
-        await writeLines('STATUS');
-        expect(engine.status).toBeUndefined();
+        expect(seen).toEqual(["Reading the model's weights", 'Setting up']);
+        await writeLines(say('Loading the experts in the background: 42%'));
+        expect(engine.status?.doing).toBe('Loading the experts in the background: 42%');
         expect(seen).toHaveLength(2);   // (the callback is for the start)
-        child.emit('exit', 0);
-    });
-
-    it('clears loading status on exit and ignores stdout that arrives afterwards', async () => {
-        const starting = start();
-        child.stdout.write('READY 8192 requests\n');
-        const engine = await starting;
-        await writeLines('STATUS Loading the experts: 42%');
-        expect(engine.status).toBe('Loading the experts: 42%');
+        await writeLines('{"status":{"seconds":9}}');
+        expect(engine.status).toEqual({ seconds: 9 });
         child.emit('exit', 3);
         expect(engine.status).toBeUndefined();
-        await writeLines('STATUS Loading the experts: 43%');
+        await writeLines(say('Too late'));
         expect(engine.status).toBeUndefined();
+    });
+
+    it('passes the progress of a prompt from the status on to its request', async () => {
+        const starting = start();
+        child.stdout.write(READY);
+        const engine = await starting;
+        const events = engine.generate([1], { maxNew: 1 });
+        const first = events.next();
+        await writeLines('{"status":{"seconds":1,"requests":[{"id":"r1","state":"waiting"}]}}',
+            '{"status":{"seconds":2,"requests":[{"id":"r1","state":"reading","read":30,"total":90,"reused":10}]}}');
+        expect((await first).value).toEqual({ type: 'progress', read: 30, total: 90, reused: 10 });
+        await events.return(undefined);
+        child.emit('exit', 0);
     });
 
     it('rejects work after the process has exited', async () => {
         const starting = start();
-        child.stdout.write('READY 8192 requests\n');
+        child.stdout.write(READY);
         const engine = await starting;
         child.emit('exit', 0);
         await expect(engine.generate([1], { maxNew: 1 }).next()).rejects.toThrow('engine stopped');
+        await expect(engine.getMemory()).rejects.toThrow('engine stopped');
     });
 
     /** Writes lines from the engine and waits until the Engine has read them. */
@@ -177,8 +187,16 @@ describe('Engine lifecycle', () => {
 });
 
 /** Starts the mock process used by these lifecycle checks. */
-function start(onStatus?: (status: string | undefined) => void) {
-    return Engine.start({ exe: 'mock-engine', args: [], cwd: '.', env: {} }, 1, onStatus);
+function start(options: StartOptions = {}) {
+    return Engine.start({ exe: 'mock-engine', args: [], cwd: '.', env: {} }, { readyTimeoutS: 1, ...options });
+}
+
+/** The line of an engine that is ready. */
+const READY = '{"ready":{"maxContext":8192,"info":{}}}\n';
+
+/** Gets a status line that says the engine is `doing` something. */
+function say(doing: string) {
+    return JSON.stringify({ status: { seconds: 1, doing } });
 }
 
 /** Runs startup with `stderrLines`, exits with code 2, and checks the startup log in the error's details. */

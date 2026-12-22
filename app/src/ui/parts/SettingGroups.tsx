@@ -5,7 +5,7 @@ import { InfoTip } from '../common/InfoTip.tsx';
 import { t } from '../i18n.ts';
 
 /** Lays out settings in a form grid under `title`, if given, with the `risky` ones last under "Performance hacks".
- *  Used by the model configuration editor and the Settings tab's live settings; `field` draws one setting; `narrow`
+ *  Used by the model configuration editor and the Tuning page's live settings; `field` draws one setting; `narrow`
  *  fits more fields in a row. Shows nothing when there are no settings. */
 export function SettingGroups(p: { settings: readonly SettingInfo[]; field(s: SettingInfo): ReactNode;
     title?: ReactNode; narrow?: boolean }) {

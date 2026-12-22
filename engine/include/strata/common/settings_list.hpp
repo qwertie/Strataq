@@ -45,7 +45,7 @@ struct SettingInfo {
     SettingStatus status;
     /// What the setting does and its default, in one or two sentences.
     const char* doc;
-    /// May change while the engine runs: the paged engines' CHANGE_SETTINGS takes it, and their memory report's
+    /// May change while the engine runs: the paged engines' `set` takes it, and their memory report's
     /// SETTINGS line gives its value, under this name (src/common/serve/paged_engine.cpp)
     bool live = false;
 };
@@ -68,7 +68,7 @@ const SettingInfo* find_setting(std::string_view name);
 
 /// Gets the name and value that setting or engine option `name`, given `value`, stands for: the primary's name and
 /// value when `name` is an alias, else both as given. For readers of names outside the command line and the
-/// environment, such as the paged engines' CHANGE_SETTINGS.
+/// environment, such as the paged engines' `set`.
 std::pair<std::string, std::string> get_primary_setting(std::string_view name, std::string_view value);
 
 /// Gets the name an engine's parser compares command-line option `option` (such as "--native") with: its primary's

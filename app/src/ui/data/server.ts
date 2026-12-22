@@ -1,18 +1,18 @@
-import { observable } from '@legendapp/state';
+import { batch, observable } from '@legendapp/state';
 import { useSelector } from '@legendapp/state/react';
 import { useEffect } from 'react';
 
-import { type EngineStats } from '../../base/engine-types.ts';
-import { type ServerStatus } from '../../base/monitor-types.ts';
+import { type EngineStatus } from '../../base/engine-types.ts';
+import { STATUS_FEED_INTERVAL_MS, type ServerStatus, type StatusFeedEvent } from '../../base/monitor-types.ts';
 import { type ModelConfigEntry, type ModelConfigList } from '../../base/model-configs.ts';
 import { getProblem, ProblemError } from '../../base/problems.ts';
 
-/** What the UI knows about the server: its status (polled every second), the engine's STATS lines and the model
- *  configuration files. */
+/** What the UI knows about the server: its status and the engine's recent ones, which it sends as they change, and the
+ *  model configuration files. */
 export const server$ = observable({
     status: undefined as ServerStatus | undefined,
-    /** The loaded engine's STATS lines, oldest first (GET /api/stats, polled every 2 seconds). */
-    stats: [] as EngineStats[],
+    /** The loaded engine's statuses of the last minutes, oldest first. */
+    history: [] as EngineStatus[],
     /** False while the server cannot be reached. */
     connected: true,
     configs: [] as ModelConfigEntry[],
@@ -66,31 +66,73 @@ export async function refreshModelConfigs() {
     server$.fromOtherComputer.set(r.fromOtherComputer);
 }
 
-/** Keeps `server$.status` current while the app runs. */
-export function useStatusPolling() {
-    usePolling(async () => {
-        try {
-            server$.status.set(await callApi<ServerStatus>('GET', '/api/status'));
-            server$.connected.set(true);
-        } catch {
-            server$.connected.set(false);
-        }
-    }, 1000, []);
+/** Keeps `server$.status` and `server$.history` current while the app runs, from the server's event stream. */
+export function useStatusFeed() {
+    useEffect(() => {
+        const stop = new AbortController();
+        void followStatus(stop.signal);
+        return () => stop.abort();
+    }, []);
 }
 
-/** Keeps `server$.stats` current while a model is loaded, and empties it when another model loads. */
-export function useStatsPolling() {
-    const config = useSelector(() => server$.status.model.config.get());
-    const loading = useSelector(() => server$.status.loading.get());
-    useEffect(() => server$.stats.set([]), [config, loading]);
-    usePolling(async isCurrent => {
-        if (!config)
+/** Reads the event stream, and opens it again a second after it ends or falls silent, until `signal` aborts. */
+async function followStatus(signal: AbortSignal) {
+    while (!signal.aborted) {
+        const isConnected = await readStatusFeed(signal).then(() => true, () => false);
+        if (signal.aborted)
             return;
-        const stats = await callApi<EngineStats[]>('GET', '/api/stats');
-        if (isCurrent())
-            server$.stats.set(stats);
-    }, 2000, [config, loading]);
+        server$.connected.set(isConnected);
+        await new Promise(resolve => setTimeout(resolve, 1000));
+    }
 }
+
+/** Reads one event stream to its end. Throws if it fails or sends nothing for a few intervals. */
+async function readStatusFeed(signal: AbortSignal) {
+    const silence = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const waitAgain = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => silence.abort(), 4 * STATUS_FEED_INTERVAL_MS);
+    };
+    const decoder = new TextDecoder();
+    let text = '';
+    try {
+        waitAgain();
+        const res = await fetchFromServer('/api/events', { signal: AbortSignal.any([signal, silence.signal]) });
+        if (!res.ok || !res.body)
+            throw new Error(`${res.status} ${res.statusText}`);
+        for (const reader = res.body.getReader(); ;) {
+            waitAgain();
+            const { value, done } = await reader.read();
+            if (done)
+                return;
+            const events = (text += decoder.decode(value, { stream: true })).split('\n\n');
+            text = events.pop()!;
+            for (const event of events)
+                if (event.startsWith('data: '))
+                    takeStatus(JSON.parse(event.slice('data: '.length)));
+        }
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+/** Keeps what an event of the status feed says. */
+function takeStatus({ status, history }: StatusFeedEvent) {
+    batch(() => {
+        const engine = status.model?.engine, kept = history ?? server$.history.peek(), last = kept.at(-1);
+        server$.connected.set(true);
+        server$.status.set(status);
+        // (the seconds start again with each engine)
+        if (!engine || last && engine.seconds < last.seconds)
+            server$.history.set(engine ? [engine] : []);
+        else if (history || engine.seconds !== last?.seconds)
+            server$.history.set([...kept, ...engine.seconds === last?.seconds ? [] : [engine]].slice(-HISTORY_LENGTH));
+    });
+}
+
+/** Engine statuses kept for the charts: two minutes'. */
+const HISTORY_LENGTH = 240;
 
 /** Gets how many downloads the server has finished (ServerStatus.finishedDownloads), for the effects that look again
  *  at what depends on downloaded files (the engines, say) when a download finishes. */

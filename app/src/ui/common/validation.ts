@@ -29,9 +29,9 @@ export class ValidationIssues extends Map<string, Issue> {
         return this;
     }
 
-    /** Returns true if any message is an error. */
-    hasErrors() {
-        return [...this.values()].some(issue => issue.severity === 'error');
+    /** Finds the first message that is an error, e.g. to show it where the field may be out of sight. */
+    findError() {
+        return [...this.values()].find(issue => issue.severity === 'error')?.message;
     }
 }
 

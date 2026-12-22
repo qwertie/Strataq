@@ -1,6 +1,6 @@
 // strata/base/gpu/traffic.hpp - the bytes moved between host memory and each GPU: copies both ways, and a GPU's reads
 // and writes of host memory in place (mapped, page-locked memory), and how many experts went to it.  Each total only
-// grows.  The paged engine sends them once a second on its STATS line (contracts/requests.md); the server and the
+// grows.  The paged engine sends them on its `status` line (contracts/protocol.md); the server and the
 // web Monitor turn them into rates.
 #pragma once
 

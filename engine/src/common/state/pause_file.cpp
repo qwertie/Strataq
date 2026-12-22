@@ -80,27 +80,6 @@ bool write_pause_file(const std::string& path, const SessionFileIdentity& identi
     return publish_file(f, temporary, path, ok, err);
 }
 
-bool copy_pause_file(const std::string& from, const std::string& to, std::string& err) {
-    err.clear();
-    PauseStream src, dst;
-    src.reset(open_file(from, "rb"));
-    const std::string temporary = to + ".tmp";
-    dst.reset(open_file(temporary, "wbx"));
-    if (!dst) {
-        err = "cannot create " + temporary;
-        return false;
-    }
-    std::vector<uint8_t> buffer(1u << 20);
-    bool ok = src != nullptr;
-    while (ok) {
-        const size_t n = std::fread(buffer.data(), 1, buffer.size(), src.get());
-        ok = std::fwrite(buffer.data(), 1, n, dst.get()) == n && !std::ferror(src.get());
-        if (n < buffer.size())
-            break;
-    }
-    return publish_file(dst, temporary, to, ok, err);
-}
-
 SessionError open_pause_file(const std::string& path, const SessionFileIdentity& identity, uint64_t max_tokens,
                              PauseStream& file, PauseHeader& head, std::string& err) {
     const auto refuse = [&](SessionError kind, const std::string& why) {

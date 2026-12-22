@@ -1,8 +1,9 @@
 // strata/base/platform/hardware_monitor.hpp - the readings of `strataq-util --hardware-monitor`, which the app's
-// Monitor tab shows (app/src/engine/hardware-monitor.ts): each GPU's load, memory, temperature, power and PCIe traffic,
-// and the disks' read rate. The sources need no GPU context: NVIDIA's NVML library (nvml.hpp), Windows' performance
-// counters (Task Manager's GPU and disk figures, found by their English names so that the system's language does not
-// matter) and, on Linux, the amdgpu driver's sysfs files and /proc/diskstats.  A value no source has is left out.
+// Activity page shows (app/src/engine/hardware-monitor.ts): each GPU's load, memory, temperature, power and PCIe
+// traffic, and the disks' read rate. The sources need no GPU context: NVIDIA's NVML library (nvml.hpp), Windows'
+// performance counters (Task Manager's GPU and disk figures, found by their English names so that the system's language
+// does not matter) and, on Linux, the amdgpu driver's sysfs files and /proc/diskstats.  A value no source has is left
+// out.
 #pragma once
 
 #include <array>

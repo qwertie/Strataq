@@ -170,10 +170,11 @@ public:
     /// earlier stage is a chunk or more ahead of the last one by the time `on_chunk` runs, so this is where a
     /// mid-prompt checkpoint takes each stage's part.  Runs on that stage's thread, with its device current.
     std::function<bool(int64_t done, std::string& err)> on_stage_chunk;
-    /// Single card only: estimated prompt position from the share of layers processed.
-    std::function<void(int64_t)> on_layer;
+    /// Gets the estimated prompt position as this stage goes through a chunk: from the layers its GPU has finished.
+    std::function<void(int64_t)> on_progress;
 
-    /// Checked before every chunk: true stops the prompt early (`run` returns false with err "cancelled").
+    /// Checked before every chunk and, without a layer split, in every layer: true stops the prompt early (`run`
+    /// returns false with err "cancelled").
     std::function<bool()> should_stop;
     /// The first stage only, checked before every chunk but the first: true ends the run there as if the prompt
     /// ended there.  `run` returns true once every stage has read the tokens before that chunk, and `stopped_at()`
@@ -288,6 +289,9 @@ private:
     /// leaves them alone when they hold that already.  `init` and raise_chunk_limit use it.
     bool reserve_chunk(std::size_t T, std::string& err);
     void release();                          // the destructor's cleanup (also `reset`'s)
+    /// Asks should_stop; true (with `err` "cancelled" and this stage's streams idle) when the read ends here.
+    bool is_stopped(std::string& err);
+
     struct Impl;
     std::unique_ptr<Impl> impl_;
     PrefillStats stats_;

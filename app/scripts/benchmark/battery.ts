@@ -7,7 +7,7 @@ import { type EngineSetting, type MemoryReport } from '../../src/base/engine-typ
 import { getNumber } from '../../src/base/settings.ts';
 import { ENGINE_SAMPLING_KEYS } from '../../src/server/model.ts';
 
-/** How a setting of a test's `set` reaches the engine: in its requests, by CHANGE_SETTINGS before the test, or as
+/** How a setting of a test's `set` reaches the engine: in its requests, by `set` before the test, or as
  *  an argument of an engine start for the test alone. */
 export type SettingRoute = 'request' | 'live' | 'restart';
 

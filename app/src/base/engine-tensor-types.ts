@@ -93,6 +93,6 @@ export function findUnsupportedTypes(arch: string, tensors: Iterable<TensorHeade
  *  cannot run, in the page's language (in English on the server). */
 export function describeUnsupportedTypes(types: readonly string[]): string {
     return t('This model file stores some of its weights as {types}, which Strataq\'s engine cannot run yet. '
-        + 'Choose another pack (quantization) of this model on the Download tab.',
+        + 'Choose another pack (quantization) of this model on the Get models page.',
     { types: types.join(', ') }, 'models.unsupported-types');
 }

@@ -97,13 +97,6 @@ int main() {
           "a file with more tokens than the engine holds is refused");
     check(open_pause_file(path + ".none", identity, 100, file, got, err) == SessionError::io, "a missing file is io");
 
-    const std::string copy = path + ".copy";
-    check(copy_pause_file(path, copy, err) && copy_pause_file(path, copy, err) &&
-              open_pause_file(copy, identity, 100, file, got, err) == SessionError::none,
-          "a durable copy can replace an existing named session");
-    file.reset();
-    std::filesystem::remove(copy);
-
     const auto size = std::filesystem::file_size(path);
     std::filesystem::resize_file(path, size - 1);
     check(open_pause_file(path, identity, 100, file, got, err) == SessionError::invalid,

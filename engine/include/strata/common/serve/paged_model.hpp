@@ -14,6 +14,7 @@
 #include "strata/common/experts/expert_skips.hpp"
 #include "strata/common/experts/layer_split.hpp"
 #include "strata/common/kernels/draft_rule.hpp"
+#include "strata/common/serve/protocol.hpp"
 #include "strata/common/serve/request.hpp"
 #include "strata/common/spec/step.hpp"
 #include "strata/common/state/conversation_file.hpp"
@@ -39,7 +40,7 @@ struct PagedCard {
     size_t index = 0;                             ///< its place among the cards
     int dev = 0;
     int64_t lb = 0, le = 0;                       ///< it runs layers [lb, le)
-    /// its memory's id in GET_MEMORY_USE and CHANGE_SETTINGS: gpu<dev>, and gpu<dev>.<index> for a card on the GPU of
+    /// its memory's id in the memory report: gpu<dev>, and gpu<dev>.<index> for a card on the GPU of
     /// an earlier card (the test of a split on one GPU)
     std::string id;
     strata::core::LinkSpeed link;                 ///< its link to RAM, measured at start
@@ -119,6 +120,8 @@ struct PagedModelFacts {
     int max_concurrent = 0;
     /// the most restore points a request's prompt read keeps (marks=, tail=, shared=; keep_restore_point); 0: none
     int restore_points = 0;
+    /// Whether a prompt read given up inside a chunk (PromptControl::should_stop) can go back to where it started.
+    bool keeps_read_start = false;
     /// where every prompt read also keeps the model's own checkpoints (keep_restore_point, whatever restore_points
     /// is); the default keeps none
     strata::core::CheckpointPlacement checkpoints;
@@ -156,12 +159,11 @@ struct RequestStart {
 };
 
 
-/// What a request's DONE line reports (PagedModel::print_done).
+/// What a request's `done` reports.
 struct RequestDone {
     int64_t produced = 0;                ///< the tokens answered
     int64_t prompt = 0;                  ///< the prompt's tokens
     int64_t resumed = 0;                 ///< of them, the tokens the conversation held already
-    int64_t read = 0;                    ///< of them, the tokens read (the rest of the prompt but its last token)
     double prompt_ms = 0, decode_ms = 0;
     const char* finish = "length";       ///< why it ended: stop, length, cancel, ...
     int64_t guessed = 0, guessed_right = 0;   ///< the drafter's guesses, and how many were kept
@@ -176,16 +178,16 @@ public:
 
     /// What the engine reads of the model; the model fills it before serve_paged_model.
     PagedModelFacts facts;
-    /// Per session: the LP lines its request asked for, which the engine starts with each request and prints with
-    /// the tokens a step keeps; the model notes them as it picks tokens (note_logprobs).
+    /// Per session: the log probabilities its request asked for, which the engine starts with each request and sends
+    /// with the tokens a step keeps; the model notes them as it picks tokens (note_logprobs).
     std::vector<RowLogprobs> logprobs;
     /// Per expert of the trunk's layers (layer * n_expert + expert): the routings get_usage counted while the engine
     /// served, without the adaptive tier's decay; empty when get_usage is.  What the model may keep of its experts'
     /// use once serve_paged_model returns.
     std::vector<float> routed_since_start;
 
-    /// Notes the LP line of `token`, picked after `session`'s row at `pos`, when its request asked for one; `copy`
-    /// then writes that row's head logits (`vocab` floats) on the host.
+    /// Notes the log probabilities of `token`, picked after `session`'s row at `pos`, when its request asked for one;
+    /// `copy` then writes that row's head logits (`vocab` floats) on the host.
     void note_logprobs(int session, int64_t pos, int32_t token, int64_t vocab,
                        const std::function<bool(float*)>& copy) {
         if ((size_t) session < logprobs.size())
@@ -194,7 +196,7 @@ public:
 
     /// Validates a request's pictures before taking a conversation, and fills the empty `images` with where each
     /// picture starts and a hash of its content, in prompt order.
-    virtual bool prepare_images(const RequestLine& request, const std::vector<int64_t>& ids,
+    virtual bool prepare_images(const Command& request, const std::vector<int64_t>& ids,
                                 std::vector<strata::core::ConversationImageKey>& images, std::string& err) = 0;
     /// Attaches the validated pictures to the selected conversation.
     virtual void attach_images(const PagedParts& parts) = 0;
@@ -239,7 +241,7 @@ public:
     /// blocks have no count); the tier then swaps them as it swaps the trunk's.
     virtual std::vector<float>& get_usage() = 0;
     /// Gets how many experts the CPU has computed since the model loaded, each (layer, expert) counted once a step;
-    /// the engine's STATS line reports the decode steps' share of it.
+    /// the engine's status line reports the decode steps' share of it.
     virtual int64_t get_cpu_experts() const = 0;
     /// Makes the model run layers [card.lb, card.le) on `card` (the layer cut moved); false (and `err`) when its
     /// dense tensors could not reload or its windows could not discard the old layers. The engine calls it
@@ -342,10 +344,11 @@ public:
         /// Asked at the chunk ends after a run's first: true ends the run there, keeping the chunks read.  Null:
         /// never (a run that may yield keeps fewer chunks in flight).
         std::function<bool()> should_yield;
-        std::function<bool()> should_stop;       ///< True abandons the run (a STOP): the read fails with "cancelled".
-        std::function<void(int64_t)> progress;   ///< Gets the position a run reached between on_chunk calls.
-        /// Estimated position at a layer boundary where it is safe to inspect memory.
-        std::function<void(int64_t)> on_layer;
+        /// True gives the read up: it fails with "cancelled". Asked at least once a layer where the model can.
+        std::function<bool()> should_stop;
+        /// Gets the position the read has reached, estimated within a chunk from the layers the GPU has finished.
+        /// Called on one thread at a time, at least twice a second where the model can.
+        std::function<void(int64_t)> on_progress;
     };
     /// Reads `ids[from, from + n)` into the conversation of `parts`, asking `control` on the way; the drafter reads it
     /// too when `drafting`.  `took` gets the tokens read: fewer than `n` after a yield, when the engine runs other
@@ -415,13 +418,9 @@ public:
     virtual bool switch_drafter(bool on, std::string& err) = 0;
     /// Sets which drafts the verify rows of sampled requests keep from the next step on (draft_rule.hpp).
     virtual void set_draft_rule(strata::kernels::DraftRule rule) = 0;
-    /// Prints the INFO lines that start the protocol: `slots` batch slots, `spec` rows a conversation's step may run
-    /// (0: no drafting).
-    virtual void print_info(int slots, int spec) const = 0;
-    /// Prints the DONE line that ends a request, in the fields the model's old engine wrote (the server reads each
-    /// engine's).
-    virtual void print_done(const RequestDone& done) const = 0;
-    /// Called after each DONE and BDONE line (a batch request has both): DeepSeek writes its expert profile back, as its
+    /// Adds the model's facts for people to `info` of the `ready` line.
+    virtual void describe(Json& info) const = 0;
+    /// Called after each request: DeepSeek writes its expert profile back, as its
     /// old engine does after each request.
     virtual void end_request() {}
     /// Allows a family to replace individual proposals with a shared network forward pass.

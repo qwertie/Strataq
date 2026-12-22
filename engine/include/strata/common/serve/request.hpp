@@ -1,11 +1,9 @@
-// strata/common/serve/request.hpp - a request line of the server's protocol, split into its parts:
-//
-//     RUN    <request-id> <max_new> [key=value ...] <id,id,...>
-//     RUNI   <request-id> <max_new> [key=value ...] <file> <id,id,...>   (the prompt's pictures are in <file>)
-//
-// The keys every engine reads are the sampling ones (Sampling); the others belong to one engine, and an engine skips
-// a key it does not know.  Absent keys keep greedy decoding without penalties.
+// strata/common/serve/request.hpp - the arguments of a `generate` command (docs/contracts/protocol.md) that every
+// model reads: sampling, log probabilities and restore points. An engine skips an argument it does not know. Absent
+// ones keep greedy decoding without penalties.
 #pragma once
+
+#include "strata/base/json.hpp"
 
 #include <cstdint>
 #include <functional>
@@ -15,23 +13,6 @@
 #include <vector>
 
 namespace strata::serve {
-
-/// One request line's parts, as the line gives them: whether they make sense is the engine's to check.
-struct RequestLine {
-    std::string request_id;    ///< RUN / RUNI identity, independent of execution placement.
-    bool pictures = false;      ///< RUNI
-    long long max_new = 0;      ///< the most tokens to generate (0 where the line has no number)
-    bool has_max_new = false;   ///< whether a number stood where max_new goes
-    std::vector<std::pair<std::string, std::string>> keys;   ///< the key=value options, in the line's order
-    std::string file;           ///< RUNI's picture file; empty when no space and ids follow it
-    std::string ids;            ///< the rest of the line: the prompt's token ids, comma-separated
-};
-
-/// Checks the single-word identities used by generation and command envelopes.
-bool is_protocol_identity(const std::string& id);
-
-/// Splits `line` into `out`; false when it is not a request line.  The options end at the first word without '='.
-bool parse_request_line(const std::string& line, RequestLine& out);
 
 /// The sampling options of a request: temperature=F top_p=F top_k=N min_p=F seed=N penalty_last_n=N
 /// penalty_repeat=F penalty_freq=F penalty_present=F.
@@ -46,10 +27,10 @@ struct Sampling {
 /// Stores `value` in `s` if `key` names a sampling option; false for any other key.
 bool read_sampling_key(const std::string& key, const std::string& value, Sampling& s);
 
-/// The log probabilities a request asks for, which the engine prints as an LP line after each token's T line:
+/// The log probabilities a request asks for, which the engine sends with its tokens:
 /// logprobs=K and allowed=a,b,c.
 struct LogprobRequest {
-    int top = -1;                    ///< K (0..20): how many of the most likely tokens to list; -1: no LP lines
+    int top = -1;                    ///< K (0..20): how many of the most likely tokens to list; -1: none
     std::vector<int32_t> allowed;    ///< token ids listed instead of the K most likely (the server renormalises them)
 };
 
@@ -71,33 +52,41 @@ struct RestorePointRequest {
 /// Stores `value` in `r` if `key` is marks, tail, shared or pin; false for any other key.
 bool read_restore_point_key(const std::string& key, const std::string& value, RestorePointRequest& r);
 
-/// Formats the LP line of `token` from the `vocab` logits of the row it was picked after (before penalties and
-/// temperature): "LP <logprob> [id:logprob ...]\n", listing r.allowed (but `token` and ids past the vocabulary) or
-/// else the r.top most likely tokens; "LP nan\n" when `logits` is null or `token` lies outside the vocabulary.
-std::string format_logprob_line(const float* logits, int64_t vocab, int32_t token, const LogprobRequest& r);
+/// One written token's log probabilities, as a `tokens` line sends them.
+struct TokenLogprobs {
+    /// [<the token's>, [<id>, <log probability>], ...]; [null] when its logits were lost.
+    Json row = Json::array().add(nullptr);
+    std::string hash;   ///< of the row's logits, for a forced token
+};
 
-/// One conversation's LP lines in the paged engine: the model formats one for each token it picks (note), the engine
-/// prints those of the tokens a step kept (take).  A step's rejected guesses leave lines that a later row at the same
-/// position replaces.
+/// Gets the log probabilities of `token` from the `vocab` logits of the row it was picked after (before penalties and
+/// temperature), and those of r.allowed (but `token` and ids past the vocabulary) or else the r.top most likely tokens.
+/// `logits` may be null: they were lost.
+TokenLogprobs get_token_logprobs(const float* logits, int64_t vocab, int32_t token, const LogprobRequest& r);
+
+/// One conversation's log probabilities in the paged engine: the model notes them for each token it picks (note), the
+/// engine sends those of the tokens a step kept (take).  A step's rejected guesses leave some that a later row at the
+/// same position replaces.
 class RowLogprobs {
 public:
     /// Starts a request that asked for `r` and whose first answer token follows the row at `first`; `forced` are the
-    /// tokens its answer is made of (spec::Decoding::forced), whose LP lines replace the model's picks with them and
-    /// end with " h=" and a hash of the row's logits for checking bitwise equality (subject to hash collisions).
+    /// tokens its answer is made of (spec::Decoding::forced), which replace the model's picks here, with a hash of each
+    /// row's logits for checking bitwise equality (subject to hash collisions).
     void start(LogprobRequest r, int64_t first, std::vector<int32_t> forced = {});
-    /// Formats the LP line of `token`, picked after the row at `pos`, when the request asked for LP lines and the row
-    /// is past its prompt; `copy` then writes that row's `vocab` head logits on the host (false: they are lost).
+    /// Tells whether the request asked for log probabilities.
+    bool are_wanted() const { return request_.top >= 0; }
+    /// Notes `token`, picked after the row at `pos`, when they are wanted and the row is past its prompt; `copy` then
+    /// writes that row's `vocab` head logits on the host (false: they are lost).
     void note(int64_t pos, int32_t token, int64_t vocab, const std::function<bool(float*)>& copy);
-    /// Gets and forgets the LP line of the token picked after the row at `pos`: "" when the request asked for none,
-    /// "LP nan\n" when no line was noted.
-    std::string take(int64_t pos);
+    /// Gets and forgets what was noted for the token picked after the row at `pos`.
+    TokenLogprobs take(int64_t pos);
 
 private:
     LogprobRequest request_;
     int64_t first_ = 0;
-    std::vector<int32_t> forced_;            ///< start's
-    std::map<int64_t, std::string> lines_;   ///< by the row's position
-    std::vector<float> logits_;              ///< note's host copy of one row
+    std::vector<int32_t> forced_;                ///< start's
+    std::map<int64_t, TokenLogprobs> noted_;     ///< by the row's position
+    std::vector<float> logits_;                  ///< note's host copy of one row
 };
 
 /// Reads comma-separated hexadecimal numbers (the img_keys option: one key per picture); empty if any is malformed.

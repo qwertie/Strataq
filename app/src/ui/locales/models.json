@@ -49,16 +49,6 @@
         "ru": "Отладка: вывод, трассировки, дампы и проверки",
         "zh": "调试：打印、跟踪、转储和检查"
     },
-    "Advanced settings": {
-        "de": "Erweiterte Einstellungen",
-        "es": "Ajustes avanzados",
-        "fr": "Réglages avancés",
-        "ja": "詳細設定",
-        "ko": "고급 설정",
-        "pt": "Configurações avançadas",
-        "ru": "Расширенные настройки",
-        "zh": "高级设置"
-    },
     "Done": {
         "de": "Fertig",
         "es": "Listo",
@@ -150,15 +140,15 @@
         "zh": "连接你的应用"
     },
     "connect.help": {
-        "en": "Strataq answers the OpenAI Chat Completions API (/v1/chat/completions), the OpenAI Responses API (/v1/responses, which Codex uses) and the Anthropic Messages API (/v1/messages), with streaming, reasoning and tool calls. Apps on this computer need no API key; type anything if an app insists on one. Apps on other computers send the API key shown below.",
-        "de": "Strataq beantwortet die OpenAI Chat Completions API (/v1/chat/completions), die OpenAI Responses API (/v1/responses, die Codex nutzt) und die Anthropic Messages API (/v1/messages), mit Streaming, Denken und Werkzeugaufrufen. Apps auf diesem Computer brauchen keinen API-Schlüssel; gib irgendetwas ein, wenn eine App darauf besteht. Apps auf anderen Computern senden den unten gezeigten API-Schlüssel.",
-        "es": "Strataq responde a la API OpenAI Chat Completions (/v1/chat/completions), a la API OpenAI Responses (/v1/responses, la que usa Codex) y a la API Anthropic Messages (/v1/messages), con streaming, razonamiento y llamadas a herramientas. Las aplicaciones de este ordenador no necesitan clave de API; escribe cualquier cosa si una aplicación la exige. Las aplicaciones de otros ordenadores envían la clave de API que se muestra abajo.",
-        "fr": "Strataq répond à l'API OpenAI Chat Completions (/v1/chat/completions), à l'API OpenAI Responses (/v1/responses, utilisée par Codex) et à l'API Anthropic Messages (/v1/messages), avec streaming, raisonnement et appels d'outils. Les applications de cet ordinateur n'ont pas besoin de clé d'API ; tapez n'importe quoi si une application en exige une. Les applications d'autres ordinateurs envoient la clé d'API affichée ci-dessous.",
-        "ja": "Strataq は OpenAI Chat Completions API (/v1/chat/completions)、OpenAI Responses API (/v1/responses、Codex が使用)、Anthropic Messages API (/v1/messages) に、ストリーミング、推論、ツール呼び出し付きで応答します。このコンピューター上のアプリには API キーは不要です。アプリが要求する場合は何を入力してもかまいません。他のコンピューター上のアプリは、下に表示される API キーを送ります。",
-        "ko": "Strataq는 OpenAI Chat Completions API(/v1/chat/completions), OpenAI Responses API(/v1/responses, Codex가 사용), Anthropic Messages API(/v1/messages)에 스트리밍, 추론, 도구 호출과 함께 응답합니다. 이 컴퓨터의 앱에는 API 키가 필요 없습니다. 앱이 키를 요구하면 아무거나 입력하세요. 다른 컴퓨터의 앱은 아래에 표시된 API 키를 보냅니다.",
-        "pt": "O Strataq atende a API OpenAI Chat Completions (/v1/chat/completions), a API OpenAI Responses (/v1/responses, usada pelo Codex) e a API Anthropic Messages (/v1/messages), com streaming, raciocínio e chamadas de ferramentas. Os aplicativos neste computador não precisam de chave de API; digite qualquer coisa se um aplicativo exigir. Os aplicativos em outros computadores enviam a chave de API mostrada abaixo.",
-        "ru": "Strataq отвечает на OpenAI Chat Completions API (/v1/chat/completions), OpenAI Responses API (/v1/responses, его использует Codex) и Anthropic Messages API (/v1/messages) — с потоковой передачей, рассуждением и вызовами инструментов. Приложениям на этом компьютере ключ API не нужен; если приложение требует его, введите что угодно. Приложения на других компьютерах отправляют ключ API, показанный ниже.",
-        "zh": "Strataq 支持 OpenAI Chat Completions API（/v1/chat/completions）、OpenAI Responses API（/v1/responses，Codex 使用）和 Anthropic Messages API（/v1/messages），包括流式输出、推理和工具调用。这台电脑上的应用不需要 API 密钥；如果应用坚持要求，随便输入即可。其他电脑上的应用发送下面显示的 API 密钥。"
+        "en": "Strataq answers the OpenAI Chat Completions API (/v1/chat/completions), the OpenAI Responses API (/v1/responses, which Codex uses) and the Anthropic Messages API (/v1/messages), with streaming, reasoning and tool calls. Apps on this computer need no API key; type anything if an app insists on one. Apps on other computers send the API key shown above.",
+        "de": "Strataq beantwortet die OpenAI Chat Completions API (/v1/chat/completions), die OpenAI Responses API (/v1/responses, die Codex nutzt) und die Anthropic Messages API (/v1/messages), mit Streaming, Denken und Werkzeugaufrufen. Apps auf diesem Computer brauchen keinen API-Schlüssel; gib irgendetwas ein, wenn eine App darauf besteht. Apps auf anderen Computern senden den oben gezeigten API-Schlüssel.",
+        "es": "Strataq responde a la API OpenAI Chat Completions (/v1/chat/completions), a la API OpenAI Responses (/v1/responses, la que usa Codex) y a la API Anthropic Messages (/v1/messages), con streaming, razonamiento y llamadas a herramientas. Las aplicaciones de este ordenador no necesitan clave de API; escribe cualquier cosa si una aplicación la exige. Las aplicaciones de otros ordenadores envían la clave de API que se muestra arriba.",
+        "fr": "Strataq répond à l'API OpenAI Chat Completions (/v1/chat/completions), à l'API OpenAI Responses (/v1/responses, utilisée par Codex) et à l'API Anthropic Messages (/v1/messages), avec streaming, raisonnement et appels d'outils. Les applications de cet ordinateur n'ont pas besoin de clé d'API ; tapez n'importe quoi si une application en exige une. Les applications d'autres ordinateurs envoient la clé d'API affichée ci-dessus.",
+        "ja": "Strataq は OpenAI Chat Completions API (/v1/chat/completions)、OpenAI Responses API (/v1/responses、Codex が使用)、Anthropic Messages API (/v1/messages) に、ストリーミング、推論、ツール呼び出し付きで応答します。このコンピューター上のアプリには API キーは不要です。アプリが要求する場合は何を入力してもかまいません。他のコンピューター上のアプリは、上に表示される API キーを送ります。",
+        "ko": "Strataq는 OpenAI Chat Completions API(/v1/chat/completions), OpenAI Responses API(/v1/responses, Codex가 사용), Anthropic Messages API(/v1/messages)에 스트리밍, 추론, 도구 호출과 함께 응답합니다. 이 컴퓨터의 앱에는 API 키가 필요 없습니다. 앱이 키를 요구하면 아무거나 입력하세요. 다른 컴퓨터의 앱은 위에 표시된 API 키를 보냅니다.",
+        "pt": "O Strataq atende a API OpenAI Chat Completions (/v1/chat/completions), a API OpenAI Responses (/v1/responses, usada pelo Codex) e a API Anthropic Messages (/v1/messages), com streaming, raciocínio e chamadas de ferramentas. Os aplicativos neste computador não precisam de chave de API; digite qualquer coisa se um aplicativo exigir. Os aplicativos em outros computadores enviam a chave de API mostrada acima.",
+        "ru": "Strataq отвечает на OpenAI Chat Completions API (/v1/chat/completions), OpenAI Responses API (/v1/responses, его использует Codex) и Anthropic Messages API (/v1/messages) — с потоковой передачей, рассуждением и вызовами инструментов. Приложениям на этом компьютере ключ API не нужен; если приложение требует его, введите что угодно. Приложения на других компьютерах отправляют ключ API, показанный выше.",
+        "zh": "Strataq 支持 OpenAI Chat Completions API（/v1/chat/completions）、OpenAI Responses API（/v1/responses，Codex 使用）和 Anthropic Messages API（/v1/messages），包括流式输出、推理和工具调用。这台电脑上的应用不需要 API 密钥；如果应用坚持要求，随便输入即可。其他电脑上的应用发送上面显示的 API 密钥。"
     },
     "OpenAI base URL": {
         "de": "OpenAI-Basis-URL",
@@ -300,16 +290,6 @@
         "ru": "Продолжить",
         "zh": "继续"
     },
-    "Make a model configuration": {
-        "de": "Modellkonfiguration anlegen",
-        "es": "Crear una configuración de modelo",
-        "fr": "Créer une configuration de modèle",
-        "ja": "モデル構成を作成",
-        "ko": "모델 구성 만들기",
-        "pt": "Criar uma configuração de modelo",
-        "ru": "Создать конфигурацию модели",
-        "zh": "创建模型配置"
-    },
     "Remove": {
         "de": "Entfernen",
         "es": "Quitar",
@@ -352,15 +332,15 @@
         "zh": "下载模型"
     },
     "downloads.help": {
-        "en": "Strataq downloads a model's files from Hugging Face, one download at a time. Downloads go on after Strataq restarts, and when the connection drops they wait and try again by themselves. A downloaded model runs once a model configuration names it: click Make a model configuration when it has finished, or select the model on the Models tab.",
-        "de": "Strataq lädt die Dateien eines Modells von Hugging Face herunter, einen Download nach dem anderen. Downloads gehen nach einem Neustart von Strataq weiter, und bricht die Verbindung ab, warten sie und versuchen es von selbst erneut. Ein heruntergeladenes Modell läuft, sobald eine Modellkonfiguration es nennt: Klicke auf „Modellkonfiguration anlegen“, wenn es fertig ist, oder wähle das Modell auf dem Tab „Modelle“.",
-        "es": "Strataq descarga los archivos de un modelo desde Hugging Face, una descarga cada vez. Las descargas continúan cuando Strataq se reinicia, y si se corta la conexión esperan y vuelven a intentarlo solas. Un modelo descargado funciona cuando una configuración de modelo lo nombra: haz clic en Crear una configuración de modelo cuando termine, o selecciona el modelo en la pestaña Modelos.",
-        "fr": "Strataq télécharge les fichiers d'un modèle depuis Hugging Face, un téléchargement à la fois. Les téléchargements continuent après un redémarrage de Strataq et, quand la connexion tombe, ils attendent et réessaient d'eux-mêmes. Un modèle téléchargé tourne dès qu'une configuration de modèle le nomme : cliquez sur Créer une configuration de modèle quand il est terminé, ou sélectionnez le modèle dans l'onglet Modèles.",
-        "ja": "Strataq はモデルのファイルを Hugging Face から一度に一つずつダウンロードします。ダウンロードは Strataq を再起動しても続き、接続が切れると待ってから自動で再試行します。ダウンロードしたモデルは、モデル構成がそれを指定すると動きます。完了したら「モデル構成を作成」をクリックするか、「モデル」タブでそのモデルを選んでください。",
-        "ko": "Strataq는 Hugging Face에서 모델 파일을 한 번에 하나씩 내려받습니다. 다운로드는 Strataq를 다시 시작해도 이어지며, 연결이 끊기면 기다렸다가 스스로 다시 시도합니다. 내려받은 모델은 모델 구성이 그 모델을 지정하면 실행됩니다. 다 받으면 모델 구성 만들기를 클릭하거나, 모델 탭에서 그 모델을 선택하세요.",
-        "pt": "O Strataq baixa os arquivos de um modelo do Hugging Face, um download por vez. Os downloads continuam depois que o Strataq reinicia e, quando a conexão cai, eles esperam e tentam de novo sozinhos. Um modelo baixado roda quando uma configuração de modelo o nomeia: clique em Criar uma configuração de modelo quando terminar, ou selecione o modelo na aba Modelos.",
-        "ru": "Strataq скачивает файлы модели с Hugging Face по одной загрузке за раз. Загрузки продолжаются после перезапуска Strataq, а при обрыве связи ждут и сами пробуют снова. Скачанная модель работает, когда её называет конфигурация модели: нажмите «Создать конфигурацию модели», когда загрузка закончится, или выберите модель на вкладке «Модели».",
-        "zh": "Strataq 从 Hugging Face 下载模型的文件，一次一个下载。Strataq 重启后下载会继续；连接中断时会等待并自动重试。下载的模型在某个模型配置指向它后即可运行：下载完成后点击“创建模型配置”，或在“模型”标签页中选择该模型。"
+        "en": "Strataq downloads a model's files from Hugging Face, one download at a time. Downloads go on after Strataq restarts, and when the connection drops they wait and try again by themselves. When a model has finished, click Set up to choose its settings.",
+        "de": "Strataq lädt die Dateien eines Modells von Hugging Face herunter, einen Download nach dem anderen. Downloads gehen nach einem Neustart von Strataq weiter, und bricht die Verbindung ab, warten sie und versuchen es von selbst erneut. Wenn ein Modell fertig ist, klicke auf „Einrichten“, um seine Einstellungen zu wählen.",
+        "es": "Strataq descarga los archivos de un modelo desde Hugging Face, una descarga cada vez. Las descargas continúan cuando Strataq se reinicia, y si se corta la conexión esperan y vuelven a intentarlo solas. Cuando un modelo haya terminado, haz clic en Configurar para elegir sus ajustes.",
+        "fr": "Strataq télécharge les fichiers d'un modèle depuis Hugging Face, un téléchargement à la fois. Les téléchargements continuent après un redémarrage de Strataq et, quand la connexion tombe, ils attendent et réessaient d'eux-mêmes. Quand un modèle est terminé, cliquez sur Configurer pour choisir ses réglages.",
+        "ja": "Strataq はモデルのファイルを Hugging Face から一度に一つずつダウンロードします。ダウンロードは Strataq を再起動しても続き、接続が切れると待ってから自動で再試行します。モデルのダウンロードが終わったら「設定する」をクリックして設定を選んでください。",
+        "ko": "Strataq는 Hugging Face에서 모델 파일을 한 번에 하나씩 내려받습니다. 다운로드는 Strataq를 다시 시작해도 이어지며, 연결이 끊기면 기다렸다가 스스로 다시 시도합니다. 모델이 다 받아지면 설정하기를 클릭해 설정을 고르세요.",
+        "pt": "O Strataq baixa os arquivos de um modelo do Hugging Face, um download por vez. Os downloads continuam depois que o Strataq reinicia e, quando a conexão cai, eles esperam e tentam de novo sozinhos. Quando um modelo terminar, clique em Configurar para escolher as configurações dele.",
+        "ru": "Strataq скачивает файлы модели с Hugging Face по одной загрузке за раз. Загрузки продолжаются после перезапуска Strataq, а при обрыве связи ждут и сами пробуют снова. Когда модель скачается, нажмите «Настроить», чтобы выбрать её настройки.",
+        "zh": "Strataq 从 Hugging Face 下载模型的文件，一次一个下载。Strataq 重启后下载会继续；连接中断时会等待并自动重试。模型下载完成后，点击“设置”来选择它的设置。"
     },
     "Strataq lists no models to download.": {
         "de": "Strataq listet keine Modelle zum Herunterladen.",
@@ -667,15 +647,15 @@
         "zh": "正在查找最新发布版的引擎…"
     },
     "engine.downloading": {
-        "en": "Downloading {name}; the Download tab shows how far it is. When it has finished, Strataq finds the program by itself.",
-        "de": "Lade {name} herunter; der Tab „Herunterladen“ zeigt den Fortschritt. Wenn es fertig ist, findet Strataq das Programm von selbst.",
-        "es": "Descargando {name}; la pestaña Descargar muestra cuánto falta. Cuando termine, Strataq encontrará el programa solo.",
-        "fr": "Téléchargement de {name} ; l'onglet Télécharger montre où il en est. Quand il a fini, Strataq trouve le programme tout seul.",
-        "ja": "{name} をダウンロードしています。進み具合は「ダウンロード」タブに表示されます。終わると Strataq が自動でプログラムを見つけます。",
-        "ko": "{name}을(를) 내려받는 중입니다. 진행 상황은 다운로드 탭에 표시됩니다. 끝나면 Strataq가 프로그램을 스스로 찾습니다.",
-        "pt": "Baixando {name}; a aba Baixar mostra o progresso. Quando terminar, o Strataq encontra o programa sozinho.",
-        "ru": "Скачивается {name}; ход загрузки виден на вкладке «Скачать». Когда она закончится, Strataq сам найдёт программу.",
-        "zh": "正在下载 {name}；“下载”标签页会显示进度。完成后 Strataq 会自动找到该程序。"
+        "en": "Downloading {name}; the Get models page shows how far it is. When it has finished, Strataq finds the program by itself.",
+        "de": "Lade {name} herunter; die Seite „Modelle holen“ zeigt den Fortschritt. Wenn es fertig ist, findet Strataq das Programm von selbst.",
+        "es": "Descargando {name}; la página Obtener modelos muestra cuánto falta. Cuando termine, Strataq encontrará el programa solo.",
+        "fr": "Téléchargement de {name} ; la page Obtenir des modèles montre où il en est. Quand il a fini, Strataq trouve le programme tout seul.",
+        "ja": "{name} をダウンロードしています。進み具合は「モデルを入手」ページに表示されます。終わると Strataq が自動でプログラムを見つけます。",
+        "ko": "{name}을(를) 내려받는 중입니다. 진행 상황은 모델 받기 페이지에 표시됩니다. 끝나면 Strataq가 프로그램을 스스로 찾습니다.",
+        "pt": "Baixando {name}; a página Obter modelos mostra o progresso. Quando terminar, o Strataq encontra o programa sozinho.",
+        "ru": "Скачивается {name}; ход загрузки виден на странице «Получить модели». Когда она закончится, Strataq сам найдёт программу.",
+        "zh": "正在下载 {name}；“获取模型”页面会显示进度。完成后 Strataq 会自动找到该程序。"
     },
     "Add-ons": {
         "de": "Zusätze",
@@ -798,46 +778,6 @@
         "pt": "o nome do modelo",
         "ru": "имя модели",
         "zh": "模型的名称"
-    },
-    "Shown in the table and used in the file name: <name>.json.": {
-        "de": "Wird in der Tabelle angezeigt und im Dateinamen verwendet: <name>.json.",
-        "es": "Se muestra en la tabla y se usa en el nombre del archivo: <name>.json.",
-        "fr": "Affiché dans le tableau et utilisé dans le nom du fichier : <name>.json.",
-        "ja": "表に表示され、ファイル名 <name>.json に使われます。",
-        "ko": "표에 표시되고 파일 이름 <name>.json에 쓰입니다.",
-        "pt": "Aparece na tabela e é usado no nome do arquivo: <name>.json.",
-        "ru": "Показывается в таблице и используется в имени файла: <name>.json.",
-        "zh": "显示在表格中，并用于文件名：<name>.json。"
-    },
-    "More settings": {
-        "de": "Weitere Einstellungen",
-        "es": "Más ajustes",
-        "fr": "Plus de réglages",
-        "ja": "その他の設定",
-        "ko": "추가 설정",
-        "pt": "Mais configurações",
-        "ru": "Другие настройки",
-        "zh": "更多设置"
-    },
-    "Advanced settings…": {
-        "de": "Erweiterte Einstellungen…",
-        "es": "Ajustes avanzados…",
-        "fr": "Réglages avancés…",
-        "ja": "詳細設定…",
-        "ko": "고급 설정…",
-        "pt": "Configurações avançadas…",
-        "ru": "Расширенные настройки…",
-        "zh": "高级设置…"
-    },
-    "Every other setting the engine reads, with the engine's own descriptions.": {
-        "de": "Alle anderen Einstellungen, die die Engine liest, mit den Beschreibungen der Engine.",
-        "es": "Todos los demás ajustes que lee el motor, con las descripciones del propio motor.",
-        "fr": "Tous les autres réglages que lit le moteur, avec les descriptions du moteur lui-même.",
-        "ja": "エンジンが読むその他すべての設定 (エンジン自身の説明付き)。",
-        "ko": "엔진이 읽는 그 밖의 모든 설정과 엔진 자체의 설명.",
-        "pt": "Todas as outras configurações que o motor lê, com as descrições do próprio motor.",
-        "ru": "Все прочие настройки, которые читает движок, с его собственными описаниями.",
-        "zh": "引擎读取的所有其他设置，附带引擎自己的说明。"
     },
     "Files and environment": {
         "de": "Dateien und Umgebung",
@@ -1009,16 +949,6 @@
         "ru": "Переменные окружения (ИМЯ=значение на строку)",
         "zh": "环境变量（每行 NAME=value）"
     },
-    "Default sampling": {
-        "de": "Standard-Sampling",
-        "es": "Muestreo predeterminado",
-        "fr": "Échantillonnage par défaut",
-        "ja": "既定のサンプリング",
-        "ko": "기본 샘플링",
-        "pt": "Amostragem padrão",
-        "ru": "Выборка по умолчанию",
-        "zh": "默认采样"
-    },
     "model card": {
         "de": "Modellkarte",
         "es": "ficha del modelo",
@@ -1129,27 +1059,6 @@
         "ru": "Укажите размер контекста (не меньше 256 токенов).",
         "zh": "请设置上下文大小（至少 256 个令牌）。"
     },
-    "models.help": {
-        "en": "Each row is a model configuration: a file (<name>.json in {folder}) that names a model and the settings to run it with. Select one and click Load model. A row with only a model is a downloaded model that no model configuration names yet: select it and click New model configuration.",
-        "de": "Jede Zeile ist eine Modellkonfiguration: eine Datei (<name>.json in {folder}), die ein Modell und die Einstellungen nennt, mit denen es läuft. Wähle eine aus und klicke auf „Modell laden“. Eine Zeile mit nur einem Modell ist ein heruntergeladenes Modell, das noch keine Modellkonfiguration nennt: Wähle es aus und klicke auf „Neue Modellkonfiguration“.",
-        "es": "Cada fila es una configuración de modelo: un archivo (<name>.json en {folder}) que nombra un modelo y los ajustes con los que ejecutarlo. Selecciona una y haz clic en Cargar modelo. Una fila con solo un modelo es un modelo descargado que todavía no nombra ninguna configuración de modelo: selecciónalo y haz clic en Nueva configuración de modelo.",
-        "fr": "Chaque ligne est une configuration de modèle : un fichier (<name>.json dans {folder}) qui nomme un modèle et les réglages avec lesquels le faire tourner. Sélectionnez-en une et cliquez sur Charger le modèle. Une ligne avec seulement un modèle est un modèle téléchargé qu'aucune configuration de modèle ne nomme encore : sélectionnez-le et cliquez sur Nouvelle configuration de modèle.",
-        "ja": "各行はモデル構成です。モデル構成とは、モデルとその実行設定を指定するファイル ({folder} 内の <name>.json) です。1 つ選んで「モデルを読み込む」をクリックします。モデルだけの行は、まだどのモデル構成にも指定されていないダウンロード済みのモデルです。選んで「新しいモデル構成」をクリックしてください。",
-        "ko": "각 행은 모델 구성입니다. 모델 구성은 모델과 그 실행 설정을 지정하는 파일({folder}의 <name>.json)입니다. 하나를 선택하고 모델 불러오기를 클릭하세요. 모델만 있는 행은 아직 어떤 모델 구성도 지정하지 않은 내려받은 모델입니다. 선택하고 새 모델 구성을 클릭하세요.",
-        "pt": "Cada linha é uma configuração de modelo: um arquivo (<name>.json em {folder}) que nomeia um modelo e as configurações com que rodá-lo. Selecione uma e clique em Carregar modelo. Uma linha só com um modelo é um modelo baixado que nenhuma configuração de modelo nomeia ainda: selecione-o e clique em Nova configuração de modelo.",
-        "ru": "Каждая строка — это конфигурация модели: файл (<name>.json в {folder}), который называет модель и настройки для её запуска. Выберите одну и нажмите «Загрузить модель». Строка, где есть только модель, — это скачанная модель, которую ещё не называет ни одна конфигурация: выберите её и нажмите «Новая конфигурация модели».",
-        "zh": "每一行是一个模型配置：一个文件（{folder} 中的 <name>.json），指定一个模型以及运行它的设置。选择一个，然后点击“加载模型”。只有模型的行是尚未被任何模型配置指定的已下载模型：选择它并点击“新建模型配置”。"
-    },
-    "No models set up. Click New model configuration to choose a model.": {
-        "de": "Keine Modelle eingerichtet. Klicke auf „Neue Modellkonfiguration“, um ein Modell zu wählen.",
-        "es": "No hay modelos configurados. Haz clic en Nueva configuración de modelo para elegir uno.",
-        "fr": "Aucun modèle configuré. Cliquez sur Nouvelle configuration de modèle pour en choisir un.",
-        "ja": "モデルが設定されていません。「新しいモデル構成」をクリックしてモデルを選んでください。",
-        "ko": "설정된 모델이 없습니다. '새 모델 구성'을 클릭해 모델을 고르세요.",
-        "pt": "Nenhum modelo configurado. Clique em Nova configuração de modelo para escolher um.",
-        "ru": "Модели не настроены. Нажмите «Новая конфигурация модели», чтобы выбрать модель.",
-        "zh": "尚未设置模型。点击“新建模型配置”选择一个模型。"
-    },
     "Edit": {
         "de": "Bearbeiten",
         "es": "Editar",
@@ -1169,36 +1078,6 @@
         "pt": "Excluir",
         "ru": "Удалить",
         "zh": "删除"
-    },
-    "(this can take minutes)": {
-        "de": "(das kann Minuten dauern)",
-        "es": "(puede tardar unos minutos)",
-        "fr": "(cela peut prendre quelques minutes)",
-        "ja": "(数分かかることがあります)",
-        "ko": "(몇 분 걸릴 수 있습니다)",
-        "pt": "(isto pode levar minutos)",
-        "ru": "(это может занять несколько минут)",
-        "zh": "（可能需要几分钟）"
-    },
-    "Unload model": {
-        "de": "Modell entladen",
-        "es": "Descargar el modelo de memoria",
-        "fr": "Décharger le modèle",
-        "ja": "モデルを解放",
-        "ko": "모델 내리기",
-        "pt": "Descarregar o modelo",
-        "ru": "Выгрузить модель",
-        "zh": "卸载模型"
-    },
-    "Load model": {
-        "de": "Modell laden",
-        "es": "Cargar modelo",
-        "fr": "Charger le modèle",
-        "ja": "モデルを読み込む",
-        "ko": "모델 불러오기",
-        "pt": "Carregar modelo",
-        "ru": "Загрузить модель",
-        "zh": "加载模型"
     },
     "Delete model configuration": {
         "de": "Modellkonfiguration löschen",
@@ -1221,36 +1100,6 @@
         "ru": "Удалить конфигурацию модели {name} навсегда? Её файл {file} будет удалён; файлы самой модели не затрагиваются.",
         "zh": "要永久删除模型配置 {name} 吗？其文件 {file} 会被删除；模型本身的文件不受影响。"
     },
-    "Name": {
-        "de": "Name",
-        "es": "Nombre",
-        "fr": "Nom",
-        "ja": "名前",
-        "ko": "이름",
-        "pt": "Nome",
-        "ru": "Имя",
-        "zh": "名称"
-    },
-    "Family": {
-        "de": "Familie",
-        "es": "Familia",
-        "fr": "Famille",
-        "ja": "ファミリー",
-        "ko": "계열",
-        "pt": "Família",
-        "ru": "Семейство",
-        "zh": "系列"
-    },
-    "Max context": {
-        "de": "Max. Kontext",
-        "es": "Contexto máx.",
-        "fr": "Contexte max.",
-        "ja": "最大コンテキスト",
-        "ko": "최대 컨텍스트",
-        "pt": "Contexto máx.",
-        "ru": "Макс. контекст",
-        "zh": "最大上下文"
-    },
     "Loaded": {
         "de": "Geladen",
         "es": "Cargado",
@@ -1260,16 +1109,6 @@
         "pt": "Carregado",
         "ru": "Загружена",
         "zh": "已加载"
-    },
-    "Loading": {
-        "de": "Lädt",
-        "es": "Cargando",
-        "fr": "Chargement",
-        "ja": "読み込み中",
-        "ko": "불러오는 중",
-        "pt": "Carregando",
-        "ru": "Загрузка",
-        "zh": "加载中"
     },
     "Saved in": {
         "de": "Gespeichert in",
@@ -1340,16 +1179,6 @@
         "pt": "Cada modelo vai em sua própria pasta dentro desta: {folder}.",
         "ru": "Каждая модель кладётся в свою папку внутри этой: {folder}.",
         "zh": "每个模型都放在此文件夹内各自的文件夹中：{folder}。"
-    },
-    "(choose a model)": {
-        "de": "(Modell wählen)",
-        "es": "(elige un modelo)",
-        "fr": "(choisissez un modèle)",
-        "ja": "(モデルを選択)",
-        "ko": "(모델 선택)",
-        "pt": "(escolha um modelo)",
-        "ru": "(выберите модель)",
-        "zh": "（选择一个模型）"
     },
     "downloads.choose-pack": {
         "en": "Choose a pack: a version of the model's files. This PC has {ram} GB of RAM and {graphics} GB of graphics memory, {all} GB in all.",
@@ -1589,16 +1418,6 @@
         "ru": "Скачать",
         "zh": "下载"
     },
-    "{name}: downloading (listed on the Download tab)": {
-        "de": "{name}: wird heruntergeladen (aufgeführt auf dem Tab „Herunterladen“)",
-        "es": "{name}: descargando (aparece en la pestaña Descargar)",
-        "fr": "{name} : téléchargement en cours (listé dans l'onglet Télécharger)",
-        "ja": "{name}: ダウンロード中 (「ダウンロード」タブに表示)",
-        "ko": "{name}: 내려받는 중(다운로드 탭에 표시)",
-        "pt": "{name}: baixando (listado na aba Baixar)",
-        "ru": "{name}: скачивается (в списке на вкладке «Скачать»)",
-        "zh": "{name}：正在下载（列在“下载”标签页中）"
-    },
     "Start-up settings": {
         "de": "Starteinstellungen",
         "es": "Ajustes de inicio",
@@ -1621,15 +1440,15 @@
         "zh": "这些在模型运行时保持不变。要修改其中一项，请卸载模型，在这里修改，然后重新加载模型。"
     },
     "config.live-help": {
-        "en": "What these are when the model loads. While it runs, they can also change on the Settings tab.",
-        "de": "Ihre Werte beim Laden des Modells. Während es läuft, lassen sie sich auch auf dem Tab „Einstellungen“ ändern.",
-        "es": "Sus valores cuando el modelo se carga. Mientras funciona, también pueden cambiarse en la pestaña Ajustes.",
-        "fr": "Leurs valeurs au chargement du modèle. Pendant qu'il tourne, ils peuvent aussi changer dans l'onglet Réglages.",
-        "ja": "モデルを読み込むときの値です。実行中は「設定」タブでも変更できます。",
-        "ko": "모델을 불러올 때의 값입니다. 실행 중에는 설정 탭에서도 바꿀 수 있습니다.",
-        "pt": "Os valores delas quando o modelo carrega. Enquanto ele roda, também podem mudar na aba Configurações.",
-        "ru": "Их значения при загрузке модели. Пока она работает, их можно менять и на вкладке «Настройки».",
-        "zh": "这些是模型加载时的值。模型运行时，也可以在“设置”标签页中修改。"
+        "en": "What these are when the model loads. While it runs, they can also change on the Tuning page.",
+        "de": "Ihre Werte beim Laden des Modells. Während es läuft, lassen sie sich auch auf der Seite „Tuning“ ändern.",
+        "es": "Sus valores cuando el modelo se carga. Mientras funciona, también pueden cambiarse en la página Ajustes.",
+        "fr": "Leurs valeurs au chargement du modèle. Pendant qu'il tourne, ils peuvent aussi changer sur la page Réglages.",
+        "ja": "モデルを読み込むときの値です。実行中は「調整」ページでも変更できます。",
+        "ko": "모델을 불러올 때의 값입니다. 실행 중에는 조정 페이지에서도 바꿀 수 있습니다.",
+        "pt": "Os valores delas quando o modelo carrega. Enquanto ele roda, também podem mudar na página Ajustes.",
+        "ru": "Их значения при загрузке модели. Пока она работает, их можно менять и на странице «Настройка».",
+        "zh": "这些是模型加载时的值。模型运行时，也可以在“调优”页面中修改。"
     },
     "Only the computer that runs Strataq can change these.": {
         "de": "Nur der Computer, auf dem Strataq läuft, kann diese ändern.",
@@ -1702,15 +1521,15 @@
         "zh": "正在后台加载专家：{percent}%"
     },
     "models.unsupported-types": {
-        "en": "This model file stores some of its weights as {types}, which Strataq's engine cannot run yet. Choose another pack (quantization) of this model on the Download tab.",
-        "de": "Diese Modelldatei speichert einige ihrer Gewichte als {types}, was die Engine von Strataq noch nicht ausführen kann. Wähle im Tab „Herunterladen“ ein anderes Paket (Quantisierung) dieses Modells.",
-        "es": "Este archivo de modelo guarda algunos de sus pesos como {types}, que el motor de Strataq aún no puede ejecutar. Elige otro paquete (cuantización) de este modelo en la pestaña Descargar.",
-        "fr": "Ce fichier de modèle stocke une partie de ses poids en {types}, que le moteur de Strataq ne sait pas encore exécuter. Choisissez un autre paquet (quantification) de ce modèle dans l'onglet Télécharger.",
-        "ja": "このモデルファイルは重みの一部を {types} で保存しています。Strataq のエンジンはまだこれを実行できません。「ダウンロード」タブでこのモデルの別のパック (量子化) を選んでください。",
-        "ko": "이 모델 파일은 가중치 일부를 {types}(으)로 저장합니다. Strataq의 엔진은 아직 이를 실행할 수 없습니다. 다운로드 탭에서 이 모델의 다른 팩(양자화)을 고르세요.",
-        "pt": "Este arquivo de modelo guarda alguns dos seus pesos como {types}, que o motor do Strataq ainda não consegue executar. Escolha outro pacote (quantização) deste modelo na aba Baixar.",
-        "ru": "Этот файл модели хранит часть весов в формате {types}, который движок Strataq пока не умеет выполнять. Выберите другой пакет (квантование) этой модели на вкладке «Скачать».",
-        "zh": "此模型文件的部分权重以 {types} 存储，Strataq 的引擎目前还无法运行。请在“下载”标签页选择此模型的另一个包（量化版本）。"
+        "en": "This model file stores some of its weights as {types}, which Strataq's engine cannot run yet. Choose another pack (quantization) of this model on the Get models page.",
+        "de": "Diese Modelldatei speichert einige ihrer Gewichte als {types}, was die Engine von Strataq noch nicht ausführen kann. Wähle auf der Seite „Modelle holen“ ein anderes Paket (Quantisierung) dieses Modells.",
+        "es": "Este archivo de modelo guarda algunos de sus pesos como {types}, que el motor de Strataq aún no puede ejecutar. Elige otro paquete (cuantización) de este modelo en la página Obtener modelos.",
+        "fr": "Ce fichier de modèle stocke une partie de ses poids en {types}, que le moteur de Strataq ne sait pas encore exécuter. Choisissez un autre paquet (quantification) de ce modèle sur la page Obtenir des modèles.",
+        "ja": "このモデルファイルは重みの一部を {types} で保存しています。Strataq のエンジンはまだこれを実行できません。「モデルを入手」ページでこのモデルの別のパック (量子化) を選んでください。",
+        "ko": "이 모델 파일은 가중치 일부를 {types}(으)로 저장합니다. Strataq의 엔진은 아직 이를 실행할 수 없습니다. 모델 받기 페이지에서 이 모델의 다른 팩(양자화)을 고르세요.",
+        "pt": "Este arquivo de modelo guarda alguns dos seus pesos como {types}, que o motor do Strataq ainda não consegue executar. Escolha outro pacote (quantização) deste modelo na página Obter modelos.",
+        "ru": "Этот файл модели хранит часть весов в формате {types}, который движок Strataq пока не умеет выполнять. Выберите другой пакет (квантование) этой модели на странице «Получить модели».",
+        "zh": "此模型文件的部分权重以 {types} 存储，Strataq 的引擎目前还无法运行。请在“获取模型”页面选择此模型的另一个包（量化版本）。"
     },
     "✓ {name} found": {
         "de": "✓ {name} gefunden",
@@ -1721,5 +1540,185 @@
         "pt": "✓ {name} encontrado",
         "ru": "✓ {name}: найдено",
         "zh": "✓ 已找到{name}"
+    },
+    "Who may use it": {
+        "de": "Wer es benutzen darf",
+        "es": "Quién puede usarlo",
+        "fr": "Qui peut l'utiliser",
+        "ja": "使える人",
+        "ko": "사용할 수 있는 사람",
+        "pt": "Quem pode usar",
+        "ru": "Кто может пользоваться",
+        "zh": "谁可以使用"
+    },
+    "Set up": {
+        "de": "Einrichten",
+        "es": "Configurar",
+        "fr": "Configurer",
+        "ja": "設定する",
+        "ko": "설정하기",
+        "pt": "Configurar",
+        "ru": "Настроить",
+        "zh": "设置"
+    },
+    "{name}: downloading (listed on the Get models page)": {
+        "de": "{name}: wird heruntergeladen (aufgeführt auf der Seite „Modelle holen“)",
+        "es": "{name}: descargando (aparece en la página Obtener modelos)",
+        "fr": "{name} : téléchargement en cours (listé sur la page Obtenir des modèles)",
+        "ja": "{name}: ダウンロード中 (「モデルを入手」ページに表示)",
+        "ko": "{name}: 내려받는 중(모델 받기 페이지에 표시)",
+        "pt": "{name}: baixando (listado na página Obter modelos)",
+        "ru": "{name}: скачивается (в списке на странице «Получить модели»)",
+        "zh": "{name}：正在下载（列在“获取模型”页面中）"
+    },
+    "Performance": {
+        "de": "Leistung",
+        "es": "Rendimiento",
+        "fr": "Performances",
+        "ja": "パフォーマンス",
+        "ko": "성능",
+        "pt": "Desempenho",
+        "ru": "Производительность",
+        "zh": "性能"
+    },
+    "Sampling": {
+        "de": "Sampling",
+        "es": "Muestreo",
+        "fr": "Échantillonnage",
+        "ja": "サンプリング",
+        "ko": "샘플링",
+        "pt": "Amostragem",
+        "ru": "Выборка",
+        "zh": "采样"
+    },
+    "All engine settings": {
+        "de": "Alle Engine-Einstellungen",
+        "es": "Todos los ajustes del motor",
+        "fr": "Tous les réglages du moteur",
+        "ja": "エンジンの全設定",
+        "ko": "모든 엔진 설정",
+        "pt": "Todas as configurações do motor",
+        "ru": "Все настройки движка",
+        "zh": "所有引擎设置"
+    },
+    "Used when a request does not say. Empty fields follow the model's own card.": {
+        "de": "Gilt, wenn eine Anfrage nichts angibt. Leere Felder folgen der Modellkarte.",
+        "es": "Se usa cuando una petición no lo indica. Los campos vacíos siguen la ficha del modelo.",
+        "fr": "Utilisé quand une requête ne précise rien. Les champs vides suivent la fiche du modèle.",
+        "ja": "リクエストに指定がないときに使われます。空の欄はモデルカードの値に従います。",
+        "ko": "요청에 지정이 없을 때 쓰입니다. 빈칸은 모델 카드의 값을 따릅니다.",
+        "pt": "Usado quando uma requisição não especifica. Campos vazios seguem a ficha do modelo.",
+        "ru": "Используется, если в запросе это не указано. Пустые поля берутся из карточки модели.",
+        "zh": "请求未指定时使用。留空则采用模型卡中的值。"
+    },
+    "Shown on the Models page and used in the file name: <name>.json.": {
+        "de": "Wird auf der Seite „Modelle“ angezeigt und im Dateinamen verwendet: <name>.json.",
+        "es": "Se muestra en la página Modelos y se usa en el nombre del archivo: <name>.json.",
+        "fr": "Affiché sur la page Modèles et utilisé dans le nom du fichier : <name>.json.",
+        "ja": "「モデル」ページに表示され、ファイル名 <name>.json に使われます。",
+        "ko": "모델 페이지에 표시되고 파일 이름 <name>.json에 쓰입니다.",
+        "pt": "Aparece na página Modelos e é usado no nome do arquivo: <name>.json.",
+        "ru": "Показывается на странице «Модели» и используется в имени файла: <name>.json.",
+        "zh": "显示在“模型”页面，并用于文件名：<name>.json。"
+    },
+    "Add a model file…": {
+        "de": "Modelldatei hinzufügen…",
+        "es": "Añadir un archivo de modelo…",
+        "fr": "Ajouter un fichier de modèle…",
+        "ja": "モデルファイルを追加…",
+        "ko": "모델 파일 추가…",
+        "pt": "Adicionar um arquivo de modelo…",
+        "ru": "Добавить файл модели…",
+        "zh": "添加模型文件…"
+    },
+    "My models": {
+        "de": "Meine Modelle",
+        "es": "Mis modelos",
+        "fr": "Mes modèles",
+        "ja": "マイモデル",
+        "ko": "내 모델",
+        "pt": "Meus modelos",
+        "ru": "Мои модели",
+        "zh": "我的模型"
+    },
+    "Get models": {
+        "de": "Modelle holen",
+        "es": "Obtener modelos",
+        "fr": "Obtenir des modèles",
+        "ja": "モデルを入手",
+        "ko": "모델 받기",
+        "pt": "Obter modelos",
+        "ru": "Получить модели",
+        "zh": "获取模型"
+    },
+    "Get a model": {
+        "de": "Ein Modell holen",
+        "es": "Obtener un modelo",
+        "fr": "Obtenir un modèle",
+        "ja": "モデルを入手する",
+        "ko": "모델 하나 받기",
+        "pt": "Obter um modelo",
+        "ru": "Получить модель",
+        "zh": "获取一个模型"
+    },
+    "No models yet. Download one, or add a model file you have.": {
+        "de": "Noch keine Modelle. Lade eines herunter oder füge eine vorhandene Modelldatei hinzu.",
+        "es": "Aún no hay modelos. Descarga uno o añade un archivo de modelo que tengas.",
+        "fr": "Pas encore de modèle. Téléchargez-en un ou ajoutez un fichier de modèle que vous avez.",
+        "ja": "まだモデルがありません。ダウンロードするか、手元のモデルファイルを追加してください。",
+        "ko": "아직 모델이 없습니다. 하나 내려받거나 가지고 있는 모델 파일을 추가하세요.",
+        "pt": "Ainda não há modelos. Baixe um ou adicione um arquivo de modelo que você tenha.",
+        "ru": "Моделей пока нет. Скачайте модель или добавьте имеющийся файл модели.",
+        "zh": "还没有模型。下载一个，或添加你已有的模型文件。"
+    },
+    "{n} tokens of context": {
+        "de": "{n} Token Kontext",
+        "es": "{n} tokens de contexto",
+        "fr": "{n} tokens de contexte",
+        "ja": "コンテキスト {n} トークン",
+        "ko": "컨텍스트 {n}토큰",
+        "pt": "{n} tokens de contexto",
+        "ru": "контекст: {n} токенов",
+        "zh": "{n} 令牌上下文"
+    },
+    "Copy to a new configuration": {
+        "de": "In eine neue Konfiguration kopieren",
+        "es": "Copiar a una configuración nueva",
+        "fr": "Copier dans une nouvelle configuration",
+        "ja": "新しい構成にコピー",
+        "ko": "새 구성으로 복사",
+        "pt": "Copiar para uma nova configuração",
+        "ru": "Копировать в новую конфигурацию",
+        "zh": "复制为新配置"
+    },
+    "Unload": {
+        "de": "Entladen",
+        "es": "Descargar de memoria",
+        "fr": "Décharger",
+        "ja": "解放",
+        "ko": "내리기",
+        "pt": "Descarregar",
+        "ru": "Выгрузить",
+        "zh": "卸载"
+    },
+    "Load": {
+        "de": "Laden",
+        "es": "Cargar",
+        "fr": "Charger",
+        "ja": "読み込む",
+        "ko": "불러오기",
+        "pt": "Carregar",
+        "ru": "Загрузить",
+        "zh": "加载"
+    },
+    "Downloaded. Choose its settings once, and it is ready to load.": {
+        "de": "Heruntergeladen. Wähle einmal seine Einstellungen, dann lässt es sich laden.",
+        "es": "Descargado. Elige sus ajustes una vez y estará listo para cargarse.",
+        "fr": "Téléchargé. Choisissez ses réglages une fois, et il est prêt à être chargé.",
+        "ja": "ダウンロード済み。一度設定を選べば読み込めます。",
+        "ko": "내려받았습니다. 설정을 한 번 고르면 불러올 수 있습니다.",
+        "pt": "Baixado. Escolha as configurações uma vez e ele estará pronto para carregar.",
+        "ru": "Скачана. Один раз выберите настройки, и её можно загружать.",
+        "zh": "已下载。选择一次设置后即可加载。"
     }
 }

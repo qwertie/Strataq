@@ -9,7 +9,7 @@
  *      npm run hollow -- <family> <pack...|--all> --to DIR [--addons pictures,drafter]
  *          [--exe FILE [--lib-dir DIR] [--logs DIR] [-- engine arguments]]
  *
- *  The files go where the Models tab's downloads put them: DIR/<family>/<pack>, and the add-ons that --addons names
+ *  The files go where the Models page's downloads put them: DIR/<family>/<pack>, and the add-ons that --addons names
  *  (none by default) in DIR/<family>/<family>-shared. It refuses a folder whose file system has no sparse files, and
  *  never replaces a file that is there already (delete old hollow files first).
  *

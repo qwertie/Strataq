@@ -16,7 +16,7 @@ namespace strata::qwen38 {
 /// conversations at once); `--lookahead N`: the most guesses a conversation adds to a step (default 3 with --mtp,
 /// whose drafter stops guessing below --spec-min-p, and 0, no drafting, without it); `--drafter on|off`: with a
 /// lookahead, whether the drafter starts loaded (off: loaded for the conversations' layout, then given back, until
-/// CHANGE_SETTINGS turns it on).  `--batch N` is the batch slots, and `--concurrent N` how many of them decode at once
+/// `set` turns it on).  `--batch N` is the batch slots, and `--concurrent N` how many of them decode at once
 /// (default all).  `--expert-cache N` is the most experts the GPU holds, as many as N slots of the largest expert
 /// hold; `auto`, as many as fit; on a layer split, the profile's first N, each on the card of its layer.  `--gpu-mib
 /// N[,N2..]`: the GPU's pool and the dense weights of its layers (and of the drafter when on), one per card of a layer

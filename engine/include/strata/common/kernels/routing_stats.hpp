@@ -1,6 +1,6 @@
 #pragma once
-// The decode steps' routing, counted on the GPU for the Monitor's experts/token and PRES (the paged engine's STATS
-// line), and a record of which experts they reach (the paged engine's EXPERT_RECORD), process-wide like
+// The decode steps' routing, counted on the GPU for the Monitor's experts/token and PRES (the paged engine's `status`
+// line), and a record of which experts they reach (the paged engine's record_experts), process-wide like
 // strata/base/gpu/traffic.hpp's counts.  The totals live in host-mapped memory, so the GPU
 // adds to them and the CPU reads them without a copy or a wait.  There is one per layer: a layer's passes run in
 // order on one stream, so no two writers meet.
@@ -82,7 +82,7 @@ private:
 };
 
 /// Starts (`on`, forgetting what an earlier record saw) or stops a record of which experts the steps and the prompt
-/// reads through the same routing reach; the paged engine's EXPERT_RECORD.  Call it between steps.
+/// reads through the same routing reach; the paged engine's record_experts.  Call it between steps.
 inline void record_routed_experts(bool on) {
     using namespace routing_detail;
     if (!host)

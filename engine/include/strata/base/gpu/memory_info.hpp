@@ -1,6 +1,6 @@
 #pragma once
 // A GPU's memory as the runtime reports it now: its name, size and free bytes, and whether it is integrated (its
-// memory is the system RAM, as on Strix Halo).  Used by the engines' answer to GET_MEMORY_USE
+// memory is the system RAM, as on Strix Halo).  Used by the engines' memory report
 // (strata/common/serve/memory_report.hpp).
 
 #include "strata/base/gpu/on_device.hpp"
@@ -56,7 +56,7 @@ inline bool read_share_use(int device, platform::GpuLocalMemory& share) {
     return true;
 }
 
-/// Reads GPU `device`'s memory as GET_MEMORY_USE reports it: as read_gpu_memory, except that on an integrated GPU
+/// Reads GPU `device`'s memory as the memory report gives it: as read_gpu_memory, except that on an integrated GPU
 /// whose dedicated share the display driver states (platform::read_driver_memory_size; Windows only), `total` is that
 /// share and `shared` the rest of the runtime's total, the system RAM the GPU may borrow beyond it; `shared` is 0
 /// elsewhere.  `free` stays the runtime's, across both; `share` gets the dedicated memory's use (gpu_local_memory)

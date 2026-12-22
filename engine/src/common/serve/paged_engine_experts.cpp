@@ -3,55 +3,46 @@
 
 namespace strata::serve::detail {
 
-void PagedEngine::run_expert_command(const std::string& line) {
+void PagedEngine::run_expert_command(const Command& command) {
     using strata::core::ExpertKey;
-    const size_t space = line.find(' ');
-    const std::string command = line.substr(0, space), arg = space == std::string::npos ? "" : line.substr(space + 1);
-    if (command == "EXPERT_RECORD" && (arg == "start" || arg == "stop")) {
-        strata::kernels::record_routed_experts(arg == "start");
-        if (arg == "start") {
+    if (command.name == "record_experts") {
+        const bool on = command.args.size() == 1 && command.args[0].first == "on";
+        strata::kernels::record_routed_experts(on);
+        if (on) {
             record_cpu_from_ = model_.get_cpu_experts();
-            print_response("RECORDING\n");
+            protocol_.finish(command.id, Json::object());
             return;
         }
-        std::string on[2];   // the routed experts the GPUs hold, and the others
+        Json held = Json::array(), missing = Json::array();   // the routed experts the GPUs hold, and the others
         for (int32_t l = 0; l < (int32_t) facts_.n_layers; ++l)
             for (int32_t e = 0; e < (int32_t) facts_.n_expert; ++e)
-                if (strata::kernels::was_routed(l, e)) {
-                    std::string& to = on[is_on_gpus({l, e}) ? 0 : 1];
-                    to += (to.empty() ? "" : ",") + std::to_string(l) + ":" + std::to_string(e);
-                }
-        print_response("RECORDED gpu=%s cpu=%s cpu_computed=%lld\n", on[0].c_str(), on[1].c_str(),
-                       (long long) (model_.get_cpu_experts() - record_cpu_from_));
+                if (strata::kernels::was_routed(l, e))
+                    (is_on_gpus({l, e}) ? held : missing).add(std::to_string(l) + ":" + std::to_string(e));
+        protocol_.finish(command.id, Json::object().add("gpu", held).add("cpu", missing)
+            .add("cpuComputed", model_.get_cpu_experts() - record_cpu_from_));
         return;
     }
-    std::optional<std::vector<ExpertKey>> lists[2];   // gpu= and ram=, each sorted
-    bool ok = command == "EXPERT_PLACE" && !arg.empty();
-    for (size_t at = 0; ok && at < arg.size();) {
-        const size_t end = std::min(arg.find(' ', at), arg.size());
-        const std::string word = arg.substr(at, end - at);
-        at = end + 1;
-        const int which = word.rfind("gpu=", 0) == 0 ? 0 : word.rfind("ram=", 0) == 0 ? 1 : -1;
-        ok = which >= 0 ? !lists[which] && read_expert_list(word.substr(4), lists[which].emplace())
-                        : word == "default" && arg == word;
-    }
-    if (!ok) {
-        print_response("ERR expected EXPERT_RECORD start|stop, or EXPERT_PLACE default|[gpu=<list>] [ram=<list>] of "
-                       "layer:expert|layer:* with layers below %lld and experts below %lld\n",
-                       (long long) facts_.n_layers, (long long) facts_.n_expert);
+    std::optional<std::vector<ExpertKey>> on_gpus, in_ram;   // each sorted
+    for (const auto& [name, list] : command.args)
+        if ((name != "gpu" && name != "ram") || !read_expert_list(list, (name == "gpu" ? on_gpus : in_ram).emplace())) {
+            protocol_.refuse(command.id, "place_experts takes [gpu=<list>] [ram=<list>] of layer:expert|layer:* with "
+                                         "layers below " + std::to_string(facts_.n_layers) + " and experts below " +
+                                         std::to_string(facts_.n_expert));
+            return;
+        }
+    if (std::string err; !pin_experts(on_gpus ? &*on_gpus : nullptr, in_ram ? &*in_ram : nullptr, err)) {
+        exit_if_gpu_fatal(err);
+        protocol_.refuse(command.id, "placing experts: " + err);
         return;
     }
-    if (std::string err; !pin_experts(lists[0] ? &*lists[0] : nullptr, lists[1] ? &*lists[1] : nullptr, err)) {
-        print_error_or_exit("placing experts: " + err);
-        return;
-    }
-    const auto count = [&](const std::optional<std::vector<ExpertKey>>& list, auto&& holds) {
+    const auto count = [](const std::optional<std::vector<ExpertKey>>& list, auto&& holds) {
         return list ? (size_t) std::count_if(list->begin(), list->end(), holds) : 0;
     };
-    print_response("PLACED %zu %zu %zu %zu\n", count(lists[0], [&](ExpertKey k) { return is_on_gpus(k); }),
-                   lists[0] ? lists[0]->size() : 0,
-                   count(lists[1], [&](ExpertKey k) { return ram_.holds(k.layer, k.expert); }),
-                   lists[1] ? lists[1]->size() : 0);
+    protocol_.finish(command.id, Json::object()
+        .add("gpu", count(on_gpus, [&](ExpertKey k) { return is_on_gpus(k); }))
+        .add("gpuListed", on_gpus ? on_gpus->size() : 0)
+        .add("ram", count(in_ram, [&](ExpertKey k) { return ram_.holds(k.layer, k.expert); }))
+        .add("ramListed", in_ram ? in_ram->size() : 0));
 }
 
 bool PagedEngine::read_expert_list(const std::string& text, std::vector<strata::core::ExpertKey>& experts) const {
@@ -268,7 +259,7 @@ bool PagedEngine::fill_experts() {
     if (fill_round(wait_ms) < 0)
         return false;
     if (wait_ms > 0)
-        input_.wait_for_line(std::chrono::milliseconds(wait_ms));
+        protocol_.wait_for_command(std::chrono::milliseconds(wait_ms));
     return true;
 }
 
@@ -286,7 +277,7 @@ bool PagedEngine::admit_claims() {
     const std::vector<int32_t>& residency = model_.get_residency();
     std::string err;
     for (const strata::core::ExpertKey key : room_->take_claims()) {
-        // (an expert lent to another card stays there; one in the pool came in after its claim; EXPERT_PLACE's
+        // (an expert lent to another card stays there; one in the pool came in after its claim; place_experts'
         // pools take none)
         if (residency[(size_t) (key.layer * facts_.n_expert + key.expert)] >= 0 || is_lent(key.layer, key.expert) ||
             pinned_)
@@ -361,12 +352,12 @@ int PagedEngine::fill_round(uint64_t& wait_ms) {
     }
     if (!is_fill_wanted()) {
         say(refilling_ ? "the experts a prompt's buffers evicted are back after %.0f ms\n"
-                       : "experts loaded after READY in %.0f ms\n", get_ms_since(*filling_since_));
+                       : "experts loaded after `ready` in %.0f ms\n", get_ms_since(*filling_since_));
         filling_since_.reset();
         refilling_ = false;
     }
     start_fill_loaded_ += (uint64_t) std::max(loaded, 0);
-    say_fill_status(true);
+    say_fill_status();
     return loaded;
 }
 
@@ -416,16 +407,16 @@ uint64_t PagedEngine::count_fill_experts() const {
     return n;
 }
 
-void PagedEngine::say_fill_status(bool is_progress) {
+void PagedEngine::say_fill_status() {
     if (start_fill_experts_ == 0)
         return;
     if (!filling_since_) {
-        say_status("");
+        protocol_.set_doing("");
         start_fill_experts_ = 0;
         return;
     }
     const uint64_t percent = std::min<uint64_t>(start_fill_loaded_ * 100 / start_fill_experts_, 99);
-    say_status("Loading the experts in the background: " + std::to_string(percent) + "%", is_progress);
+    protocol_.set_doing("Loading the experts in the background: " + std::to_string(percent) + "%");
 }
 
 bool PagedEngine::publish_residency(std::string& err) {

@@ -53,7 +53,7 @@ An engine program is a command loop plus a model. The loop speaks the server's l
   the family adapter. **New engine work goes here.**
 
 The paged engine owns placement and creates conversation state when it is needed. The app's engine client does not
-choose an execution slot ([request-ID protocol](contracts/requests.md)).
+choose an execution slot ([engine protocol](contracts/protocol.md)).
 
 Qwen3.6 had an engine of its own, `strata-q36`, with an older loop that allocated a session for the whole context per
 conversation. It was deleted in December 2026. Qwen3.6 differs from Qwen4-35B only in parts that a model either has
@@ -93,9 +93,9 @@ Like the engine, `app/src/` folders are intended to sort alphabetically from low
 | 1 | `app/src/chat/` | The model's text side: the tokenizer, chat templates, converting API requests into messages, parsing the model's output (reasoning, tool calls) | `base/` |
 | 1 | `app/src/downloads/` | Downloading models, their add-ons and prebuilt engines: the catalog (`data/downloadable-models.json`), resumable transfers and the download queue | `base/` (see note below) |
 | 1 | `app/src/engine/` | Starting an engine program, finding builds/libraries, and the line protocol (`docs/contracts/`) | `base/` (see note below) |
-| 1 | `app/src/mcp/` | Talking to MCP servers, whose tools the Chat tab's model can use: the stdio and HTTP transports, the tool server file | `base/` |
+| 1 | `app/src/mcp/` | Talking to MCP servers, whose tools the Chat page's model can use: the stdio and HTTP transports, the tool server file | `base/` |
 | 1 | `app/src/packs/` | Creating and validating on-disk engine packs (`strataq-packs/`) and drafter/companion files from GGUF models | `base/` (see note below) |
-| 2 | `app/src/server/` | The HTTP server: the OpenAI and Anthropic APIs, model configuration files, the loaded model, the API monitor, the Chat tab's tool loop | layers 0–1 |
+| 2 | `app/src/server/` | The HTTP server: the OpenAI and Anthropic APIs, model configuration files, the loaded model, the API monitor, the Chat page's tool loop | layers 0–1 |
 | 2 | `app/src/ui/` | The page (React and Legend-State) | `base/` |
 | 3 | `app/scripts/` | Developer tools run with `node` (the A/B speed tool, the answer-parity check) | anything |
 
@@ -106,8 +106,9 @@ imports from `engine/{builds,launch}.ts` while `engine/builds.ts` imports from `
 `STRATAQ_FOLDER` from `engine/builds.ts`. Avoid adding new cross-sibling edges in Layer 1.
 
 Inside `app/src/ui/`: `common/` (widgets that know nothing of Strataq) comes before `data/` (talking to the server),
-`parts/` (widgets that know Strataq's settings) and `tabs/` (one folder per tab). A tab is built from those widgets:
-when two tabs need the same kind of thing, it moves down to `parts/` or `common/`. Widgets take *holders* (anything
+`parts/` (widgets that know Strataq's settings) and `pages/` (one folder per entry of the navigation
+rail). A page is built from those widgets: when two pages need the same kind of thing, it moves down to `parts/` or
+`common/`. Widgets take *holders* (anything
 with `get` and `set`, Legend-State observables included), and validation messages are found by the holder's field
 path (`common/validation.ts`).
 
@@ -117,7 +118,7 @@ The one difference: the window lets that page open the system's file dialogs (Ta
 `http://127.0.0.1` and `localhost` pages in `app/desktop/capabilities/`), which `app/src/ui/common/desktop.ts`
 calls, so path boxes have a **Browse…** button only in the window.
 
-`app/agentic-react-chat/` is the Chat tab's library, which has its own repository. Strataq holds a copy of it (a git
+`app/agentic-react-chat/` is the Chat page's library, which has its own repository. Strataq holds a copy of it (a git
 subrepo), builds it into its `dist/` folder with the app's TypeScript, and imports the compiled files. The app's code
 uses it; it never uses the app.
 
