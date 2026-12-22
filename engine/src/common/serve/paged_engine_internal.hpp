@@ -509,9 +509,9 @@ private:
     /// upload failure (reported on stderr).
     bool fill_experts();
     /// Runs fill batches until no more experts can load immediately.  read_prompt uses it before non-final chunks
-    /// to avoid repeated SSD reads, while one-chunk prompts can start immediately.  False on a load or residency
-    /// upload failure (reported on stderr).
-    bool finish_fill();
+    /// to avoid repeated SSD reads, while one-chunk prompts can start immediately.  Ends early when `should_stop`.
+    /// False on a load or residency upload failure (reported on stderr).
+    bool finish_fill(const std::function<bool()>& should_stop);
     /// Loads a batch of the fill: the experts the GPUs' pools want, in the profile's order, then those the RAM's pool
     /// wants that no GPU took.  Ends the current fill (filling_since_) once no pool can take more of them.  Gets how
     /// many experts came in, or -1 on a load or residency upload failure; `wait_ms` gets 0, or the milliseconds until

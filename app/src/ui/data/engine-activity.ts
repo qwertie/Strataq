@@ -40,7 +40,8 @@ export function describeActivity(status: ServerStatus | undefined, connected: bo
     if (status.active.length && (engine?.stepMs ?? 0) > QUIET_MS)
         return { state: 'problem', text: t('No progress for {time}', { time: formatSeconds(engine!.stepMs! / 1000) }) };
     if (reading)
-        return describeReading(reading, getShownSpeed(slow => getPrefillSpeed(sums, slow), true), waitingChange);
+        return describeReading(reading, getShownSpeed(slow => getPrefillSpeed(sums, slow), true),
+            joinFacts(engine?.doing && translateLoadStep(engine.doing), waitingChange));
     if (writing.length) {
         const speed = getShownSpeed(slow => getGenerationSpeed(sums, slow), true);
         const tokens = writing.reduce((sum, r) => sum + (r.outputTokens ?? 0), 0);

@@ -1206,6 +1206,9 @@ bool Model::Impl::run_dev_layers(int di, const Run& run, std::string& err) {
     size_t eg_u = 0;
     std::future<void> eg_next;
     if (!egu.empty()) eg_next = std::async(std::launch::async, read_eg, (size_t) 0);
+    int64_t rows_done = 0, rows_all = 0;
+    for (int k = 0; k < nk; ++k)
+        rows_all += run.count_rows(k, g.nl);
     for (size_t li = 0; li < c.fl_layers.size(); ++li) {
         const int il = c.fl_layers[li];
         Layer& L0 = L[(size_t) il];
@@ -1252,9 +1255,9 @@ bool Model::Impl::run_dev_layers(int di, const Run& run, std::string& err) {
             const bool kvo = run.kv_only(k, il);
             if (!run_layer(L0, 0, p0, T, wp, S, err, run, k, il)) return false;
             (void) c.pacer.finish_step(s);
-            // (the share of the layers every chunk went through: li layers, and k of the chunks one more)
-            passed.store((int64_t) (run.p0[(size_t) k] + T - run.p0[0] + (run.p0.back() + run.T.back() - run.p0[0]) *
-                                    (int64_t) li) / g.nl, std::memory_order_relaxed);
+            rows_done += run.count_rows(k, il + 1) - run.count_rows(k, il);
+            passed.store((run.p0.back() + run.T.back() - run.p0[0]) * rows_done / rows_all,
+                         std::memory_order_relaxed);
             if (kvo) continue;   // (no layer after it reads this chunk's state)
             if (!last_l) {   // the chunk's state kept for the next layer
                 const Xfer x = chunk_xfer(c.lm_state + (size_t) k * hb, c, T, true);
@@ -1449,9 +1452,11 @@ bool Model::Impl::run_dev_chunks(int di, const Run& run, std::string& err) {
             }
             if (!run_layer(L0, mi, p0, T, wp, S, err, run, k, il)) return false;
             (void) c.pacer.finish_step(s);
-            if (di == head_dev)
-                passed.store(p0 - run.p0[0] + T * std::max<int64_t>(il + 1 - strata::gpu::StreamPacer::kAhead, 0) / g.nl,
+            if (di == head_dev) {
+                const int finished = std::max(il + 1 - (int) strata::gpu::StreamPacer::kAhead, 0);
+                passed.store(p0 - run.p0[0] + T * run.count_rows(k, finished) / run.count_rows(k, g.nl),
                              std::memory_order_relaxed);
+            }
             const bool last = il + 1 == g.nl || L[(size_t) il + 1].grp != L0.grp;
             if (last && mi == 0 && il + 1 < g.nl) {   // the hand-off, once the next group took the chunk before last
                 const int nnext = L[(size_t) il + 1].nm;

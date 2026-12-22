@@ -263,9 +263,9 @@ bool PagedEngine::fill_experts() {
     return true;
 }
 
-bool PagedEngine::finish_fill() {
+bool PagedEngine::finish_fill(const std::function<bool()>& should_stop) {
     int loaded = 1;
-    for (uint64_t wait_ms = 0; filling_since_ && loaded > 0;)
+    for (uint64_t wait_ms = 0; filling_since_ && loaded > 0 && !should_stop();)
         loaded = fill_round(wait_ms);
     return loaded >= 0;
 }

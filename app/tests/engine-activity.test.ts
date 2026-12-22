@@ -20,6 +20,10 @@ describe('describeActivity', () => {
         ['an idle model', {}, { state: 'ready', text: 'Ready' }],
         ['a prompt', { active: [makeRequest({ state: 'reading', read: 100, promptTokens: 400 })] },
             { text: 'Reading the prompt', fraction: 0.25, detail: '100 of 400 tokens' }],
+        ['a prompt that waits for the experts', {
+            active: [makeRequest({ state: 'reading', read: 0, promptTokens: 400 })],
+            model: { ...MODEL, engine: { seconds: 1, doing: 'Loading the experts in the background: 42%' } } },
+            { detail: '0 of 400 tokens · Loading the experts in the background: 42%' }],
         ['answers', { active: [makeRequest({ outputTokens: 5 }), makeRequest({ outputTokens: 7 })] },
             { text: 'Writing 2 answers', detail: '12 tokens' }],
         ['a change that waits', { active: [makeRequest({ outputTokens: 5 })],

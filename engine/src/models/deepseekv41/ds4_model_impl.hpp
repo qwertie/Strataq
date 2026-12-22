@@ -1706,6 +1706,12 @@ struct Model::Impl {
         bool runs(int k, int il) const { return yoco < 0 || k >= cut_k || il <= yoco; }
         bool kv_only(int k, int il) const { return yoco >= 0 && k < cut_k && il == yoco; }
         int r0(int k, int il) const { return yoco >= 0 && k == cut_k && il >= yoco ? cut_r : 0; }   // the first row
+        // the rows chunk k's first `layers` layers run in all, by which the progress weighs them
+        int64_t count_rows(int k, int layers) const {
+            const int whole = yoco < 0 ? layers : std::min(layers, yoco);
+            const int rows_after = k < cut_k ? 0 : T[(size_t) k] - r0(k, yoco);
+            return (int64_t) T[(size_t) k] * whole + (int64_t) rows_after * (layers - whole);
+        }
     };
     // layer L0 over chunk k per a long prompt's skip (Run): its kv_only, or its rows from Run::r0 on - the chunk's
     // buffers seen from that row (the yoco layer: its kv_only over the rows before it first)

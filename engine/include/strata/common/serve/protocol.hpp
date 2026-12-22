@@ -64,7 +64,8 @@ public:
 
     // ---- what the status line says
 
-    /// Says what the program is doing besides its requests, in plain words ("" when nothing).
+    /// Says what the program is doing besides its requests, in plain words ("" when nothing). New words count as
+    /// getting further.
     void set_doing(const std::string& text);
     /// Says that request `id` reads its prompt: `read` of `total` tokens are in the model, `reused` of them from
     /// before.
@@ -128,7 +129,8 @@ private:
     std::vector<Request> requests_;
     std::string doing_;
     Clock::time_point last_status_{}, next_status_{};
-    /// When the model thread last got further (looked for a command, or read a part of a prompt); none while it waits.
+    /// When the model thread last got further (looked for a command, read a part of a prompt, or said that it does
+    /// something new); none while it waits.
     std::optional<Clock::time_point> step_since_;
     bool ending_ = false;
     std::mutex hooks_mutex_;     ///< held while a hook runs; taken before state_

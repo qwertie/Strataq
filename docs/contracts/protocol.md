@@ -38,8 +38,9 @@ What this guarantees, whatever the model thread does:
   and `ageMs` says how old it is.
 - `cancel` ends a request that generates after the current step. One that reads its prompt ends within a few layers
   of the model, and keeps the prompt chunks read before.
-- `set` waits for the current step. A prompt chunk less than half read is given up and read again after the change; one
-  more than half read is finished first.
+- `set` waits for the current step. While a prompt is read, that is the prompt chunk. Qwen models on one card give up a
+  chunk less than half read and read it again after the change; other models finish theirs, which can take a minute
+  where the experts come from the SSD.
 
 ## Start
 

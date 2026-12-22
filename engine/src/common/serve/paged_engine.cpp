@@ -606,8 +606,15 @@ bool PagedEngine::read_prompt(Held& h, const std::vector<int64_t>& ids, int64_t 
         if (ok && filling_since_ && q + n < to) {
             // Expert refills can change the prompt's cache between the two measured runs.
             measure_tail = false;
-            fatal = !finish_fill();
-            ok = !fatal;
+            const char* stop = nullptr;
+            fatal = !finish_fill([&] {
+                stop = protocol_.should_stop(h.request_id) ? kCancelled
+                       : protocol_.is_waiting("set")       ? kSettingsWait : nullptr;
+                return stop != nullptr;
+            });
+            if (stop)
+                err = stop;
+            ok = !fatal && !stop;
         }
         const Clock::time_point r0 = Clock::now();
         ok = ok && model_.read_prompt(h.parts, ids, q, n, is_model_drafting(), control, took, err);

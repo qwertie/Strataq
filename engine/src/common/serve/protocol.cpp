@@ -88,6 +88,8 @@ void Protocol::set_doing(const std::string& text) {
     if (text == doing_)
         return;
     doing_ = text;
+    if (step_since_)
+        step_since_ = Clock::now();
     hurry_status();
 }
 
