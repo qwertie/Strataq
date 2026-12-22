@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
-import { appendFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
@@ -25,6 +25,19 @@ import { PREPARING_MODEL } from '../src/base/load-steps.ts';
 import { buildQwen38Pack, checkTensorTypes } from '../src/packs/qwen38-pack.ts';
 
 import { writeTokenizer } from '../src/packs/tokenizer-export.ts';
+
+/** The checkout whose data files Strataq uses, if not the one the tests are in. */
+const checkout = vi.hoisted((): { folder?: string } => ({}));
+vi.mock('../src/engine/builds.ts', async importOriginal => {
+    const original = await importOriginal<typeof import('../src/engine/builds.ts')>();
+    return { ...original, get STRATAQ_FOLDER() {
+        return checkout.folder ?? original.STRATAQ_FOLDER;
+    } };
+});
+vi.mock('../src/packs/drafter-pack.ts', async importOriginal => {
+    const original = await importOriginal<typeof import('../src/packs/drafter-pack.ts')>();
+    return { ...original, buildDrafter: vi.fn(original.buildDrafter) };
+});
 
 // The real path, as preparePack names a pack by its model's real folder and a temporary folder may be a short name
 // such as C:\Users\RUNNER~1 or a link
@@ -501,6 +514,12 @@ describe('buildQwen38Pack (a made-up model)', () => {
         expect((await preparePack(otherFile, line => steps.push(line))).expertProfile).toBe(learned);
         expect(steps.some(line => line.startsWith('Preparing'))).toBe(true);
         expect(await readFile(learned)).toEqual(makeProfileHeader(40, 256));
+        // even if the process that made it ended after moving the old pack aside (no process can have this number)
+        await rename(other.pack, `${other.pack}.old-4294967295`);
+        await appendFile(path.join(path.dirname(otherFile), 'm-00002-of-00002.gguf'), Buffer.alloc(32));
+        await preparePack(otherFile, () => {});
+        expect(await readFile(learned)).toEqual(makeProfileHeader(40, 256));
+        expect(await readdir(path.dirname(other.pack))).toEqual([path.basename(other.pack)]);
         // A learned profile can grow independently of the generated pack files.
         await appendFile(learned, Buffer.alloc(32));
         steps.length = 0;
@@ -509,7 +528,67 @@ describe('buildQwen38Pack (a made-up model)', () => {
         const manifest = JSON.parse(await readFile(path.join(other.pack, 'strataq-source.json'), 'utf8')) as {
             outputs: { file: string }[];
         };
-        expect(manifest.outputs.some(output => output.file === learned)).toBe(false);
+        expect(manifest.outputs.some(output => output.file === 'dense.bin')).toBe(true);
+        expect(manifest.outputs.some(output => output.file.includes('expert-profile'))).toBe(false);
+    });
+
+    it("is shared by Strataq's checkouts, unless their drafting vocabularies differ", async () => {
+        const file = await writeModel(await mkdtemp(path.join(scratch, 'q38-shared-')));
+        await writeFile(path.join(path.dirname(file), 'drafter.gguf'),
+            makeGguf([['general.architecture', 'qwen4exp-mtp']], []));
+        // (a real drafter is too large for a test)
+        vi.mocked(buildDrafter).mockImplementation(async (_, out) => {
+            await mkdir(out);
+            await writeFile(path.join(out, 'dense.bin'), 'x');
+        });
+        const steps: string[] = [];
+        const prepareFrom = async (name: string, vocab: string) => {
+            steps.length = 0;
+            checkout.folder = path.join(scratch, name);
+            await mkdir(path.join(checkout.folder, 'data'), { recursive: true });
+            await writeFile(path.join(checkout.folder, 'data', 'draft_vocab.bin'), vocab);
+            await preparePack(file, line => steps.push(line));
+        };
+        try {
+            await prepareFrom('checkout-1', 'vocab');
+            expect(steps.some(line => line.startsWith('Preparing'))).toBe(true);
+            expect(buildDrafter).toHaveBeenCalled();
+            await prepareFrom('checkout-2', 'vocab');
+            expect(steps).toEqual([]);
+            await prepareFrom('checkout-2', 'other');
+            expect(steps.some(line => line.startsWith('Preparing'))).toBe(true);
+        } finally {
+            checkout.folder = undefined;
+            vi.mocked(buildDrafter).mockReset();
+        }
+    });
+
+    it('keeps the old pack when making the new one fails or a file in the old one is open', async () => {
+        const folder = await mkdtemp(path.join(scratch, 'q38-keep-'));
+        const file = await writeModel(folder);
+        const { pack } = await preparePack(file, () => {});
+        const dense = await readFile(path.join(pack, 'dense.bin'));
+        // Left by a process that has ended, whose number no process can have
+        await mkdir(`${pack}.new-4294967295`);
+        await appendFile(path.join(folder, 'm-00002-of-00002.gguf'), Buffer.alloc(32));
+        await expect(preparePack(file, () => {
+            throw new Error('stopped');
+        })).rejects.toThrow('stopped');
+        expect(await readFile(path.join(pack, 'dense.bin'))).toEqual(dense);
+
+        const reader = await open(path.join(pack, 'dense.bin'));
+        try {
+            const update = preparePack(file, () => {});
+            if (process.platform === 'win32')   // elsewhere an open file can be replaced
+                await expect(update).rejects.toThrow(/another Strataq has the model loaded/);
+            else
+                await update;
+        } finally {
+            await reader.close();
+        }
+        expect(await readFile(path.join(pack, 'dense.bin'))).toEqual(dense);
+        await preparePack(file, () => {});
+        expect(await readdir(path.dirname(pack))).toEqual([path.basename(pack)]);
     });
 
     /** Gets the start of an expert ranking file for `layers` layers of `experts` experts: "STRP", then the version,

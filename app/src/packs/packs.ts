@@ -4,8 +4,10 @@
  *  a `strataq-packs` folder beside the model's files, so that every copy of Strataq on the computer shares it, and
  *  makes it again when the model's files or the pack format change.
  */
-import { copyFile, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { copyFile, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout } from 'node:timers/promises';
 
 import { describeUnsupportedTypes, findUnsupportedTypes, hasTypeLimits } from '../base/engine-tensor-types.ts';
 import { describePreparing } from '../base/load-steps.ts';
@@ -39,7 +41,7 @@ export interface PreparedModel {
  *  made before be made again. */
 const PACK_VERSIONS: Readonly<Record<string, number>> = { qwen4exp: 2, deepseek41: 1, qwen35moe: 2 };
 
-/** The file in a pack that records what it was made from; written last, so a pack without it is unfinished. */
+/** The file in a pack that records what it was made from. */
 const SOURCE_FILE = 'strataq-source.json';
 
 /** The file in a Qwen model's pack where its engine keeps the experts' use when it stops (`--expert-profile-save`),
@@ -52,8 +54,9 @@ const PACKS_FOLDER = 'strataq-packs';
 /** GGUF files that belong to a model without being one: picture readers, drafters and DeepSeek's Engram tables. */
 const COMPANION_FILE = /^(mmproj|dspark|mtp)|engram/i;
 
-/** Packs being made in this server, by folder. Separate server processes can still race when rebuilding a pack. */
-const building = new Map<string, Promise<PreparedModel>>();
+/** Packs being made in this server, by folder. Two server processes that replace a pack at the same moment can still
+ *  lose its LEARNED_PROFILE, which the engine then learns again. */
+const building = new Map<string, Promise<void>>();
 
 /** Finds the model a model configuration names: the GGUF file itself, or the one model in a folder (the first file
  *  of a split model). Throws a `RangeError` if there is none or the folder holds several. */
@@ -159,17 +162,6 @@ export async function preparePack(file: string, log: (line: string) => void): Pr
     const first = getShardPaths(file)[0];
     file = path.join(await realpath(path.dirname(first)), path.basename(first));
     const pack = getPackFolder(file);
-    const key = process.platform === 'win32' ? pack.toLowerCase() : pack;
-    let work = building.get(key);
-    if (!work) {
-        work = preparePackCore(file, pack, log).finally(() => building.delete(key));
-        building.set(key, work);
-    }
-    return work;
-}
-
-/** Does preparePack's work for a model whose pack is not being made already. */
-async function preparePackCore(file: string, pack: string, log: (line: string) => void): Promise<PreparedModel> {
     const { metadata } = await readGguf(file);
     const arch = getModelArch(file, metadata);
     const version = PACK_VERSIONS[arch];
@@ -184,38 +176,112 @@ async function preparePackCore(file: string, pack: string, log: (line: string) =
     const sources = deepSeekFiles
         ? [...deepSeekFiles.shards, deepSeekFiles.engram, deepSeekFiles.engramMeta, deepSeekFiles.dspark,
             deepSeekFiles.mmproj].filter(f => f !== undefined)
-        : [...getShardPaths(file), ...drafter ? [...drafter.files,
-            path.join(STRATAQ_FOLDER, 'data', 'draft_vocab.bin')] : []];
-    const source = JSON.stringify({ version, arch, files: await Promise.all(sources.map(describeFile)) });
+        : [...getShardPaths(file), ...drafter?.files ?? []];
+    const source = JSON.stringify({ version, arch, files: await Promise.all(sources.map(describeFile)),
+        ...drafter && { draftVocab: await hashDraftVocab() } });
     const isQwen = arch === 'qwen4exp' || arch === 'qwen35moe';
     const expertProfile = isQwen ? await findExpertProfile(pack, metadata) : undefined;
     const prepared = { arch, pack, ...drafter && { drafter: path.join(pack, 'mtp') },
         ...expertProfile && { expertProfile } };
-    if (await isPackCurrent(pack, source))
-        return prepared;
-    log(describePreparing());
-
-    // The engine's record of the user's routings stays, even if making the pack fails
-    const learned = isQwen ? path.join(pack, LEARNED_PROFILE) : undefined;
-    await Promise.all((await readdir(pack).catch(() => [])).map(name => path.join(pack, name))
-        .filter(entry => entry !== learned).map(entry => rm(entry, { recursive: true, force: true })));
-    if (deepSeekFiles) {
-        await buildDeepSeekPack(deepSeekFiles, pack, log);
-        // The engine starts its RAM store with the experts this ranking puts first
-        await copyFile(path.join(STRATAQ_FOLDER, 'data', 'dsv41', getDeepSeekProfile(file)),
-            path.join(pack, 'expert-profile.bin'));
-    }
-    else {
-        await buildQwen38Pack(file, pack, log);
-        if (prepared.drafter)
-            await drafter!.build(prepared.drafter, log);
-    }
-    const outputs = (await readdir(pack, { recursive: true, withFileTypes: true }))
-        .filter(entry => entry.isFile()).map(entry => path.join(entry.parentPath, entry.name))
-        .filter(output => output !== learned);
-    await writeFile(path.join(pack, SOURCE_FILE), JSON.stringify({ source,
-        outputs: await Promise.all(outputs.map(describeFile)) }));
+    await updatePack(pack, source, async out => {
+        log(describePreparing());
+        if (deepSeekFiles) {
+            await buildDeepSeekPack(deepSeekFiles, out, log);
+            // The engine starts its RAM store with the experts this ranking puts first
+            await copyFile(path.join(STRATAQ_FOLDER, 'data', 'dsv41', getDeepSeekProfile(file)),
+                path.join(out, 'expert-profile.bin'));
+        } else {
+            await buildQwen38Pack(file, out, log);
+            await drafter?.build(path.join(out, 'mtp'), log);
+        }
+    }, isQwen ? LEARNED_PROFILE : undefined);
     return prepared;
+}
+
+/** Makes the folder `pack` with `build`, which gets the folder to write to, unless the one there was made from
+ *  `source` and is whole. The new folder is made beside the old one and takes its place once it is whole, so that the
+ *  old one stays if making it fails or an engine has it open. `kept` names a file to take over from the old one.
+ *  Waits instead if this process is making the pack already. */
+function updatePack(pack: string, source: string, build: (out: string) => Promise<void>, kept?: string) {
+    const key = process.platform === 'win32' ? pack.toLowerCase() : pack;
+    let work = building.get(key);
+    if (!work) {
+        work = updatePackCore(pack, source, build, kept).finally(() => building.delete(key));
+        building.set(key, work);
+    }
+    return work;
+}
+
+async function updatePackCore(pack: string, source: string, build: (out: string) => Promise<void>, kept?: string) {
+    if (await isPackCurrent(pack, source))
+        return;
+    await cleanUpLeftovers(pack);
+    // The process's number keeps two servers that make the same pack apart
+    const made = `${pack}.new-${process.pid}`, old = `${pack}.old-${process.pid}`;
+    try {
+        await build(made);
+        const outputs = (await readdir(made, { recursive: true, withFileTypes: true }))
+            .filter(entry => entry.isFile()).map(entry => path.join(entry.parentPath, entry.name));
+        await writeFile(path.join(made, SOURCE_FILE), JSON.stringify({ source, outputs: await Promise.all(
+            outputs.map(async file => ({ file: path.relative(made, file), size: (await stat(file)).size }))) }));
+        if (await isPackCurrent(pack, source))   // another server made it meanwhile
+            return;
+        if (kept)
+            await copyFile(path.join(pack, kept), path.join(made, kept)).catch(ignoreMissing);
+        await renameFolder(pack, old).catch(ignoreMissing).catch(error => {
+            throw new Error(`The files that Strataq prepared for this model are out of date and cannot be replaced (${
+                pack}). If another Strataq has the model loaded, unload it there first.`, { cause: error });
+        });
+        await renameFolder(made, pack).catch(async error => {
+            await renameFolder(old, pack).catch(ignoreMissing);
+            throw error;
+        });
+    } finally {
+        await rm(made, { recursive: true, force: true });
+    }
+    await rm(old, { recursive: true, force: true }).catch(() => {});   // (else the next update removes it)
+}
+
+/** Removes the folders beside `pack` that an updatePack in this process or in one that has ended left there, if it
+ *  can. Puts back an old pack whose replacement never came. */
+async function cleanUpLeftovers(pack: string) {
+    const folder = path.dirname(pack), prefix = path.basename(pack) + '.';
+    for (const name of await readdir(folder).catch(() => [])) {
+        const [, kind, pid] = name.startsWith(prefix) && /^(new|old)-(\d+)$/.exec(name.slice(prefix.length)) || [];
+        if (!pid || Number(pid) !== process.pid && isRunning(Number(pid)))
+            continue;
+        const leftover = path.join(folder, name);
+        if (kind === 'old' && !await stat(pack).catch(ignoreMissing))
+            await renameFolder(leftover, pack);
+        else
+            await rm(leftover, { recursive: true, force: true }).catch(() => {});
+    }
+}
+
+function isRunning(pid: number): boolean {
+    try {
+        return process.kill(pid, 0);
+    } catch (error) {
+        return (error as NodeJS.ErrnoException).code === 'EPERM';
+    }
+}
+
+/** Renames a folder. Tries for two seconds, as a virus scanner may have a new file in it open for a moment. */
+async function renameFolder(from: string, to: string) {
+    for (let triesLeft = 10; ; triesLeft--) {
+        try {
+            return await rename(from, to);
+        } catch (error) {
+            if (!triesLeft || !['EPERM', 'EACCES', 'EBUSY'].includes((error as NodeJS.ErrnoException).code ?? ''))
+                throw error;
+            await setTimeout(200);
+        }
+    }
+}
+
+function ignoreMissing(error: NodeJS.ErrnoException) {
+    if (error.code !== 'ENOENT')
+        throw error;
 }
 
 /** Finds the ranking of a Qwen model's experts by use that its engine starts from (PreparedModel.expertProfile):
@@ -255,18 +321,12 @@ export async function upgradeLegacyDrafter(mtpDir: string, modelFile: string | u
             + 'drafting with --drafter off.');
     }
     const target = `${mtpDir}-native`;
-    const vocab = path.join(STRATAQ_FOLDER, 'data', 'draft_vocab.bin');
-    const source = JSON.stringify({ version: PACK_VERSIONS.qwen4exp,
-        files: await Promise.all([...found.files, vocab].map(describeFile)) });
-    if (await isPackCurrent(target, source))
-        return target;
-    log(`Upgrading legacy drafter "${mtpDir}" to native format in "${target}".`);
-    await rm(target, { recursive: true, force: true });
-    await found.build(target, log);
-    const outputs = (await readdir(target, { withFileTypes: true }))
-        .filter(e => e.isFile()).map(e => path.join(target, e.name));
-    await writeFile(path.join(target, SOURCE_FILE), JSON.stringify({ source,
-        outputs: await Promise.all(outputs.map(describeFile)) }));
+    const source = JSON.stringify({ version: PACK_VERSIONS.qwen4exp, draftVocab: await hashDraftVocab(),
+        files: await Promise.all(found.files.map(describeFile)) });
+    await updatePack(target, source, async out => {
+        log(`Upgrading legacy drafter "${mtpDir}" to native format in "${target}".`);
+        await found.build(out, log);
+    });
     return target;
 }
 
@@ -302,7 +362,7 @@ async function isPackCurrent(pack: string, source: string): Promise<boolean> {
         };
         return saved.source === source && saved.outputs.length > 0
             && (await Promise.all(saved.outputs.map(async output => {
-                const info = await stat(output.file);
+                const info = await stat(path.resolve(pack, output.file));
                 return info.isFile() && info.size === output.size;
             }))).every(Boolean);
     } catch {
@@ -315,6 +375,13 @@ async function isPackCurrent(pack: string, source: string): Promise<boolean> {
 function getDeepSeekProfile(file: string): string {
     const name = getModelBaseName(file);
     return /coder/i.test(name) ? 'profile-coder.bin' : /IQ2_XS\b/i.test(name) ? 'profile-2.25.bin' : 'profile-2.00.bin';
+}
+
+/** Gets what identifies Strataq's draft_vocab.bin, which a drafter's pack holds, for SOURCE_FILE: its contents, as each
+ *  copy of Strataq has the file at a path of its own. */
+async function hashDraftVocab() {
+    const vocab = await readFile(path.join(STRATAQ_FOLDER, 'data', 'draft_vocab.bin'));
+    return createHash('sha256').update(vocab).digest('hex');
 }
 
 /** Gets what identifies one of a model's files for SOURCE_FILE: a replaced or re-downloaded file differs in size or
