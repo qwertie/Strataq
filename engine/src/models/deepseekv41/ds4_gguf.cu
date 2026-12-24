@@ -4,6 +4,7 @@
 // Ported into Strata (third_party/project-maya/NOTICE.md, LICENSE); changes are in the git history of this file.
 // src/ds4/ds4_gguf.cu - a GGUF's BF16 matrices and MXFP4 experts on the device (see ds4_gguf.cuh).
 #include "ds4_launch.h"   // strata_ds4_launch
+#include "strata/common/kernels/dp4a.hpp"   // strata_spin_pause
 #include "ds4_gguf.cuh"
 
 #include "ds4_iq.cuh"
@@ -675,11 +676,8 @@ __global__ void __launch_bounds__(128) mx_combine_kernel(const CombArgs a) {
 
 __global__ void mx_wait_kernel(const unsigned* p, unsigned v) {
     if (threadIdx.x != 0) return;
-    while (*(volatile const unsigned*) p != v) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
-        __nanosleep(200);
-#endif
-    }
+    while (*(volatile const unsigned*) p != v)
+        strata_spin_pause();
     __threadfence_system();
 }
 
