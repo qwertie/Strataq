@@ -24,17 +24,20 @@ __global__ void apply_activation_kernel(float* x, int64_t n) {
 __global__ void __launch_bounds__(kThreads)
 group_experts_kernel(const int32_t* __restrict__ ids, int n, int k, const unsigned long long* __restrict__ addresses,
                      ExpertGroups out) {
-    __shared__ uint16_t expert[kMaxGroupedEntries];
-    __shared__ bool is_first[kMaxGroupedEntries];   // of its expert's entries
-    __shared__ int groups;
+    constexpr uint16_t kNone = 0xffff;
+    __shared__ uint16_t expert[kMaxGroupedEntries];   // kNone: left out
+    __shared__ bool is_first[kMaxGroupedEntries];     // of its expert's entries
+    __shared__ int groups, entries;
     const int thread = threadIdx.x;
     for (int e = thread; e < n; e += kThreads)
-        expert[e] = (uint16_t) ids[e];
+        expert[e] = addresses[ids[e]] ? (uint16_t) ids[e] : kNone;
     if (thread == 0)
-        groups = 0;
+        groups = entries = 0;
     __syncthreads();
     for (int e = thread; e < n; e += kThreads) {
-        bool first = true;
+        bool first = expert[e] != kNone;
+        if (first)
+            atomicAdd(&entries, 1);
         for (int i = 0; i < e && first; ++i)
             first = expert[i] != expert[e];
         is_first[e] = first;
@@ -43,6 +46,8 @@ group_experts_kernel(const int32_t* __restrict__ ids, int n, int k, const unsign
     }
     __syncthreads();
     for (int e = thread; e < n; e += kThreads) {
+        if (expert[e] == kNone)
+            continue;
         int lower = 0, earlier = 0, group = 0;
         for (int i = 0; i < n; ++i) {
             const bool is_lower = expert[i] < expert[e];
@@ -58,7 +63,7 @@ group_experts_kernel(const int32_t* __restrict__ ids, int n, int k, const unsign
         }
     }
     if (thread == 0) {
-        out.start[groups] = n;
+        out.start[groups] = entries;
         *out.count = groups;
     }
 }

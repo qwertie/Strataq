@@ -385,7 +385,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   add_library(strata_relu_expert_cpu STATIC src/common/kernels/cpu/relu_expert.cpp)
   target_link_libraries(strata_relu_expert_cpu PUBLIC strata_kernels_cpu strata_mxfp4_rows)
 
-  # Mistral 5 NemoChonk (src/models/nemochonk): its own kernels; no engine program yet
+  # Mistral 5 NemoChonk (src/models/nemochonk), whose engine is strata-nemochonk: its own kernels
   add_library(strata_nemochonk_kernels STATIC src/models/nemochonk/kernels/cuda/attention.cu
               src/models/nemochonk/kernels/cuda/feed_forward.cu src/models/nemochonk/kernels/cuda/gdp.cu
               src/models/nemochonk/kernels/cuda/residual.cu src/models/nemochonk/kernels/cuda/router.cu)
@@ -400,10 +400,14 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
       add_test(NAME nemochonk_${_t} COMMAND nemochonk_${_t})
     endforeach()
   endif()
-  # the model on one GPU; its engine program is still to come
-  add_library(strata_nemochonk STATIC src/models/nemochonk/model.cpp src/models/nemochonk/weights.cpp)
+  add_library(strata_nemochonk STATIC src/models/nemochonk/cpu_experts.cpp src/models/nemochonk/model.cpp
+              src/models/nemochonk/paged_model.cpp src/models/nemochonk/weights.cpp)
   target_include_directories(strata_nemochonk PRIVATE ${_strata_gpu_include_directories})
-  target_link_libraries(strata_nemochonk PUBLIC strata_nemochonk_kernels strata_engine ${_strata_gpu_runtime_target})
+  target_link_libraries(strata_nemochonk PUBLIC strata_nemochonk_kernels strata_relu_expert_cpu strata_engine
+                        strata_paged ${_strata_gpu_runtime_target})
+  add_executable(strata-nemochonk src/program/nemochonk_main.cpp)
+  strata_utf8_manifest(strata-nemochonk)
+  target_link_libraries(strata-nemochonk PRIVATE strata_nemochonk)
   if(STRATA_BUILD_TESTS)
     # each layer against llama.cpp's values; needs a model and a reference, so no ctest
     add_executable(nemochonk_layer_compare tests/nemochonk/layer_compare.cpp)

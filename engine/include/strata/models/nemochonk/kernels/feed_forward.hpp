@@ -26,7 +26,7 @@ struct ExpertGroups {
 inline constexpr int kMaxGroupedEntries = 1280;
 
 /// Groups the `n` entries (at most kMaxGroupedEntries) whose experts are `ids`, `k` a token.  `addresses`: where each
-/// expert of the layer is.
+/// expert of the layer is; an entry whose expert has none (0) is left out.
 void group_experts(const int32_t* ids, int n, int k, const unsigned long long* addresses, const ExpertGroups& groups,
                    void* stream);
 

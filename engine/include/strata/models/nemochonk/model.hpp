@@ -2,6 +2,7 @@
 // time, a prompt's piece or a window of a few tokens of which some may be guesses.
 #pragma once
 
+#include "strata/models/nemochonk/cpu_experts.hpp"
 #include "strata/models/nemochonk/kernels/attention.hpp"
 #include "strata/models/nemochonk/kernels/feed_forward.hpp"
 #include "strata/models/nemochonk/kernels/residual.hpp"
@@ -13,7 +14,7 @@
 
 namespace strata::nemochonk {
 
-/// The most tokens of a window whose last ones may be taken back (Model::run with `keep` false).
+/// The most tokens of a step's windows together, whose last ones may be taken back (Model::run with `keep` false).
 inline constexpr int kWindowTokens = 8;
 
 /// Where one conversation's state is on the GPU, by layer.
@@ -41,17 +42,23 @@ public:
     const Weights& weights() const { return weights_; }
     uint64_t get_gpu_bytes() const { return weights_.get_gpu_bytes() + buffer_bytes_; }
 
-    /// Sets where the GPU reads each routed expert (layer * n_expert + expert) from now on.
+    /// Lets the CPU compute the experts that have no address; the model needs it unless all have one.
+    void set_cpu_experts(CpuExperts* experts) { cpu_experts_ = experts; }
+    /// Sets where the GPU reads each routed expert (layer * n_expert + expert) from now on; null: it cannot.
     bool set_expert_addresses(const std::vector<const uint8_t*>& at, std::string& err);
 
     /// Runs `tokens`, the conversation's tokens `first` .. `first + n - 1`, and stores their K/V cells.  With `keep`
-    /// the recurrent state moves past them; otherwise (n <= kWindowTokens) it stays until keep_tokens.
-    void run(const ConversationState& c, const int32_t* tokens, int n, int64_t first, bool keep);
-    /// Moves the recurrent state past the first `n` tokens of the last run, which was made without `keep`.
-    void keep_tokens(const ConversationState& c, int n);
-    /// Gets the scores of every vocabulary token to follow token `row` + i of the last run, for i < `n` (at most
+    /// the recurrent state moves past them; otherwise it stays until keep_tokens, and the tokens take the places
+    /// `row` .. `row + n - 1` of the step's kWindowTokens.
+    void run(const ConversationState& c, const int32_t* tokens, int n, int64_t first, bool keep, int row = 0);
+    /// Moves the recurrent state past the first `n` tokens of the run that took the places from `row` on.
+    void keep_tokens(const ConversationState& c, int n, int row = 0);
+    /// Gets the scores of every vocabulary token to follow token `token` + i of the last run, for i < `n` (at most
     /// kWindowTokens): rows of Geometry::n_vocab floats on the GPU, valid until the next call.
-    const float* compute_logits(int row, int n);
+    const float* compute_logits(int token, int n);
+    /// Copies the routed experts of the step's windows to `ids`, [layers][kWindowTokens][n_expert_used] (-1 in the
+    /// layers without experts), once the queued work is done.
+    bool copy_window_routes(std::vector<int32_t>& ids) const;
     /// Waits for the queued work.
     bool wait() const;
     void* stream() const { return stream_; }
@@ -60,7 +67,7 @@ public:
 
     /// Starts a run: puts the tokens' embeddings into the residual's streams.
     void embed(const int32_t* tokens, int n);
-    void run_layer(const ConversationState& c, size_t layer, int n, int64_t first, bool keep);
+    void run_layer(const ConversationState& c, size_t layer, int n, int64_t first, bool keep, int row = 0);
     /// Ends a run: normalizes what compute_logits reads.
     void finish(int n);
     /// Gets the residual's streams, [n][3][n_embd] on the GPU, with the last layer's update applied.
@@ -72,13 +79,13 @@ private:
         float *raw = nullptr, *qkv = nullptr;    ///< [n][channels]: before and after the convolution
         float *decay = nullptr, *beta = nullptr;
     };
-    GdpInputs get_gdp_inputs(size_t layer, bool keep) const;
-    void run_gdp(const ConversationState::Gdp& c, size_t layer, int n, bool keep);
+    GdpInputs get_gdp_inputs(size_t layer, bool keep, int row) const;
+    void run_gdp(const ConversationState::Gdp& c, size_t layer, int n, bool keep, int row);
     void run_mqa(const MqaCache& c, const MqaWeights& w, int n, int64_t first);
     /// update_ = ff_down * activation(ff_up * x_): a dense layer's feed-forward, or the shared expert's.
     void run_dense(const LayerWeights& w, int n);
     /// Adds the routed experts' output for routed_x_ to update_.
-    void run_experts(const MoeWeights& w, size_t layer, int n);
+    void run_experts(const MoeWeights& w, size_t layer, int n, int32_t* ids);
     /// y = m * x for `n` rows; `x` null: for the x of the last call.
     void multiply(const Matrix& m, const float* x, float* y, int n);
     /// Applies the pending write to the streams and makes the reads.
@@ -107,10 +114,14 @@ private:
     GdpInputs prompt_inputs_;                    ///< of the layer that runs, with `keep`
     std::vector<GdpInputs> window_inputs_;       ///< per layer, [kWindowTokens][..]
     int32_t *cells_ = nullptr, *expert_ids_ = nullptr;
+    int32_t* window_routes_ = nullptr;           ///< copy_window_routes' ids on the GPU
     float *expert_weights_ = nullptr, *expert_out_ = nullptr, *logits_ = nullptr;
     void *find_scratch_ = nullptr, *attend_scratch_ = nullptr, *expert_scratch_ = nullptr;
     ExpertGroups groups_;
     unsigned long long* addresses_ = nullptr;    ///< [layers][n_expert]
+    int32_t* on_gpu_ = nullptr;                  ///< [layers][n_expert]: 0 where `addresses_` has one, else -1
+    std::vector<bool> needs_cpu_;                ///< per layer: an expert has no address
+    CpuExperts* cpu_experts_ = nullptr;
 };
 
 }  // namespace strata::nemochonk

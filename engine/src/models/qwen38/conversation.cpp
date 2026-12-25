@@ -1,9 +1,6 @@
 // src/models/qwen38/conversation.cpp - one sequence on a loaded Qwen3.8 model (conversation.hpp).
 #include "strata/models/qwen38/conversation.hpp"
 
-#include <algorithm>
-#include <chrono>
-
 namespace strata::qwen38 {
 
 bool Conversation::init_prompt(Model& m, strata::core::SessionState& ss, void* borrow, uint64_t borrow_bytes,
@@ -44,22 +41,6 @@ bool Conversation::run_through_pool(const std::function<bool()>& window, std::st
         return false;
     }
     return true;
-}
-
-strata::kernels::SamplerParams get_sampler_params(const strata::serve::Sampling& s) {
-    strata::kernels::SamplerParams sp;
-    sp.greedy = s.temperature <= 0.0f;
-    sp.temperature = s.temperature;
-    sp.top_p = s.top_p;
-    sp.top_k = s.top_k;
-    sp.seed = s.seed ? s.seed : (unsigned long long) std::chrono::steady_clock::now().time_since_epoch().count();
-    sp.min_p = std::clamp(s.min_p, 0.0f, 1.0f);
-    sp.penalty_last_n = std::max(s.penalty_last_n, 0);
-    sp.penalty_repeat = s.penalty_repeat;
-    sp.penalty_freq = s.penalty_freq;
-    sp.penalty_present = s.penalty_present;
-    sp.counter = 0;
-    return sp;
 }
 
 }  // namespace strata::qwen38

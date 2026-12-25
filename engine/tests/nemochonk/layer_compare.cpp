@@ -1,6 +1,7 @@
 // tests/nemochonk/layer_compare.cpp - compares each layer of the NemoChonk engine with llama.cpp's, whose values
 // reference_dump.cpp wrote.  Every layer gets llama.cpp's own input, so that one layer's rounding does not spread to
-// the next; then the engine runs on its own, and its scores of the next token are compared.
+// the next; then the engine runs on its own, and its scores of the next token are compared.  The layers with experts
+// are compared again with every other expert on the CPU.
 //
 //     layer_compare MODEL.gguf TOKENS.txt REFERENCE_DIR [TOKENS_A_RUN]
 //
@@ -41,6 +42,16 @@ struct Difference {
     double get() const { return std::sqrt(squares / reference_squares); }
 };
 
+/// The experts in RAM, for the CPU.
+struct HostExperts final : strata::core::ExpertSource {
+    std::vector<std::vector<uint8_t>> layers;
+    size_t n_expert = 0;
+    const uint8_t* blob(int64_t layer, int64_t expert) override {
+        const std::vector<uint8_t>& experts = layers[(size_t) layer];
+        return experts.data() + (size_t) expert * (experts.size() / n_expert);
+    }
+};
+
 class Comparison {
 public:
     Comparison(const std::string& model, const std::vector<int32_t>& tokens, std::string reference, int step)
@@ -56,7 +67,8 @@ public:
                     (double) model_.get_gpu_bytes() / (1 << 30), (double) expert_bytes_ / (1 << 30));
     }
 
-    void compare_layers() {
+    /// Compares each layer; `which` says where the experts are.
+    void compare_layers(const char* which = "") {
         const Geometry& g = model_.geometry();
         const ConversationState state = make_state();
         const size_t N = (size_t) g.n_embd, S = (size_t) g.streams;
@@ -79,16 +91,27 @@ public:
             }
         }
         for (size_t l = 0; l < g.layers.size(); ++l) {
+            if (*which && g.layers[l].ff != FeedForward::Moe)
+                continue;
             char text[120];
-            std::snprintf(text, sizeof text, "layer %zu (%s, %s): differs by %.1e", l,
+            std::snprintf(text, sizeof text, "layer %zu (%s, %s%s): differs by %.1e", l,
                           g.layers[l].mixer == Mixer::Gdp ? "GDP" : "MQA",
                           g.layers[l].ff == FeedForward::Moe     ? "experts"
                           : g.layers[l].ff == FeedForward::Dense ? "dense"
                                                                  : "no feed-forward",
-                          differences[l].get());
+                          which, differences[l].get());
             check(differences[l].get() < kLayerLimit, text);
         }
     }
+
+    /// Takes the odd experts' addresses from the GPU, so that the CPU computes them.
+    bool leave_odd_experts_to_cpu(std::string& err) {
+        for (size_t i = 1; i < addresses_.size(); i += 2)
+            addresses_[i] = nullptr;
+        model_.set_cpu_experts(&cpu_);
+        return cpu_.start(model_.weights(), host_, step_, 0, err) && model_.set_expert_addresses(addresses_, err);
+    }
+    int64_t get_cpu_experts() const { return cpu_.get_computed(); }
 
     /// Runs the tokens `step` at a time (kept after each window when `guesses`) and returns the scores after every
     /// 64th token and the last.
@@ -145,12 +168,15 @@ private:
         const size_t n_expert = (size_t) model_.geometry().n_expert;
         if (!files_.open(model_.weights().get_file_paths(), layouts, err))
             return false;
-        std::vector<const uint8_t*> addresses(layouts.size() * n_expert);
+        addresses_.assign(layouts.size() * n_expert, nullptr);
+        host_.n_expert = n_expert;
+        host_.layers.resize(layouts.size());
         for (size_t l = 0; l < layouts.size(); ++l) {
             if (layouts[l].n_exp == 0)
                 continue;
             const size_t blob = (size_t) layouts[l].blob;
-            std::vector<uint8_t> experts(n_expert * blob);
+            std::vector<uint8_t>& experts = host_.layers[l];
+            experts.resize(n_expert * blob);
             std::vector<int32_t> layer(n_expert, (int32_t) l), expert(n_expert);
             std::vector<uint8_t*> to(n_expert);
             for (size_t e = 0; e < n_expert; ++e)
@@ -161,10 +187,10 @@ private:
             }
             const uint8_t* const on_gpu = memory_.add(experts);
             for (size_t e = 0; e < n_expert; ++e)
-                addresses[l * n_expert + e] = on_gpu + e * blob;
+                addresses_[l * n_expert + e] = on_gpu + e * blob;
             expert_bytes_ += experts.size();
         }
-        return model_.set_expert_addresses(addresses, err);
+        return model_.set_expert_addresses(addresses_, err);
     }
 
     ConversationState make_state() {
@@ -209,6 +235,9 @@ private:
     Uploads memory_;
     Model model_;
     strata::core::ExpertFiles files_;
+    HostExperts host_;
+    CpuExperts cpu_;
+    std::vector<const uint8_t*> addresses_;   ///< of the experts, per layer * n_expert + expert
     uint64_t expert_bytes_ = 0;
     const std::vector<int32_t>& tokens_;
     const std::string dir_;
@@ -235,5 +264,9 @@ int main(int argc, char** argv) {
         check(same_bits(c.run(1, false), scores), "one token at a time: the same bits");
         check(same_bits(c.run(3, true), scores), "with guesses that are taken back: the same bits");
     }
+    std::string err;
+    check(c.leave_odd_experts_to_cpu(err), "the CPU takes the odd experts " + err);
+    c.compare_layers(", half of them on the CPU");
+    check(c.get_cpu_experts() > 0, "the CPU computed some");
     return report("layer_compare");
 }

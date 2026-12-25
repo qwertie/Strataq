@@ -154,13 +154,15 @@ void test_group_experts() {
             ids.push_back((int32_t) (rng() % 97) * 5);
         std::vector<unsigned long long> addresses((size_t) g.n_expert);
         std::iota(addresses.begin(), addresses.end(), 1000);
+        for (size_t e = 0; e < addresses.size(); e += 3)
+            addresses[e] = 0;   // left out
         Uploads gpu;
         const std::vector<int32_t> room((size_t) n + 1, -1);
         const ExpertGroups groups{gpu.add(std::vector<unsigned long long>((size_t) n)), gpu.add(room), gpu.add(room),
                                   gpu.add(room), gpu.add(room)};
         group_experts(gpu.add(ids), n, k, gpu.add(addresses), groups, nullptr);
 
-        std::vector<int32_t> entries((size_t) n), tokens, starts;
+        std::vector<int32_t> entries((size_t) n), placed, tokens, starts;
         std::vector<unsigned long long> experts;
         std::iota(entries.begin(), entries.end(), 0);
         std::stable_sort(entries.begin(), entries.end(), [&](int32_t a, int32_t b) {
@@ -168,17 +170,20 @@ void test_group_experts() {
         });
         for (int32_t e : entries) {
             const unsigned long long at = addresses[(size_t) ids[(size_t) e]];
+            if (at == 0)
+                continue;
+            placed.push_back(e);
             if (experts.empty() || experts.back() != at) {
                 experts.push_back(at);
                 starts.push_back((int32_t) tokens.size());
             }
             tokens.push_back(e / k);
         }
-        starts.push_back(n);
+        starts.push_back((int32_t) placed.size());
         check(download(groups.count, 1)[0] == (int32_t) experts.size() &&
                   download(groups.expert, experts.size()) == experts &&
                   download(groups.start, starts.size()) == starts &&
-                  download(groups.entry, (size_t) n) == entries && download(groups.token, (size_t) n) == tokens,
+                  download(groups.entry, placed.size()) == placed && download(groups.token, tokens.size()) == tokens,
               "group_experts, " + std::to_string(n) + " entries of " + std::to_string(experts.size()) + " experts");
     }
 }
