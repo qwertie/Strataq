@@ -52,8 +52,13 @@ struct NativeExpertLayout {
     // quantizing it (hadamard_rows).  had_block 0 = none; d_signs is a DEVICE vector of n_ff signs or nullptr.
     int had_block = 0;
     const float* d_signs = nullptr;
+    // An expert without a gate (Mistral 5 NemoChonk's): above 0, the blob is [up rows | down rows] and the activation
+    // between them is min(relu(x), relu_clamp)^2 instead of SwiGLU.
+    float relu_clamp = 0.0f;
 };
 NativeExpertLayout native_expert_layout(int gu_type, int d_type, int64_t n_embd, int64_t n_ff);
+/// The layout of an expert without a gate (relu_clamp above); `n_ff` a multiple of 64.
+NativeExpertLayout native_relu_expert_layout(int up_type, int d_type, int64_t n_embd, int64_t n_ff, float relu_clamp);
 /// Whether `native_expert_grouped` has kernels for this gate/up and down type pair at these dimensions, and the
 /// prompt path's dequantizer takes both (checked for every layer at startup, before anything is allocated).
 bool native_expert_supported(int gu_type, int d_type, int64_t n_embd, int64_t n_ff) noexcept;

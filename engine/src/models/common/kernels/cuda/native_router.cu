@@ -21,6 +21,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 #include "strata/models/common/kernels/native_router.hpp"
+#include "strata/models/common/kernels/top_expert.cuh"
 #include <cuda_runtime.h>
 #include <atomic>
 #include <cfloat>
@@ -71,20 +72,10 @@ __global__ void route(const float* __restrict__ logits, int32_t* __restrict__ id
     }
     float selected = 0.0f, selected_sum = 0.0f;
     for (int rank = 0; rank < 10; ++rank) {
-        float best = values[0];
-        int expert = lane;
-#pragma unroll
-        for (int i = 1; i < 16; ++i) {
-            if (values[i] > best) { best = values[i]; expert = lane + i * 32; }
-        }
-#pragma unroll
-        for (int mask = 16; mask; mask >>= 1) {
-            const float other = __shfl_xor_sync(0xffffffffu, best, mask, 32);
-            const int other_id = __shfl_xor_sync(0xffffffffu, expert, mask, 32);
-            if (other > best || (other == best && other_id < expert)) { best = other; expert = other_id; }
-        }
+        const TopExpert top = take_top_expert(values, lane);
+        const float best = top.score;
+        const int expert = top.id;
         if ((expert & 31) == lane) {
-            values[expert / 32] = -INFINITY;
             ids[rank] = expert;
             // Deliberately accumulate by WINNING EXPERT lane, not output rank.
             // Multiple selected experts in one lane add in selection order.
@@ -125,20 +116,10 @@ __global__ void route_multi(const float* __restrict__ logits, int32_t* __restric
     }
     float selected = 0.0f, selected_sum = 0.0f;
     for (int rank = 0; rank < 10; ++rank) {
-        float best = values[0];
-        int expert = lane;
-#pragma unroll
-        for (int i = 1; i < 16; ++i) {
-            if (values[i] > best) { best = values[i]; expert = lane + i * 32; }
-        }
-#pragma unroll
-        for (int mask = 16; mask; mask >>= 1) {
-            const float other = __shfl_xor_sync(0xffffffffu, best, mask, 32);
-            const int other_id = __shfl_xor_sync(0xffffffffu, expert, mask, 32);
-            if (other > best || (other == best && other_id < expert)) { best = other; expert = other_id; }
-        }
+        const TopExpert top = take_top_expert(values, lane);
+        const float best = top.score;
+        const int expert = top.id;
         if ((expert & 31) == lane) {
-            values[expert / 32] = -INFINITY;
             ids[rank] = expert;
             selected_sum += best;
         }

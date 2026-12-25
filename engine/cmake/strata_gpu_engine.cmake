@@ -380,15 +380,18 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   target_link_libraries(strata-qwen4 PRIVATE strata_qwen38 ${_strata_gpu_runtime_target})
 
   # Mistral 5 NemoChonk (src/models/nemochonk): its own kernels; no engine program yet
-  add_library(strata_nemochonk_kernels STATIC src/models/nemochonk/kernels/cuda/gdp.cu)
+  add_library(strata_nemochonk_kernels STATIC src/models/nemochonk/kernels/cuda/gdp.cu
+              src/models/nemochonk/kernels/cuda/residual.cu src/models/nemochonk/kernels/cuda/router.cu)
   target_include_directories(strata_nemochonk_kernels PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(strata_nemochonk_kernels PUBLIC strata_core strata_artifact)
   if(STRATA_BUILD_TESTS)
-    # the recurrent step against its formula in double precision; needs a GPU, no model
-    add_executable(nemochonk_gdp_parity src/models/nemochonk/kernels/gdp_parity.cpp)
-    target_include_directories(nemochonk_gdp_parity PRIVATE ${_strata_gpu_include_directories})
-    target_link_libraries(nemochonk_gdp_parity PRIVATE strata_nemochonk_kernels ${_strata_gpu_runtime_target})
-    add_test(NAME nemochonk_gdp_parity COMMAND nemochonk_gdp_parity)
+    # each kernel against its formula in double precision; needs a GPU, no model
+    foreach(_t gdp_parity layer_parity)
+      add_executable(nemochonk_${_t} src/models/nemochonk/kernels/${_t}.cpp)
+      target_include_directories(nemochonk_${_t} PRIVATE ${_strata_gpu_include_directories})
+      target_link_libraries(nemochonk_${_t} PRIVATE strata_nemochonk_kernels ${_strata_gpu_runtime_target})
+      add_test(NAME nemochonk_${_t} COMMAND nemochonk_${_t})
+    endforeach()
   endif()
 
   # DeepSeek-V4.1-Flash (src/models/deepseekv41, from Project Maya's maya-ds4, MIT, third_party/project-maya), whose
@@ -1030,6 +1033,12 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   target_include_directories(native_multi_parity PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(native_multi_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
   add_test(NAME native_multi_parity COMMAND native_multi_parity)
+
+  # experts without a gate matrix (Mistral 5 NemoChonk's) against the same expert made of single products
+  add_executable(relu_expert_parity src/common/kernels/relu_expert_parity.cpp)
+  target_include_directories(relu_expert_parity PRIVATE ${_strata_gpu_include_directories})
+  target_link_libraries(relu_expert_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
+  add_test(NAME relu_expert_parity COMMAND relu_expert_parity)
   # #783 PR-d: the batched K/V append (INT8, Q4_0, the hybrid fold) against the per-cell appends, memcmp
   add_executable(kv_steps_parity src/models/qwen38/kernels/kv_steps_parity.cpp)
   target_include_directories(kv_steps_parity PRIVATE ${_strata_gpu_include_directories})

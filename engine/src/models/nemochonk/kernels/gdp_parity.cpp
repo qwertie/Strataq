@@ -3,27 +3,19 @@
 //
 // Plausible misreadings of the formula also give outputs of the right shape and size, so the test first shows that
 // its inputs tell them apart (the reference with the misreading must differ from the reference).
+#include "../../../../tests/gpu_test.hpp"
 #include "strata/models/nemochonk/kernels/gdp.hpp"
 
-#include <cuda_runtime.h>
-
 #include <algorithm>
-#include <cmath>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <random>
-#include <string>
-#include <vector>
 
 using namespace strata::nemochonk;
+using namespace gpu_test;
 
 namespace {
 
 const Geometry g;
 const int H = (int) g.gdp_heads, K = (int) g.gdp_key_dim, V = (int) g.gdp_value_dim, U = (int) kGdpUpdates;
 constexpr float kEps = 1e-5f;
-int failures = 0;
 
 enum class Misreading { None, DecayPerUpdate, SimultaneousUpdates, NormBeforeGate, KeysByHead };
 
@@ -43,20 +35,15 @@ struct Run {
     bool outputs = true, write_state = true;
 };
 
-void check(bool ok, const std::string& what);
 Inputs make_inputs(int n_tok, unsigned seed);
 Result run_reference(const Inputs& in, int n_tok, Misreading misreading = Misreading::None);
 Result run_gpu(const Inputs& in, const Run& run);
-double get_error(const std::vector<float>& a, const std::vector<float>& b);
-bool same_bits(const std::vector<float>& a, const std::vector<float>& b);
 
 void test_formula() {
     const Inputs in = make_inputs(40, 1);
     const Result want = run_reference(in, in.n_tok), got = run_gpu(in, {{in.n_tok}});
-    const double y_error = get_error(got.y, want.y), state_error = get_error(got.state, want.state);
-    char text[128];
-    std::snprintf(text, sizeof text, "40 tokens: relative error %.1e (outputs), %.1e (state)", y_error, state_error);
-    check(y_error < 1e-5 && state_error < 1e-5, text);
+    check_close(got.y, want.y, 1e-5, "40 tokens' outputs");
+    check_close(got.state, want.state, 1e-5, "the state after them");
 
     const std::pair<Misreading, const char*> misreadings[] = {
         {Misreading::DecayPerUpdate, "decaying at each update"},
@@ -88,29 +75,12 @@ void test_runs() {
 
 // ---- helpers
 
-void check(bool ok, const std::string& what) {
-    std::printf("  %-80s %s\n", what.c_str(), ok ? "ok" : "FAIL");
-    failures += !ok;
-}
-
-void check_gpu(cudaError_t e, const char* what) {
-    if (e == cudaSuccess)
-        return;
-    std::fprintf(stderr, "%s: %s\n", what, cudaGetErrorString(e));
-    std::exit(1);
-}
-
 Inputs make_inputs(int n_tok, unsigned seed) {
     std::mt19937 rng(seed);
     std::normal_distribution<float> normal;
-    const auto fill = [&](std::vector<float>& v, size_t n, auto&& make) {
-        v.resize(n);
-        for (float& x : v)
-            x = make();
-    };
     const size_t n = (size_t) n_tok, channels = (size_t) g.gdp_conv_channels();
-    Inputs in{n_tok, {}, {}, {}, {}, {}, {}};
-    fill(in.qkv, n * channels, [&] { return normal(rng); });
+    const auto any = [&] { return normal(rng); };
+    Inputs in{n_tok, make_floats(n * channels, any), {}, {}, {}, {}, {}};
     for (size_t t = 0; t < n; ++t)   // the queries and keys are unit vectors
         for (int vec = 0; vec < H * (1 + U); ++vec) {
             float* x = &in.qkv[t * channels + (size_t) vec * K];
@@ -120,11 +90,11 @@ Inputs make_inputs(int n_tok, unsigned seed) {
             for (int i = 0; i < K; ++i)
                 x[i] = (float) (x[i] / std::sqrt(ss));
         }
-    fill(in.decay, n * H, [&] { return -0.3f * std::abs(normal(rng)); });
-    fill(in.beta, n * U * H, [&] { return 1.0f / (1.0f + std::exp(-normal(rng))); });
-    fill(in.z, n * H * V, [&] { return normal(rng); });
-    fill(in.gamma, (size_t) H * V, [&] { return 1.0f + 0.2f * normal(rng); });
-    fill(in.state, (size_t) g.gdp_state_floats(), [&] { return normal(rng); });
+    in.decay = make_floats(n * H, [&] { return -0.3f * std::abs(normal(rng)); });
+    in.beta = make_floats(n * U * H, [&] { return 1.0f / (1.0f + std::exp(-normal(rng))); });
+    in.z = make_floats(n * H * V, any);
+    in.gamma = make_floats((size_t) H * V, [&] { return 1.0f + 0.2f * normal(rng); });
+    in.state = make_floats((size_t) g.gdp_state_floats(), any);
     return in;
 }
 
@@ -179,22 +149,12 @@ Result run_reference(const Inputs& in, int n_tok, Misreading misreading) {
 
 /// Runs gdp_scan on copies of `in`, one call for each of `run.pieces`.
 Result run_gpu(const Inputs& in, const Run& run) {
-    std::vector<void*> allocated;
-    const auto upload = [&](const auto& host) {
-        void* p = nullptr;
-        const size_t bytes = host.size() * sizeof host[0];
-        check_gpu(cudaMalloc(&p, bytes), "cudaMalloc");
-        check_gpu(cudaMemcpy(p, host.data(), bytes, cudaMemcpyHostToDevice), "cudaMemcpy");
-        allocated.push_back(p);
-        return p;
-    };
-    Result out{std::vector<float>((size_t) in.n_tok * H * V, 0.0f), in.state};
-    float* const state = (float*) upload(in.state);
-    float* const y = (float*) upload(out.y);
-    const float* const gamma = (const float*) upload(in.gamma);
-    const GdpRows all{(const float*) upload(in.qkv), (const float*) upload(in.decay), (const float*) upload(in.beta),
-                      (const float*) upload(in.z)};
-    const int32_t* keep = run.n_keep < 0 ? nullptr : (const int32_t*) upload(std::vector<int32_t>{run.n_keep});
+    Uploads gpu;
+    float* const state = gpu.add(in.state);
+    float* const y = gpu.add(std::vector<float>((size_t) in.n_tok * H * V));
+    const float* const gamma = gpu.add(in.gamma);
+    const GdpRows all{gpu.add(in.qkv), gpu.add(in.decay), gpu.add(in.beta), gpu.add(in.z)};
+    const int32_t* keep = run.n_keep < 0 ? nullptr : gpu.add(std::vector<int32_t>{run.n_keep});
     int t = 0;
     for (int n : run.pieces) {
         const GdpRows rows{all.qkv + (size_t) t * g.gdp_conv_channels(), all.decay + (size_t) t * H,
@@ -203,28 +163,7 @@ Result run_gpu(const Inputs& in, const Run& run) {
                  nullptr);
         t += n;
     }
-    check_gpu(cudaMemcpy(out.y.data(), y, out.y.size() * sizeof(float), cudaMemcpyDeviceToHost), "read y");
-    check_gpu(cudaMemcpy(out.state.data(), state, out.state.size() * sizeof(float), cudaMemcpyDeviceToHost),
-              "read state");
-    for (void* p : allocated)
-        check_gpu(cudaFree(p), "cudaFree");
-    out.y.resize((size_t) t * H * V);
-    return out;
-}
-
-/// Gets the largest difference relative to the reference's root mean square.
-double get_error(const std::vector<float>& a, const std::vector<float>& reference) {
-    double worst = 0, ss = 0;
-    for (size_t i = 0; i < reference.size(); ++i) {
-        const double d = std::abs((double) a[i] - reference[i]);
-        worst = d <= worst ? worst : d;   // a NaN counts as the worst
-        ss += (double) reference[i] * reference[i];
-    }
-    return worst / std::sqrt(ss / (double) reference.size());
-}
-
-bool same_bits(const std::vector<float>& a, const std::vector<float>& b) {
-    return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
+    return {download(y, (size_t) t * H * V), download(state, in.state.size())};
 }
 
 }  // namespace
@@ -232,6 +171,5 @@ bool same_bits(const std::vector<float>& a, const std::vector<float>& b) {
 int main() {
     test_formula();
     test_runs();
-    std::printf("nemochonk_gdp_parity: %s\n", failures ? "FAILED" : "PASS");
-    return failures ? 1 : 0;
+    return report("nemochonk_gdp_parity");
 }

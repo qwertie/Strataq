@@ -1,11 +1,10 @@
 // src/models/nemochonk/kernels/cuda/gdp.cu - see include/strata/models/nemochonk/kernels/gdp.hpp.
 #include "strata/models/nemochonk/kernels/gdp.hpp"
+#include "launch_check.hpp"
+
 #include "strata/models/common/kernels/gdn_out_gate.cuh"
 
 #include <cuda_runtime.h>
-
-#include <cstdio>
-#include <cstdlib>
 
 namespace strata::nemochonk {
 namespace {
@@ -109,18 +108,10 @@ gdp_scan_kernel(float* __restrict__ state, GdpRows rows, const float* __restrict
 
 void gdp_scan(float* state, const GdpRows& rows, const float* gamma, float eps, float* y, int n_tok,
               const int32_t* n_keep, bool write_state, void* stream) {
-    const bool has_output_inputs = y == nullptr || (rows.z && gamma);
-    if (!state || !rows.qkv || !rows.decay || !rows.beta || !has_output_inputs || n_tok <= 0) {
-        std::fprintf(stderr, "error: gdp_scan: invalid arguments\n");
-        std::exit(1);
-    }
+    check_arguments(state && rows.qkv && rows.decay && rows.beta && (!y || (rows.z && gamma)) && n_tok > 0, "gdp_scan");
     const auto kernel = y ? gdp_scan_kernel<true> : gdp_scan_kernel<false>;
     kernel<<<H, V * kRowGroups, 0, (cudaStream_t) stream>>>(state, rows, gamma, eps, y, n_tok, n_keep, write_state);
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        std::fprintf(stderr, "error: gdp_scan: %s\n", cudaGetErrorString(e));
-        std::exit(1);
-    }
+    check_launch("gdp_scan");
 }
 
 }  // namespace strata::nemochonk
