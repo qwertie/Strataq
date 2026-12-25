@@ -28,7 +28,7 @@ static_assert(Geometry{}.n_head == H && Geometry{}.head_dim == D && Geometry{}.i
 static_assert(Geometry{}.idx_heads == kIndexHeads && Geometry{}.idx_key_dim == kIndexDim);
 static_assert(MqaCache::kKvBytes == 2 * D * sizeof(uint16_t) && MqaCache::kIndexBytes == kIndexDim * sizeof(uint16_t));
 
-constexpr int divide_up(int64_t n, int by) { return (int) ((n + by - 1) / by); }
+__host__ __device__ constexpr int divide_up(int64_t n, int by) { return (int) ((n + by - 1) / by); }
 
 // ---- layer norm and cache writes ------------------------------------------------------------------------------
 
@@ -228,7 +228,8 @@ join_parts_kernel(const Part* __restrict__ parts, int64_t first, float* __restri
 }
 
 /// Tells whether so few tokens attend at once that their chunks get blocks of their own.
-constexpr bool has_block_per_chunk(int n_tok) { return n_tok <= 16; }
+constexpr int kMostPartTokens = 16;
+constexpr bool has_block_per_chunk(int n_tok) { return n_tok <= kMostPartTokens; }
 
 }  // namespace
 
@@ -290,8 +291,8 @@ void attend(const KvRows& kv, int64_t first, const float* q, const int32_t* ids,
     check_launch("attend");
 }
 
-size_t get_attend_scratch_bytes(int n_tok) {
-    return has_block_per_chunk(n_tok) ? (size_t) n_tok * kChunks * sizeof(Part) : 0;
+size_t get_attend_scratch_bytes(int max_tokens) {
+    return (size_t) std::min(max_tokens, kMostPartTokens) * kChunks * sizeof(Part);
 }
 
 }  // namespace strata::nemochonk

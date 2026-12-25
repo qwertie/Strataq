@@ -127,6 +127,8 @@ inline std::string read_geometry(const GgufFile& f, Geometry& g) {
         {"attention.indexer.key_length", g.idx_key_dim},
         {"attention.indexer.top_k", g.idx_top_k},
         {"moe_latent_size", g.latent_dim},
+        {"expert_count", g.n_expert},
+        {"expert_used_count", g.n_expert_used},
         {"expert_shared_count", 1},
     };
     std::string err;
@@ -138,13 +140,8 @@ inline std::string read_geometry(const GgufFile& f, Geometry& g) {
             return detail::kPrefix + size.key + " = " + std::to_string(value) + ", the kernels take " +
                    std::to_string(size.compiled);
     }
-    if (!read_positive_int(f, detail::kPrefix + "vocab_size", g.n_vocab, true, err) ||
-        !read_positive_int(f, detail::kPrefix + "expert_count", g.n_expert, true, err) ||
-        !read_positive_int(f, detail::kPrefix + "expert_used_count", g.n_expert_used, true, err))
+    if (!read_positive_int(f, detail::kPrefix + "vocab_size", g.n_vocab, true, err))
         return err;
-    if (g.n_expert_used > g.n_expert)
-        return detail::kPrefix + "expert_used_count = " + std::to_string(g.n_expert_used) + " is more than the " +
-               std::to_string(g.n_expert) + " experts";
 
     double scale = 0;
     const struct {

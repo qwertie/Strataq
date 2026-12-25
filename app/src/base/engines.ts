@@ -76,7 +76,7 @@ export interface EngineManifest {
  *  goes up by one whenever an older or newer engine package would not work with the app, and the app takes only engine
  *  packages whose manifest gives this number (ci/installer-packaging/README.md). Builds of a checkout have no manifest,
  *  and are taken as they are. */
-export const APP_CONTRACT = 4;
+export const APP_CONTRACT = 5;
 
 /** Tells whether the engine package of `manifest` speaks this app's contract (APP_CONTRACT). */
 export function isFittingPackage(manifest: EngineManifest | undefined): manifest is EngineManifest {

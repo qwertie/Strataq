@@ -187,6 +187,17 @@
         "ru": "Как хранятся ключи и значения внимания каждой беседы. int8 занимает вдвое меньше памяти, чем fp16; k8v4 хранит ключи в int8, а значения в 4 битах; q4_0 занимает вдвое меньше памяти, чем int8 (не рекомендуется).",
         "zh": "每个对话的注意力键和值的存储方式。int8 占用 fp16 一半的内存；k8v4 将键保存为 int8、值保存为 4 位；q4_0 占用 int8 一半的内存（不推荐）。"
     },
+    "setting.keep-bf16": {
+        "en": "Some model files store part of the weights in 16 bits (such as UD-Q8_K_XL). Normally Strataq turns those into 8 bits as the model loads, the way Unsloth's 8-bit files are made, which halves their memory and makes answers faster. Turn this on to use them as they are in the file.",
+        "de": "Manche Modelldateien speichern einen Teil der Gewichte in 16 Bit (etwa UD-Q8_K_XL). Normalerweise wandelt Strataq sie beim Laden des Modells in 8 Bit um, so wie Unsloths 8-Bit-Dateien entstehen. Das halbiert ihren Speicherbedarf und macht Antworten schneller. Einschalten, um sie so zu verwenden, wie sie in der Datei stehen.",
+        "es": "Algunos archivos de modelo guardan parte de los pesos en 16 bits (como UD-Q8_K_XL). Normalmente Strataq los convierte a 8 bits al cargar el modelo, igual que se hacen los archivos de 8 bits de Unsloth, lo que reduce su memoria a la mitad y acelera las respuestas. Actívalo para usarlos tal como están en el archivo.",
+        "fr": "Certains fichiers de modèle stockent une partie des poids en 16 bits (comme UD-Q8_K_XL). Normalement, Strataq les convertit en 8 bits au chargement du modèle, de la même façon que les fichiers 8 bits d'Unsloth, ce qui divise leur mémoire par deux et accélère les réponses. Activez cette option pour les utiliser tels qu'ils sont dans le fichier.",
+        "ja": "モデルファイルには、重みの一部を 16 ビットで保存しているものがあります (UD-Q8_K_XL など)。通常、Strataq はモデルの読み込み時に、Unsloth の 8 ビットファイルと同じ方法でそれらを 8 ビットに変換します。これにより重みのメモリーが半分になり、回答が速くなります。オンにすると、ファイルにあるまま使います。",
+        "ko": "일부 모델 파일은 가중치의 일부를 16비트로 저장합니다(예: UD-Q8_K_XL). 보통 Strataq은 모델을 불러올 때 Unsloth의 8비트 파일과 같은 방식으로 이를 8비트로 바꿉니다. 그러면 해당 가중치의 메모리가 절반으로 줄고 답변이 빨라집니다. 파일에 있는 그대로 쓰려면 켜세요.",
+        "pt": "Alguns arquivos de modelo guardam parte dos pesos em 16 bits (como UD-Q8_K_XL). Normalmente o Strataq os converte para 8 bits ao carregar o modelo, do mesmo modo que os arquivos de 8 bits da Unsloth são feitos, o que reduz a memória deles à metade e acelera as respostas. Ative para usá-los como estão no arquivo.",
+        "ru": "Некоторые файлы моделей хранят часть весов в 16 битах (например, UD-Q8_K_XL). Обычно Strataq при загрузке модели переводит их в 8 бит так же, как сделаны 8-битные файлы Unsloth: они занимают вдвое меньше памяти, а ответы ускоряются. Включите, чтобы использовать их такими, какие они в файле.",
+        "zh": "有些模型文件以 16 位保存部分权重（例如 UD-Q8_K_XL）。通常 Strataq 会在加载模型时将它们转换为 8 位，方法与 Unsloth 的 8 位文件相同，这样它们占用的内存减半，回答也更快。开启后将按文件中的原样使用它们。"
+    },
     "setting.gpu-mib": {
         "en": "Size of the main graphics memory allocation. Used for dense weights, experts, conversations, prompt processing and the drafter. With the model split over several GPUs, give one size per GPU, separated by commas. Drag a GPU bar's divider on the Tuning page to change it while the model runs.",
         "de": "Größe der Hauptbelegung im Grafikspeicher. Sie dient den dichten Gewichten, Experten, Unterhaltungen, dem Lesen von Prompts und dem Drafter. Ist das Modell auf mehrere GPUs verteilt, gib eine Größe pro GPU an, durch Kommas getrennt. Zieh auf der Seite „Tuning“ den Trenner eines GPU-Balkens, um sie zu ändern, während das Modell läuft.",
@@ -1026,6 +1037,16 @@
         "pt": "Qualidade do armazenamento do contexto",
         "ru": "Качество хранения контекста",
         "zh": "上下文存储质量"
+    },
+    "Keep 16-bit weights": {
+        "de": "16-Bit-Gewichte behalten",
+        "es": "Conservar los pesos de 16 bits",
+        "fr": "Garder les poids en 16 bits",
+        "ja": "16 ビットの重みを保持",
+        "ko": "16비트 가중치 유지",
+        "pt": "Manter os pesos de 16 bits",
+        "ru": "Оставить 16-битные веса",
+        "zh": "保留 16 位权重"
     },
     "Per-conversation token limit (live)": {
         "de": "Token-Grenze je Unterhaltung (live)",

@@ -48,6 +48,7 @@ size_t get_find_cells_scratch_bytes(int64_t cells, int n_tok);
 /// calls does not change a bit of the results.
 void attend(const models::KvRows& kv, int64_t first, const float* q, const int32_t* ids, float* out, int n_tok,
             void* scratch, void* stream);
-size_t get_attend_scratch_bytes(int n_tok);
+/// Gets the size of `scratch` for calls of any number of tokens up to `max_tokens`.
+size_t get_attend_scratch_bytes(int max_tokens);
 
 }  // namespace strata::nemochonk

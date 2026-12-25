@@ -156,9 +156,9 @@ struct Part final : serve::PagedPart {
     }
     bool refresh(std::string& err) override { return find_state(tables.refresh(err)); }
     void clear_state() override {
-        model.wait();
         core::gpu_memset_async(tables.get_fixed_address(ConversationRegions::kRecurrent), 0,
                                (size_t) regions.recurrent_bytes, model.stream());
+        model.wait();
         points.clear();
         pos = 0;
     }
@@ -578,12 +578,12 @@ bool PagedNemoChonk::make_pick_room(size_t history) {
 }
 
 bool PagedNemoChonk::keep_rows(const std::vector<spec::StepRow>& rows, const std::vector<int>& kept, bool,
-                               std::string&) {
+                               std::string& err) {
     size_t window = 0;
-    return spec::for_each_window(rows, [&](size_t first, size_t end) {
+    spec::for_each_window(rows, [&](size_t first, size_t end) {
         const int n = kept[window++];
         if (n == 0)
-            return true;
+            return;
         Part& p = *sessions_[(size_t) rows[first].session];
         if (facts.has_drafter) {
             std::vector<int32_t> tokens;
@@ -593,11 +593,15 @@ bool PagedNemoChonk::keep_rows(const std::vector<spec::StepRow>& rows, const std
             p.census.count(tokens);
         }
         if (end == first + 1)   // (run_rows kept it)
-            return true;
+            return;
         m_.keep_tokens(p.state, n, (int) first);
         p.pos += n;
-        return true;
     });
+    // The engine may pause the conversation or move its pages next, with copies that do not wait for the model's stream
+    if (m_.wait())
+        return true;
+    err = "the GPU failed after a decode step";
+    return false;
 }
 
 int PagedNemoChonk::propose(serve::PagedPart& last, int, int32_t token, int64_t pos, int n, int32_t* out,
@@ -693,6 +697,8 @@ bool PagedNemoChonk::restore_state(const std::vector<uint8_t>& state, const Page
     }
     p.pos = pos;
     p.points = std::move(points);
+    p.census = {};
+    p.census.count(live);
     return true;
 }
 

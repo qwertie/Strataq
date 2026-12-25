@@ -69,7 +69,7 @@ export class OutputParser {
 
     /** Consumes what it can of the buffer; returns true if a section changed, so another step may progress. */
     private step(events: OutputEvent[], final: boolean): boolean {
-        const { thinkStart, thinkEnd, callStart } = this.marks;
+        const { thinkStart, thinkEnd, callStart, callEnd } = this.marks;
         if (this.mode === 'call') {
             const block = this.findCallBlock(final);
             if (!block)
@@ -84,7 +84,8 @@ export class OutputParser {
             }
             return true;
         }
-        const marks = [this.mode === 'reasoning' ? thinkEnd : thinkStart, callStart];
+        // (a call without an end mark, which thinking may only mention, would swallow the rest of the output)
+        const marks = this.mode === 'content' ? [thinkStart, callStart] : callEnd ? [thinkEnd, callStart] : [thinkEnd];
         const found = findFirst(this.buffer, marks);
         if (found) {
             this.emitText(events, this.mode, this.buffer.slice(0, found.index));

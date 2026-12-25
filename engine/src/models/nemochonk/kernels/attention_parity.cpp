@@ -174,7 +174,7 @@ void test_attend(const Conversation& c, int64_t first, size_t n_tok, const Ids& 
     const float* const d_q = gpu.add(q);
     const int32_t* const d_ids = ids.empty() ? nullptr : gpu.add(ids);
     float* const out = gpu.add(Floats(n_tok * row));
-    void* const scratch = gpu.add(std::vector<uint8_t>(std::max<size_t>(get_attend_scratch_bytes(16), 1)));
+    void* const scratch = gpu.add(std::vector<uint8_t>(get_attend_scratch_bytes((int) n_tok)));
     const auto run = [&](size_t step) {
         for (size_t t = 0; t < n_tok; t += step)
             attend(c.kv.rows, first + (int64_t) t, d_q + t * row, d_ids ? d_ids + t * kTopK : nullptr, out + t * row,
@@ -192,9 +192,19 @@ void test_attend(const Conversation& c, int64_t first, size_t n_tok, const Ids& 
     check(same_bits(run(1), together) && same_bits(run(3), together), what + ": the same bits 1 or 3 tokens at a time");
 }
 
+/// Checks that scratch for long prompts also fits their last few tokens, which need the most of it.
+void test_attend_scratch() {
+    size_t most = 0;
+    for (int n_tok = 1; n_tok <= 2048; ++n_tok)
+        most = std::max(most, get_attend_scratch_bytes(n_tok));
+    check(get_attend_scratch_bytes(2048) == most && get_attend_scratch_bytes(12) > get_attend_scratch_bytes(8),
+          "attend: scratch for 2048 tokens fits every smaller call");
+}
+
 }  // namespace
 
 int main() {
+    test_attend_scratch();
     test_normalize_layer();
     Uploads gpu;
     const Conversation c(gpu);

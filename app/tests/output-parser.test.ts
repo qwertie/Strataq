@@ -33,6 +33,9 @@ describe('OutputParser', () => {
             ['tool_call', '', 'get_weather', { city: '[x]' }]]);
         expect(parse(call('{"city": "Zag'), false, 'mistral', chunk)).toEqual([
             ['content', call('{"city": "Zag'), null, null]]);
+        // A call has no end mark, so one that the thinking only mentions must not swallow the answer
+        expect(parse('[THINK]I could write [TOOL_CALLS] here.[/THINK]Sure.', false, 'mistral', chunk)).toEqual([
+            ['reasoning', 'I could write [TOOL_CALLS] here.', null, null], ['content', 'Sure.', null, null]]);
     });
 
     it('passes a call cut off by the end of the output through as text', () => {

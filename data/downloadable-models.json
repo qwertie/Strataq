@@ -903,7 +903,7 @@
       "id": "Mistral-5-Nano",
       "title": "Mistral 5 Nano (preview)",
       "arch": "nemochonk",
-      "about": "Mistral's mixture-of-experts model (95B, 7B active), also called NemoChonk Nano. Its conversations take little memory: about 11 KB for each token. Strataq cannot read pictures with it yet.",
+      "about": "Mistral's mixture-of-experts model (95B, 7B active), also called NemoChonk Nano. Its conversations take little memory: about 13 KB for each token. Strataq cannot read pictures with it yet.",
       "packs": [
         {
           "id": "UD-Q8_K_XL",

@@ -68,7 +68,8 @@ void test_refusals() {
     refuses(replace(nano, fixture::str("general.architecture", "qwen4exp")), "requires 'nemochonk'");
     refuses(replace(nano, fixture::u32(p + "ssm.group_count", 40)), "ssm.group_count = 40, the kernels take 24");
     refuses(replace(nano, fixture::str(p + "router_bias_space", "logit")), "router_bias_space");
-    refuses(replace(nano, fixture::u32(p + "expert_used_count", 513)), "expert_used_count = 513");
+    refuses(replace(nano, fixture::u32(p + "expert_count", 256)), "expert_count = 256, the kernels take 512");
+    refuses(replace(nano, fixture::u32(p + "expert_used_count", 8)), "expert_used_count = 8, the kernels take 10");
     refuses(replace(nano, fixture::u32s(p + "feed_forward_length", {12288, 0})), "each of the 40 blocks");
     std::vector<Kv> floor = nano;
     floor.push_back(fixture::f32(p + "ssm.decay_min", -20.0f));

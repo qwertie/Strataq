@@ -19,7 +19,11 @@ namespace strata::nemochonk {
 class CpuExperts {
 public:
     CpuExperts() = default;
-    ~CpuExperts() { lane_.stop(); }
+    ~CpuExperts() {
+        if (box_.ready())   // or the GPU would wait forever for an answer still due, after an error
+            box_.release();
+        lane_.stop();
+    }
     CpuExperts(const CpuExperts&) = delete;
     CpuExperts& operator=(const CpuExperts&) = delete;
 

@@ -82,7 +82,7 @@ bool Model::load(const std::string& path, const std::string& drafter, int max_to
               add_buffer(expert_out_, entries * (size_t) g.latent_dim) &&
               add_buffer(logits_, (size_t) kWindowTokens * (size_t) g.n_vocab) &&
               add_buffer(find, get_find_cells_scratch_bytes(context, (int) T)) &&
-              add_buffer(attend, get_attend_scratch_bytes(kWindowTokens)) &&
+              add_buffer(attend, get_attend_scratch_bytes((int) T)) &&
               add_buffer(expert, kernels::native_expert_scratch_bytes((int64_t) grouped, g.n_ff_exp)) &&
               add_buffer(expert_inner_, prompt_grouped * (size_t) g.n_ff_exp) &&
               add_buffer(groups_.expert, entries) && add_buffer(groups_.start, entries + 1) &&
@@ -105,6 +105,8 @@ bool Model::load(const std::string& path, const std::string& drafter, int max_to
     for (const LayerWeights& l : weights_.layers())
         for (const Matrix& m : {l.gdp.qkv, l.gdp.out, l.mqa.q, l.mqa.out, l.ff_up, l.ff_down, l.moe.latent_up})
             largest = std::max(largest, (int64_t) m.n_out * (m.n_in + kPadding));
+    if (const auto* drafter = weights_.drafter())
+        largest = std::max(largest, (int64_t) drafter->join.n_out * (drafter->join.n_in + kPadding));
     if (ok && !prompt_products_.init(stream_, largest, err))
         return false;
     std::vector<int32_t> ids(T);
