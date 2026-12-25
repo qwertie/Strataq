@@ -148,7 +148,7 @@ void test_feed_forward() {
 
 void test_group_experts() {
     const int k = (int) g.n_expert_used;
-    for (int n : {k, 7 * k, kMaxGroupedEntries}) {
+    for (int n : {k, 7 * k, 512 * k}) {
         std::vector<int32_t> ids;
         while ((int) ids.size() < n)   // few experts, so that tokens share them
             ids.push_back((int32_t) (rng() % 97) * 5);
@@ -160,7 +160,7 @@ void test_group_experts() {
         const std::vector<int32_t> room((size_t) n + 1, -1);
         const ExpertGroups groups{gpu.add(std::vector<unsigned long long>((size_t) n)), gpu.add(room), gpu.add(room),
                                   gpu.add(room), gpu.add(room)};
-        group_experts(gpu.add(ids), n, k, gpu.add(addresses), groups, nullptr);
+        group_experts(gpu.add(ids), n, k, gpu.add(addresses), (int) addresses.size(), groups, nullptr);
 
         std::vector<int32_t> entries((size_t) n), placed, tokens, starts;
         std::vector<unsigned long long> experts;

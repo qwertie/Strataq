@@ -17,6 +17,7 @@ namespace {
 
 constexpr float kConvEps = 1e-6f;   // of the L2 norm after the convolution (llama.cpp fixes it too)
 constexpr size_t kQ81Block = 36;    // bytes of 32 activations
+constexpr int kGroupedTokens = 512; // whose experts run in one launch: more of them share an expert's weights
 
 }  // namespace
 
@@ -37,7 +38,7 @@ bool Model::load(const std::string& path, const std::string& drafter, int max_to
     const size_t T = (size_t) std::max(max_tokens, kWindowTokens), N = (size_t) g.n_embd,
                  channels = (size_t) g.gdp_conv_channels(), attention = (size_t) (g.n_head * g.head_dim),
                  widest = std::max({(size_t) g.n_ff, (size_t) g.n_ff_exp, attention, 2 * N}),
-                 K = (size_t) g.n_expert_used, routed = std::min(T, kMaxGroupedEntries / K),
+                 K = (size_t) g.n_expert_used, routed = std::min(T, (size_t) kGroupedTokens),
                  experts = (g.layers.size() + 1) * (size_t) g.n_expert;
     max_tokens_ = (int) T;
     const auto add_inputs = [&](GdpInputs& in, size_t n) {
@@ -268,12 +269,12 @@ void Model::run_experts(const MoeWeights& w, size_t layer, int n, int32_t* ids) 
     if (needs_cpu)
         cpu_experts_->publish((int) layer, wide_, ids, expert_weights_, on_gpu_ + layer * (size_t) g.n_expert, n,
                               stream_);
-    for (int t = 0; t < n; t += kMaxGroupedEntries / K) {
-        const int rows = std::min(kMaxGroupedEntries / K, n - t), entries = rows * K;
+    for (int t = 0; t < n; t += kGroupedTokens) {
+        const int rows = std::min(kGroupedTokens, n - t), entries = rows * K;
         if (lacks_some)   // (the entries the GPU leaves out write no row)
             core::gpu_memset_async(expert_out_, 0, (size_t) entries * (size_t) latent * sizeof(float), stream_);
-        group_experts(ids + (size_t) t * K, entries, K, addresses_ + layer * (size_t) g.n_expert, groups_,
-                      stream_);
+        group_experts(ids + (size_t) t * K, entries, K, addresses_ + layer * (size_t) g.n_expert, (int) g.n_expert,
+                      groups_, stream_);
         kernels::native_expert_grouped(w.expert, groups_.expert, groups_.start, groups_.count, groups_.entry,
                                        groups_.token, std::min((int64_t) entries, g.n_expert), entries,
                                        x_q8_ + (size_t) t * (size_t) latent / 32 * kQ81Block, expert_scratch_,
