@@ -3,7 +3,7 @@
 //
 // `nemochonk_geometry_test --real SHARD1`: what a real model's metadata shard declares, or why it is refused.
 #include "../../../tests/core/gguf_fixture.hpp"
-#include "strata/models/nemochonk/geometry.hpp"
+#include "strata/models/nemochonk/read_geometry.hpp"
 
 #include <chrono>
 #include <cstdio>

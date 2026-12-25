@@ -379,6 +379,18 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   strata_utf8_manifest(strata-qwen4)
   target_link_libraries(strata-qwen4 PRIVATE strata_qwen38 ${_strata_gpu_runtime_target})
 
+  # Mistral 5 NemoChonk (src/models/nemochonk): its own kernels; no engine program yet
+  add_library(strata_nemochonk_kernels STATIC src/models/nemochonk/kernels/cuda/gdp.cu)
+  target_include_directories(strata_nemochonk_kernels PRIVATE ${_strata_gpu_include_directories})
+  target_link_libraries(strata_nemochonk_kernels PUBLIC strata_core strata_artifact)
+  if(STRATA_BUILD_TESTS)
+    # the recurrent step against its formula in double precision; needs a GPU, no model
+    add_executable(nemochonk_gdp_parity src/models/nemochonk/kernels/gdp_parity.cpp)
+    target_include_directories(nemochonk_gdp_parity PRIVATE ${_strata_gpu_include_directories})
+    target_link_libraries(nemochonk_gdp_parity PRIVATE strata_nemochonk_kernels ${_strata_gpu_runtime_target})
+    add_test(NAME nemochonk_gdp_parity COMMAND nemochonk_gdp_parity)
+  endif()
+
   # DeepSeek-V4.1-Flash (src/models/deepseekv41, from Project Maya's maya-ds4, MIT, third_party/project-maya), whose
   # engine is strata-ds41.  OFF by default: it changes no other target (the vendored kernels live in strata::dsv41k, so
   # no symbol clashes with strata_kernels, whose sampler they call).
