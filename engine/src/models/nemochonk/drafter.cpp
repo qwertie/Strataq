@@ -15,13 +15,13 @@ namespace strata::nemochonk {
 void Model::note_tokens(const ConversationState& c, const int32_t* tokens, int n, int64_t first, int row) {
     const DrafterWeights& w = *weights_.drafter();
     const size_t N = (size_t) geometry().n_embd;
-    const bool is_window = row + n <= kWindowTokens;
+    const bool is_step = row + n <= kWindowTokens;
     copy_rows(hidden_, c.last_hidden, 1);
-    copy_rows(hidden_ + N, is_window ? window_hidden_ + (size_t) row * N : x_, n);
+    copy_rows(hidden_ + N, is_step ? window_hidden_ + (size_t) row * N : x_, n);
     join(tokens, n);
     copy_rows(x_, joined_, n);
     normalize(x_, w.layer.mixer.norm, n);
-    store_mqa(c.drafter, w.layer.mqa, n, first);
+    store_mqa({{c.drafter, first, 0, n}}, w.layer.mqa);
     copy_rows(c.last_hidden, hidden_ + (size_t) n * N, 1);
 }
 
@@ -40,7 +40,7 @@ int Model::draft(const ConversationState& c, int32_t token, int64_t first, int n
         join(&token, 1);
         copy_rows(x_, joined_, 1);
         normalize(x_, w.layer.mixer.norm, 1);
-        run_mqa(c.drafter, w.layer.mqa, 1, first + count);
+        run_mqa({{c.drafter, first + count, 0, 1}}, w.layer.mqa);
         copy_rows(routed_x_, joined_, 1);   // the routed experts read what the attention read
         normalize(routed_x_, w.layer.moe.norm, 1);
         kernels::add_inplace(joined_, update_, g.n_embd, stream_);

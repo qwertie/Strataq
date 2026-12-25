@@ -89,7 +89,7 @@ public:
             for (size_t l = 0; l < g.layers.size(); ++l) {
                 if (l > 0)
                     upload(model_.get_streams((int) n), get_streams(reference[l - 1], at, n));
-                model_.run_layer(state, l, (int) n, (int64_t) at, true);
+                model_.run_layer({{&state, (int64_t) at, 0, (int) n, true}}, l);
                 float* const streams = model_.get_streams((int) n);
                 model_.wait();
                 const Floats got = download(streams, n * S * N), want = get_streams(reference[l], at, n);
@@ -143,10 +143,10 @@ public:
             if (guesses && at + n < tokens_.size()) {   // a window of which only the first n tokens are kept
                 std::vector<int32_t> window(tokens_.begin() + (ptrdiff_t) at, tokens_.begin() + (ptrdiff_t) (at + n));
                 window.resize((size_t) kWindowTokens, 7);
-                model_.run(state, window.data(), kWindowTokens, (int64_t) at, false);
+                model_.run({{&state, (int64_t) at, 0, kWindowTokens, false}}, window.data());
                 model_.keep_tokens(state, (int) n);
             } else {
-                model_.run(state, &tokens_[at], (int) n, (int64_t) at, true);
+                model_.run({{&state, (int64_t) at, 0, (int) n, true}}, &tokens_[at]);
             }
             for (size_t t = at; t < at + n; ++t)
                 if (t % 64 == 63 || t + 1 == tokens_.size()) {

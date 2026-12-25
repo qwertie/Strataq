@@ -35,13 +35,12 @@ struct ColumnSum {
 template <bool OUT>
 __global__ void __launch_bounds__(V * kRowGroups)
 gdp_scan_kernel(float* __restrict__ state, GdpRows rows, const float* __restrict__ gamma, float eps,
-                float* __restrict__ y, int n_tok, const int32_t* __restrict__ n_keep, bool write_state) {
+                float* __restrict__ y, int n_tok, bool write_state) {
     __shared__ float vectors[U + 1][K];   // the token's keys, then its query
     __shared__ float red[2][kRowGroups][V];
     __shared__ float squares[V / 32];
     const int head = blockIdx.x, tid = threadIdx.x;
     const int col = tid % V, group = tid / V;
-    const int n = n_keep ? min(*n_keep, n_tok) : n_tok;
     ColumnSum columns{red, col, group};
 
     float* mine = state + ((size_t) head * V + col) * K + group * kRows;
@@ -50,7 +49,7 @@ gdp_scan_kernel(float* __restrict__ state, GdpRows rows, const float* __restrict
     for (int r = 0; r < kRows; ++r)
         s[r] = mine[r];
 
-    for (int t = 0; t < n; ++t) {
+    for (int t = 0; t < n_tok; ++t) {
         const float* qkv = rows.qkv + (size_t) t * kChannels;
         __syncthreads();   // the last token's reads of `vectors` are done
 #pragma unroll
@@ -107,11 +106,11 @@ gdp_scan_kernel(float* __restrict__ state, GdpRows rows, const float* __restrict
 
 }  // namespace
 
-void gdp_scan(float* state, const GdpRows& rows, const float* gamma, float eps, float* y, int n_tok,
-              const int32_t* n_keep, bool write_state, void* stream) {
+void gdp_scan(float* state, const GdpRows& rows, const float* gamma, float eps, float* y, int n_tok, bool write_state,
+              void* stream) {
     check_arguments(state && rows.qkv && rows.decay && rows.beta && (!y || (rows.z && gamma)) && n_tok > 0, "gdp_scan");
     const auto kernel = y ? gdp_scan_kernel<true> : gdp_scan_kernel<false>;
-    kernel<<<H, V * kRowGroups, 0, (cudaStream_t) stream>>>(state, rows, gamma, eps, y, n_tok, n_keep, write_state);
+    kernel<<<H, V * kRowGroups, 0, (cudaStream_t) stream>>>(state, rows, gamma, eps, y, n_tok, write_state);
     check_launch("gdp_scan");
 }
 

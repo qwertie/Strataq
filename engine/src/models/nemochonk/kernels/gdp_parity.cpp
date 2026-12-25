@@ -28,10 +28,9 @@ struct Inputs {
 struct Result {
     std::vector<float> y, state;
 };
-/// How to run gdp_scan: the tokens of each call, and its `n_keep` (-1: null).
+/// How to run gdp_scan: the tokens of each call.
 struct Run {
     std::vector<int> pieces;
-    int n_keep = -1;
     bool outputs = true, write_state = true;
 };
 
@@ -61,16 +60,10 @@ void test_runs() {
     const Result cut = run_gpu(in, {{1, 6, 9}});
     check(same_bits(whole.y, cut.y) && same_bits(whole.state, cut.state), "16 tokens in runs of 1, 6 and 9: same bits");
 
-    const Result guess = run_gpu(in, {{16}, -1, true, false});
+    const Result guess = run_gpu(in, {{16}, true, false});
     check(same_bits(guess.y, whole.y) && same_bits(guess.state, in.state),
           "without write_state: same outputs, old state");
-    for (int keep : {0, 1, 7, 16, 99}) {
-        const Result kept = run_gpu(in, {{16}, keep, false, true});
-        const int n = std::min(keep, 16);
-        const std::vector<float> want = n ? run_gpu(in, {{n}}).state : in.state;
-        check(same_bits(kept.state, want), "n_keep = " + std::to_string(keep) + ": the state after " +
-                                               std::to_string(n) + " tokens");
-    }
+    check(same_bits(run_gpu(in, {{16}, false, true}).state, whole.state), "without outputs: same state");
 }
 
 // ---- helpers
@@ -154,12 +147,11 @@ Result run_gpu(const Inputs& in, const Run& run) {
     float* const y = gpu.add(std::vector<float>((size_t) in.n_tok * H * V));
     const float* const gamma = gpu.add(in.gamma);
     const GdpRows all{gpu.add(in.qkv), gpu.add(in.decay), gpu.add(in.beta), gpu.add(in.z)};
-    const int32_t* keep = run.n_keep < 0 ? nullptr : gpu.add(std::vector<int32_t>{run.n_keep});
     int t = 0;
     for (int n : run.pieces) {
         const GdpRows rows{all.qkv + (size_t) t * g.gdp_conv_channels(), all.decay + (size_t) t * H,
                            all.beta + (size_t) t * U * H, all.z + (size_t) t * H * V};
-        gdp_scan(state, rows, gamma, kEps, run.outputs ? y + (size_t) t * H * V : nullptr, n, keep, run.write_state,
+        gdp_scan(state, rows, gamma, kEps, run.outputs ? y + (size_t) t * H * V : nullptr, n, run.write_state,
                  nullptr);
         t += n;
     }

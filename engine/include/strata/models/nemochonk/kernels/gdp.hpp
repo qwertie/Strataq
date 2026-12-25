@@ -28,13 +28,12 @@ struct GdpRows {
     const float* z = nullptr;       ///< [24][64]: the output gate's input (read only for outputs)
 };
 
-/// Runs `n_tok` tokens, or the first min(*n_keep, n_tok) of them when `n_keep` (device memory, so that a captured
-/// graph can take a new count) is given, from the state `state` ([24][64][128]).
+/// Runs `n_tok` tokens from the state `state` ([24][64][128]).
 ///
 /// `y` (rows of [24][64], or null) gets the outputs; `gamma` is the output norm's weight [24][64].  The state is
-/// written back only with `write_state`.  A window of guessed tokens runs without it, and again with it and without
-/// outputs once `n_keep` is known.  How the tokens are cut into runs does not change a bit of the results.
-void gdp_scan(float* state, const GdpRows& rows, const float* gamma, float eps, float* y, int n_tok,
-              const int32_t* n_keep, bool write_state, void* stream);
+/// written back only with `write_state`.  A window of guessed tokens runs without it, and those that are kept again with
+/// it and without outputs.  How the tokens are cut into runs does not change a bit of the results.
+void gdp_scan(float* state, const GdpRows& rows, const float* gamma, float eps, float* y, int n_tok, bool write_state,
+              void* stream);
 
 }  // namespace strata::nemochonk

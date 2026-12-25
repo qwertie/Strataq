@@ -428,9 +428,10 @@ private:
         err = "this engine runs on one GPU";
         return false;
     }
-    /// Draws the token after each row of the window [first, end) from the last run's scores.
-    bool pick_tokens(const std::vector<spec::StepRow>& rows, size_t first, size_t end, std::vector<int32_t>& picks,
-                     std::string& err);
+    /// Draws the token after each of `rows`, which the last run had as `windows`.
+    bool pick_tokens(const std::vector<spec::StepRow>& rows, const std::vector<Window>& windows,
+                     std::vector<int32_t>& picks, std::string& err);
+    bool make_pick_room(size_t history);
     void count_uses(size_t n_rows);
 
     Model& m_;
@@ -467,7 +468,7 @@ bool PagedNemoChonk::read_prompt(const PagedParts& parts, const std::vector<int6
         }
         const int64_t at = from + took, now = std::min<int64_t>(n - took, o_.prompt_tokens);
         const std::vector<int32_t> tokens(ids.begin() + at, ids.begin() + at + now);
-        m_.run(p.state, tokens.data(), (int) now, at, true);
+        m_.run({{&p.state, at, 0, (int) now, true}}, tokens.data());
         if (facts.has_drafter) {   // (also while it is off, so that it can guess once it is on)
             m_.note_tokens(p.state, tokens.data(), (int) now, at);
             p.census.count(tokens);
@@ -495,64 +496,85 @@ bool PagedNemoChonk::run_rows(const std::vector<spec::StepRow>& rows, std::vecto
         err = "a step of " + std::to_string(rows.size()) + " rows, of at most " + std::to_string(kWindowTokens);
         return false;
     }
+    std::vector<Window> windows;
+    std::vector<int32_t> tokens;
+    for (const spec::StepRow& row : rows)
+        tokens.push_back(row.token);
     const bool ok = spec::for_each_window(rows, [&](size_t first, size_t end) {
         Part& p = *sessions_[(size_t) rows[first].session];
-        if (!p.go_back(rows[first].pos, err))
-            return false;
-        std::vector<int32_t> tokens;
-        for (size_t r = first; r < end; ++r)
-            tokens.push_back(rows[r].token);
         // a row without guesses is kept in any case, so its state moves on at once
-        const bool keep = end == first + 1;
-        m_.run(p.state, tokens.data(), (int) tokens.size(), rows[first].pos, keep, (int) first);
-        p.pos += keep;
-        return pick_tokens(rows, first, end, picks, err);
+        windows.push_back({&p.state, rows[first].pos, (int) first, (int) (end - first), end == first + 1});
+        return p.go_back(rows[first].pos, err);
     });
+    if (!ok || windows.empty())
+        return ok;
+    m_.run(windows, tokens.data());
+    for (const Window& w : windows)
+        sessions_[(size_t) rows[(size_t) w.row].session]->pos += w.keep;
+    const bool has_picks = pick_tokens(rows, windows, picks, err);
     count_uses(rows.size());
-    return ok;
+    return has_picks;
 }
 
-bool PagedNemoChonk::pick_tokens(const std::vector<spec::StepRow>& rows, size_t first, size_t end,
+bool PagedNemoChonk::pick_tokens(const std::vector<spec::StepRow>& rows, const std::vector<Window>& windows,
                                  std::vector<int32_t>& picks, std::string& err) {
-    const size_t n = end - first, vocab = (size_t) m_.geometry().n_vocab;
-    kernels::SamplerParams sampling = sessions_[(size_t) rows[first].session]->sampling;
-    sampling.counter = sample::get_row_counter(rows[first].pos);
-    const size_t length = first < histories_.size() && histories_[first] ? (size_t) sampling.penalty_last_n : 0;
-    if (!gpu_.picks)
-        gpu_.picks = (int32_t*) core::gpu_alloc((size_t) kWindowTokens * sizeof(int32_t));
-    if (length * (size_t) kWindowTokens > history_room_) {
-        m_.wait();
-        core::gpu_free(gpu_.history);
-        history_room_ = length * (size_t) kWindowTokens;
-        gpu_.history = (int32_t*) core::gpu_alloc(history_room_ * sizeof(int32_t));
-    }
-    if (!gpu_.picks || (length > 0 && !gpu_.history)) {
+    const size_t vocab = (size_t) m_.geometry().n_vocab;
+    const auto get_sampling = [&](const Window& w) -> const kernels::SamplerParams& {
+        return sessions_[(size_t) rows[(size_t) w.row].session]->sampling;
+    };
+    const auto get_history_length = [&](const Window& w) {   // of the tokens before each row that are penalized
+        const size_t row = (size_t) w.row;
+        return row < histories_.size() && histories_[row] ? (size_t) get_sampling(w).penalty_last_n : 0;
+    };
+    size_t longest = 0;
+    for (const Window& w : windows)
+        longest = std::max(longest, get_history_length(w));
+    if (!make_pick_room(longest)) {
         err = "the GPU has no room to draw tokens";
         return false;
     }
-    if (length > 0) {
-        std::vector<int32_t> tokens, history(n * length);
-        for (size_t r = first; r < end; ++r)
-            tokens.push_back(rows[r].token);
-        kernels::penalty_rows(histories_[first]->data(), (int64_t) histories_[first]->size(), tokens.data(), (int) n,
-                              (int) length, history.data());
-        if (!core::gpu_copy(gpu_.history, history.data(), history.size() * sizeof(int32_t))) {
-            err = "the GPU did not take the tokens to penalize";
-            return false;
+    const float* const logits = m_.compute_logits(0, (int) rows.size());
+    for (const Window& w : windows) {
+        const size_t row = (size_t) w.row, n = (size_t) w.n, length = get_history_length(w);
+        int32_t* const on_gpu = length > 0 ? gpu_.history + row * longest : nullptr;
+        if (length > 0) {
+            std::vector<int32_t> tokens, history(n * length);
+            for (size_t r = row; r < row + n; ++r)
+                tokens.push_back(rows[r].token);
+            kernels::penalty_rows(histories_[row]->data(), (int64_t) histories_[row]->size(), tokens.data(), w.n,
+                                  (int) length, history.data());
+            if (!core::gpu_copy(on_gpu, history.data(), history.size() * sizeof(int32_t))) {
+                err = "the GPU did not take the tokens to penalize";
+                return false;
+            }
         }
+        kernels::SamplerParams sampling = get_sampling(w);
+        sampling.counter = sample::get_row_counter(rows[row].pos);
+        kernels::sample_tokens(logits + row * vocab, w.n, (int) vocab, on_gpu, (int) length, sampling,
+                               gpu_.picks + row, m_.stream());
     }
-    const float* const logits = m_.compute_logits(0, (int) n);
-    kernels::sample_tokens(logits, (int) n, (int) vocab, length > 0 ? gpu_.history : nullptr, (int) length, sampling,
-                           gpu_.picks, m_.stream());
-    if (!m_.wait() || !core::gpu_copy(&picks[first], gpu_.picks, n * sizeof(int32_t))) {
+    if (!m_.wait() || !core::gpu_copy(picks.data(), gpu_.picks, rows.size() * sizeof(int32_t))) {
         err = "the GPU failed in a decode step";
         return false;
     }
-    for (size_t r = first; r < end; ++r)
+    for (size_t r = 0; r < rows.size(); ++r)
         note_logprobs(rows[r].session, rows[r].pos, picks[r], (int64_t) vocab, [&](float* out) {
-            return core::gpu_copy(out, logits + (r - first) * vocab, vocab * sizeof(float));
+            return core::gpu_copy(out, logits + r * vocab, vocab * sizeof(float));
         });
     return true;
+}
+
+/// Makes the buffers to draw a step's tokens, with `history` penalized tokens for each.
+bool PagedNemoChonk::make_pick_room(size_t history) {
+    if (!gpu_.picks)
+        gpu_.picks = (int32_t*) core::gpu_alloc((size_t) kWindowTokens * sizeof(int32_t));
+    if (history * (size_t) kWindowTokens > history_room_) {
+        m_.wait();
+        core::gpu_free(gpu_.history);
+        history_room_ = history * (size_t) kWindowTokens;
+        gpu_.history = (int32_t*) core::gpu_alloc(history_room_ * sizeof(int32_t));
+    }
+    return gpu_.picks && (history == 0 || gpu_.history);
 }
 
 bool PagedNemoChonk::keep_rows(const std::vector<spec::StepRow>& rows, const std::vector<int>& kept, bool,

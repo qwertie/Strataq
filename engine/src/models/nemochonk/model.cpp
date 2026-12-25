@@ -67,7 +67,7 @@ bool Model::load(const std::string& path, const std::string& drafter, int max_to
     void *embeddings_on_gpu = nullptr, *keep_on_gpu = nullptr;
     stream_ = core::gpu_stream_create();
     host_embeddings_ = (uint8_t*) core::gpu_host_alloc_mapped(T * weights_.get_embedding_bytes(), &embeddings_on_gpu);
-    host_keep_ = (int32_t*) core::gpu_host_alloc_mapped(sizeof(int32_t), &keep_on_gpu);
+    host_keep_ = (int32_t*) core::gpu_host_alloc_mapped(kWindowTokens * sizeof(int32_t), &keep_on_gpu);
     host_embeddings_on_gpu_ = (uint8_t*) embeddings_on_gpu;
     host_keep_on_gpu_ = (int32_t*) keep_on_gpu;
     uint8_t *find = nullptr, *attend = nullptr, *expert = nullptr;
@@ -98,9 +98,9 @@ bool Model::load(const std::string& path, const std::string& drafter, int max_to
     find_scratch_ = find;
     attend_scratch_ = attend;
     expert_scratch_ = expert;
-    window_inputs_.resize(g.layers.size());
+    step_inputs_.resize(g.layers.size());
     for (size_t l = 0; ok && l < g.layers.size(); ++l)
-        ok = g.layers[l].mixer != Mixer::Gdp || add_inputs(window_inputs_[l], kWindowTokens);
+        ok = g.layers[l].mixer != Mixer::Gdp || add_inputs(step_inputs_[l], kWindowTokens);
     int64_t largest = 0;   // matrix that a prompt's product unpacks
     for (const LayerWeights& l : weights_.layers())
         for (const Matrix& m : {l.gdp.qkv, l.gdp.out, l.mqa.q, l.mqa.out, l.ff_up, l.ff_down, l.moe.latent_up})
@@ -164,13 +164,14 @@ bool Model::set_expert_addresses(const std::vector<const uint8_t*>& at, std::str
     return false;
 }
 
-void Model::run(const ConversationState& c, const int32_t* tokens, int n, int64_t first, bool keep, int row) {
+void Model::run(const std::vector<Window>& windows, const int32_t* tokens) {
+    const int n = count_tokens(windows);
     embed(tokens, n);
     for (size_t l = 0; l < geometry().layers.size(); ++l)
-        run_layer(c, l, n, first, keep, row);
+        run_layer(windows, l);
     finish(n);
-    if (weights_.drafter() && row + n <= kWindowTokens)
-        copy_rows(window_hidden_ + (size_t) row * (size_t) geometry().n_embd, x_, n);
+    if (weights_.drafter() && n <= kWindowTokens)
+        copy_rows(window_hidden_, x_, n);
 }
 
 void Model::embed(const int32_t* tokens, int n) {
@@ -186,27 +187,29 @@ void Model::embed_tokens(const int32_t* tokens, int n, float* out) {
                            row_ids_, n, geometry().n_embd, out, stream_);
 }
 
-void Model::run_layer(const ConversationState& c, size_t layer, int n, int64_t first, bool keep, int row) {
+void Model::run_layer(const std::vector<Window>& windows, size_t layer) {
+    const int n = count_tokens(windows);
     const LayerWeights& w = weights_.layers()[layer];
     const Layer kind = geometry().layers[layer];
     // the routed experts read the residual from before the mixer
     step_residual({w.mixer.read, w.mixer.norm, x_},
                   kind.ff == FeedForward::Moe ? ResidualRead{w.moe.read, w.moe.norm, routed_x_} : ResidualRead{}, n);
-    if (kind.mixer == Mixer::Gdp)
-        run_gdp(c.gdp[layer], layer, n, keep, row);
-    else
-        run_mqa(c.mqa[layer], w.mqa, n, first);
+    if (kind.mixer == Mixer::Gdp) {
+        run_gdp(windows, layer);
+    } else {
+        std::vector<CacheRows> caches;
+        for (const Window& win : windows)
+            caches.push_back({win.conversation->mqa[layer], win.first, win.row, win.n});
+        run_mqa(caches, w.mqa);
+    }
     write_next(w.mixer);
     if (kind.ff == FeedForward::None)
         return;
     step_residual({w.ff.read, w.ff.norm, x_}, {}, n);
     run_dense(w, n);
-    if (kind.ff == FeedForward::Moe) {
-        const bool is_window = row + n <= kWindowTokens;
-        const size_t K = (size_t) geometry().n_expert_used;
-        run_experts(w.moe, layer, n,
-                    is_window ? window_routes_ + (layer * (size_t) kWindowTokens + (size_t) row) * K : expert_ids_);
-    }
+    if (kind.ff == FeedForward::Moe)
+        run_experts(w.moe, layer, n, n <= kWindowTokens ? window_routes_ + layer * (size_t) (kWindowTokens *
+                                                              geometry().n_expert_used) : expert_ids_);
     write_next(w.ff);
 }
 
@@ -223,76 +226,91 @@ void Model::step_residual(const ResidualRead& read, const ResidualRead& read2, i
     pending_ = {};
 }
 
-void Model::run_gdp(const ConversationState::Gdp& c, size_t layer, int n, bool keep, int row) {
+void Model::run_gdp(const std::vector<Window>& windows, size_t layer) {
     const Geometry& g = geometry();
     const GdpWeights& w = weights_.layers()[layer].gdp;
-    const GdpInputs in = get_gdp_inputs(layer, keep, row);
-    const int channels = (int) g.gdp_conv_channels(), heads = (int) g.gdp_heads,
-              key_heads = heads * (int) (1 + kGdpUpdates);
+    const int n = count_tokens(windows), heads = (int) g.gdp_heads, key_heads = heads * (int) (1 + kGdpUpdates);
+    const GdpInputs in = n > kWindowTokens ? prompt_inputs_ : step_inputs_[layer];
     multiply(w.qkv, x_, in.raw, n);
     multiply(w.alpha, nullptr, wide_, n);
     kernels::gdn_gate(wide_, w.dt, w.decay, in.decay, n, heads, stream_);
     multiply(w.beta, nullptr, in.beta, n);
     kernels::sigmoid_inplace(in.beta, (int64_t) n * w.beta.n_out, stream_);
     multiply(w.gate, nullptr, wide_, n);
-    kernels::gdn_conv_l2_multi(c.history, in.raw, w.conv, in.qkv, channels, key_heads, kConvEps, n, stream_);
-    gdp_scan(c.state, {in.qkv, in.decay, in.beta, wide_}, w.norm, (float) g.rms_eps, mixed_, n, nullptr, keep, stream_);
-    if (keep) {
-        *host_keep_ = n;
-        kernels::gdn_conv_commit(c.history, in.raw, channels, host_keep_on_gpu_, stream_);
+    for (const Window& win : windows) {
+        const ConversationState::Gdp& c = win.conversation->gdp[layer];
+        const GdpInputs own = skip_rows(in, win.row);
+        const size_t outputs = (size_t) win.row * (size_t) w.gate.n_out;
+        kernels::gdn_conv_l2_multi(c.history, own.raw, w.conv, own.qkv, (int) g.gdp_conv_channels(), key_heads,
+                                   kConvEps, win.n, stream_);
+        gdp_scan(c.state, {own.qkv, own.decay, own.beta, wide_ + outputs}, w.norm, (float) g.rms_eps, mixed_ + outputs,
+                 win.n, win.keep, stream_);
+        if (win.keep)
+            commit_history(c, own.raw, win.n, win.row);
     }
     multiply(w.out, mixed_, update_, n);
 }
 
 void Model::keep_tokens(const ConversationState& c, int n, int row) {
-    wait();   // the last count may still be read
-    *host_keep_ = n;
     for (size_t l = 0; l < geometry().layers.size(); ++l) {
         if (geometry().layers[l].mixer != Mixer::Gdp)
             continue;
-        const GdpInputs in = get_gdp_inputs(l, false, row);
-        gdp_scan(c.gdp[l].state, {in.qkv, in.decay, in.beta, nullptr}, nullptr, 0.0f, nullptr, kWindowTokens - row,
-                 host_keep_on_gpu_, true, stream_);
-        kernels::gdn_conv_commit(c.gdp[l].history, in.raw, (int) geometry().gdp_conv_channels(), host_keep_on_gpu_,
-                                 stream_);
+        const GdpInputs in = skip_rows(step_inputs_[l], row);
+        gdp_scan(c.gdp[l].state, {in.qkv, in.decay, in.beta, nullptr}, nullptr, 0.0f, nullptr, n, true, stream_);
+        commit_history(c.gdp[l], in.raw, n, row);
     }
 }
 
-Model::GdpInputs Model::get_gdp_inputs(size_t layer, bool keep, int row) const {
-    if (keep)
-        return prompt_inputs_;
+void Model::commit_history(const ConversationState::Gdp& c, const float* raw, int n, int row) {
+    host_keep_[row] = n;   // (run waited for the kernels that read the last one)
+    kernels::gdn_conv_commit(c.history, raw, (int) geometry().gdp_conv_channels(), host_keep_on_gpu_ + row, stream_);
+}
+
+Model::GdpInputs Model::skip_rows(const GdpInputs& in, int row) const {
     const Geometry& g = geometry();
-    const GdpInputs& in = window_inputs_[layer];
     const int64_t channels = row * g.gdp_conv_channels(), heads = row * g.gdp_heads;
     return {in.raw + channels, in.qkv + channels, in.decay + heads, in.beta + kGdpUpdates * heads};
 }
 
-void Model::store_mqa(const MqaCache& c, const MqaWeights& w, int n, int64_t first) {
+void Model::store_mqa(const std::vector<CacheRows>& caches, const MqaWeights& w) {
     const Geometry& g = geometry();
-    const size_t D = (size_t) g.head_dim;
+    const int n = caches.back().row + caches.back().n;
+    const size_t D = (size_t) g.head_dim, I = (size_t) w.index_k.n_out;
     float *const k = small_, *const v = k + (size_t) n * D, *const index_key = v + (size_t) n * D;
     multiply(w.k, x_, k, n);
     multiply(w.v, nullptr, v, n);
     multiply(w.index_k, nullptr, index_key, n);
     normalize_layer(index_key, w.index_k_norm, w.index_k_bias, w.index_k.n_out, (float) g.indexer_eps, index_key, n,
                     stream_);
-    store_cells(c, first, k, v, index_key, n, stream_);
+    for (const CacheRows& c : caches) {
+        const size_t row = (size_t) c.row;
+        store_cells(c.cache, c.first, k + row * D, v + row * D, index_key + row * I, c.n, stream_);
+    }
 }
 
-void Model::run_mqa(const MqaCache& c, const MqaWeights& w, int n, int64_t first) {
+void Model::run_mqa(const std::vector<CacheRows>& caches, const MqaWeights& w) {
     const Geometry& g = geometry();
-    store_mqa(c, w, n, first);
+    const int n = caches.back().row + caches.back().n;
+    store_mqa(caches, w);
     multiply(w.q, nullptr, wide_, n);   // (of x_ too)
-    const bool searches = first + n > kTopK;
-    if (searches) {
+    const auto searches = [](const CacheRows& c) { return c.first + c.n > kTopK; };
+    if (std::any_of(caches.begin(), caches.end(), searches)) {
         float *const query = mixed_, *const heads = small_;   // (k, v and index_key are stored)
         normalize_layer(x_, w.index_q_norm, w.index_q_bias, (int) g.n_embd, (float) g.indexer_eps, update_, n, stream_);
         multiply(w.index_q, update_, query, n);
         // (llama.cpp divides these weights by sqrt(512), which does not change the cells found)
         multiply_f32(w.index_heads, x_, (int) g.n_embd, (int) g.idx_heads, heads, n, stream_);
-        find_cells(c.index, first, query, heads, cells_, n, find_scratch_, stream_);
+        for (const CacheRows& c : caches)
+            if (searches(c))
+                find_cells(c.cache.index, c.first, query + (size_t) c.row * (size_t) w.index_q.n_out,
+                           heads + (int64_t) c.row * g.idx_heads, cells_ + (size_t) c.row * kTopK, c.n, find_scratch_,
+                           stream_);
     }
-    attend(c.kv, first, wide_, searches ? cells_ : nullptr, mixed_, n, attend_scratch_, stream_);
+    for (const CacheRows& c : caches) {
+        const size_t row = (size_t) c.row, width = (size_t) w.q.n_out;
+        attend(c.cache.kv, c.first, wide_ + row * width, searches(c) ? cells_ + row * kTopK : nullptr,
+               mixed_ + row * width, c.n, attend_scratch_, stream_);
+    }
     multiply(w.out, mixed_, update_, n);
 }
 

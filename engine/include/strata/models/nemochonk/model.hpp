@@ -1,5 +1,5 @@
-// include/strata/models/nemochonk/model.hpp - runs Mistral 5 NemoChonk on one GPU: tokens of one conversation at a
-// time, a prompt's piece or a window of a few tokens of which some may be guesses.
+// include/strata/models/nemochonk/model.hpp - runs Mistral 5 NemoChonk on one GPU: a piece of one conversation's prompt,
+// or a step of a few tokens of several conversations, of which some may be guesses.
 #pragma once
 
 #include "strata/common/kernels/expert_groups.hpp"
@@ -17,7 +17,7 @@
 
 namespace strata::nemochonk {
 
-/// The most tokens of a step's windows together, whose last ones may be taken back (Model::run with `keep` false).
+/// The most tokens of a step's windows together, whose last ones may be taken back (Window::keep).
 inline constexpr int kWindowTokens = 8;
 
 /// Where one conversation's state is on the GPU, by layer.
@@ -31,6 +31,15 @@ struct ConversationState {
     // the drafter's, null without one
     MqaCache drafter;               ///< its layer's rows
     float* last_hidden = nullptr;   ///< [n_embd]: the hidden state after the last token that note_tokens saw
+};
+
+/// The tokens of one conversation in a run: the run's tokens `row` .. `row + n - 1`, which are the conversation's from
+/// `first` on.
+struct Window {
+    const ConversationState* conversation;
+    int64_t first;
+    int row, n;
+    bool keep;   ///< whether the recurrent state moves past them; otherwise it stays until Model::keep_tokens
 };
 
 class Model {
@@ -55,12 +64,11 @@ public:
     /// null: it cannot.  The drafter goes without the experts that have none.
     bool set_expert_addresses(const std::vector<const uint8_t*>& at, std::string& err);
 
-    /// Runs `tokens`, the conversation's tokens `first` .. `first + n - 1`, and stores their K/V cells.  With `keep`
-    /// the recurrent state moves past them; otherwise it stays until keep_tokens, and the tokens take the places
-    /// `row` .. `row + n - 1` of the step's kWindowTokens.  More tokens than those take kernels made for prompts, which
-    /// round differently.
-    void run(const ConversationState& c, const int32_t* tokens, int n, int64_t first, bool keep, int row = 0);
-    /// Moves the recurrent state past the first `n` tokens of the run that took the places from `row` on.
+    /// Runs the `tokens` of `windows`, which follow one another, and stores their K/V cells.  More than kWindowTokens
+    /// are one conversation's, with `keep`, and take kernels made for prompts, which round differently.  What a token
+    /// gets does not depend on the other windows.
+    void run(const std::vector<Window>& windows, const int32_t* tokens);
+    /// Moves the recurrent state past the first `n` tokens of the last run's window that started at `row`.
     void keep_tokens(const ConversationState& c, int n, int row = 0);
     /// Gets the scores of every vocabulary token to follow token `token` + i of the last run, for i < `n` (at most
     /// kWindowTokens): rows of Geometry::n_vocab floats on the GPU, valid until the next call.
@@ -70,8 +78,8 @@ public:
     bool copy_window_routes(std::vector<int32_t>& ids) const;
     // The drafter (src/models/nemochonk/drafter.cpp), which guesses the tokens after the conversation's next one.
 
-    /// Lets the drafter read `tokens`, the conversation's tokens `first` .. `first + n - 1`: those of the last run,
-    /// when it had `keep` and more than kWindowTokens or when they are the first of the windows' places from `row` on.
+    /// Lets the drafter read `tokens`, the conversation's tokens `first` .. `first + n - 1`: the last run's from `row`
+    /// on.
     void note_tokens(const ConversationState& c, const int32_t* tokens, int n, int64_t first, int row = 0);
     /// Guesses up to `n` tokens after `token`, which follows the last one noted and is at `first`, into `out`: the best
     /// of the tokens below `vocabulary`.  Stops after guess i when `keep(i, its probability)` is false, leaving that
@@ -87,25 +95,36 @@ public:
 
     /// Starts a run: puts the tokens' embeddings into the residual's streams.
     void embed(const int32_t* tokens, int n);
-    void run_layer(const ConversationState& c, size_t layer, int n, int64_t first, bool keep, int row = 0);
+    void run_layer(const std::vector<Window>& windows, size_t layer);
     /// Ends a run: normalizes what compute_logits reads.
     void finish(int n);
     /// Gets the residual's streams, [n][3][n_embd] on the GPU, with the last layer's update applied.
     float* get_streams(int n);
 
 private:
-    /// What keep_tokens needs of a window for one GDP layer.
+    /// What keep_tokens needs of a step for one GDP layer.
     struct GdpInputs {
         float *raw = nullptr, *qkv = nullptr;    ///< [n][channels]: before and after the convolution
         float *decay = nullptr, *beta = nullptr;
     };
-    GdpInputs get_gdp_inputs(size_t layer, bool keep, int row) const;
-    void run_gdp(const ConversationState::Gdp& c, size_t layer, int n, bool keep, int row);
+    static int count_tokens(const std::vector<Window>& windows) { return windows.back().row + windows.back().n; }
+    /// Gets `in` from the run's token `row` on.
+    GdpInputs skip_rows(const GdpInputs& in, int row) const;
+    void run_gdp(const std::vector<Window>& windows, size_t layer);
+    /// Queues the store of the convolution's history after the first `n` tokens of `raw`, a window's that starts at
+    /// `row`.
+    void commit_history(const ConversationState::Gdp& c, const float* raw, int n, int row);
     /// Puts the embeddings of `tokens` into `out`, [n][n_embd].
     void embed_tokens(const int32_t* tokens, int n, float* out);
-    /// Stores the rows of `n` tokens whose layer input is x_ in an MQA layer's cache.
-    void store_mqa(const MqaCache& c, const MqaWeights& w, int n, int64_t first);
-    void run_mqa(const MqaCache& c, const MqaWeights& w, int n, int64_t first);
+    /// The tokens of a run that one cache of an MQA layer holds.
+    struct CacheRows {
+        MqaCache cache;
+        int64_t first;
+        int row, n;
+    };
+    /// Stores the rows of a run's tokens, whose layer input is x_, in the caches.
+    void store_mqa(const std::vector<CacheRows>& caches, const MqaWeights& w);
+    void run_mqa(const std::vector<CacheRows>& caches, const MqaWeights& w);
     /// Puts what the drafter's layer reads for `n` tokens into joined_: each one's embedding joined with the hidden
     /// state before it, in hidden_.
     void join(const int32_t* tokens, int n);
@@ -135,7 +154,7 @@ private:
     uint64_t buffer_bytes_ = 0;
     uint8_t* host_embeddings_ = nullptr;   ///< page-locked: the rows of a run's tokens
     uint8_t* host_embeddings_on_gpu_ = nullptr;
-    int32_t* host_keep_ = nullptr;         ///< page-locked: keep_tokens' count
+    int32_t* host_keep_ = nullptr;         ///< page-locked, [kWindowTokens]: commit_history's counts, by `row`
     int32_t* host_keep_on_gpu_ = nullptr;
     int32_t* row_ids_ = nullptr;           ///< 0, 1, 2, ..
     ResidualWrite pending_;                ///< the write that the next step_residual applies
@@ -148,8 +167,8 @@ private:
     uint16_t* x_f16_ = nullptr;                  ///< as FP16, for a prompt's piece
     const float* last_x_ = nullptr;              ///< that input
     bool is_x_q8_ = false;                       ///< whether x_q8_ has it already
-    GdpInputs prompt_inputs_;                    ///< of the layer that runs, with `keep`
-    std::vector<GdpInputs> window_inputs_;       ///< per layer, [kWindowTokens][..]
+    GdpInputs prompt_inputs_;                    ///< of the layer that runs, for a prompt's piece
+    std::vector<GdpInputs> step_inputs_;         ///< per layer, [kWindowTokens][..]
     int32_t *cells_ = nullptr, *expert_ids_ = nullptr;
     int32_t* window_routes_ = nullptr;           ///< copy_window_routes' ids on the GPU
     float *expert_weights_ = nullptr, *expert_out_ = nullptr, *logits_ = nullptr;
@@ -163,7 +182,7 @@ private:
     CpuExperts* cpu_experts_ = nullptr;
 
     // the drafter's
-    float* window_hidden_ = nullptr;             ///< [kWindowTokens][n_embd]: the hidden states of the step's windows
+    float* window_hidden_ = nullptr;             ///< [kWindowTokens][n_embd]: the hidden states of a step's tokens
     float* hidden_ = nullptr;                    ///< [max_tokens + 1][n_embd]
     float* joined_ = nullptr;                    ///< [max_tokens][n_embd]
     struct Guess {
