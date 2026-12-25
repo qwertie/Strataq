@@ -40,6 +40,7 @@ constexpr int kMaxRestorePoints = 16;
 
 struct ProgramOptions {
     std::string model;
+    std::string drafter;           ///< --mtp: the drafter's GGUF file; empty: none
     int64_t context = 32768;       ///< --max-context
     int prompt_tokens = 512;       ///< --prefill-chunk: the tokens of a prompt that the GPU reads at a time
     std::vector<int64_t> end_tokens{2};   ///< --eos-ids
@@ -50,11 +51,12 @@ struct ProgramOptions {
 };
 
 /// Where a conversation's state is in a pool: one fixed region of every GDP layer's recurrent state and convolution
-/// history, then each MQA layer's rows.
+/// history and of the drafter's last hidden state, then the rows of each MQA layer and of the drafter's.
 struct ConversationRegions {
     static constexpr size_t kRecurrent = 0;
     std::vector<uint64_t> gdp;   ///< per layer: where its state starts in the fixed region; the history follows it
-    std::vector<size_t> kv;      ///< per layer: the region of its K/V rows; that of its index keys follows
+    std::vector<size_t> kv;      ///< per layer, the drafter's last: the region of its K/V rows; its index keys' follows
+    uint64_t last_hidden = 0;    ///< where the drafter's hidden state starts in the fixed region
     uint64_t recurrent_bytes = 0;
     StateLayout layout;
 };
@@ -62,21 +64,27 @@ uint64_t get_state_bytes(const Geometry& g) { return (uint64_t) g.gdp_state_floa
 uint64_t get_history_bytes(const Geometry& g) {
     return (uint64_t) (g.gdp_conv_channels() * (g.gdp_taps - 1)) * sizeof(float);
 }
-ConversationRegions describe_conversation(const Geometry& g) {
+ConversationRegions describe_conversation(const Geometry& g, bool has_drafter) {
     ConversationRegions r;
     for (const Layer& l : g.layers) {
         r.gdp.push_back(r.recurrent_bytes);
         if (l.mixer == Mixer::Gdp)
             r.recurrent_bytes += get_state_bytes(g) + get_history_bytes(g);
     }
+    r.last_hidden = r.recurrent_bytes;
+    if (has_drafter)
+        r.recurrent_bytes += (uint64_t) g.n_embd * sizeof(float);
     r.layout.add(core::RegionKind::fixed, r.recurrent_bytes, 1, 1, "Recurrent state");
-    for (const Layer& l : g.layers) {
+    const auto add_rows = [&](bool has_rows, const char* kv, const char* index) {
         r.kv.push_back(r.layout.regions.size());
-        if (l.mixer != Mixer::Mqa)
-            continue;
-        r.layout.add(core::RegionKind::per_token, MqaCache::kKvBytes, 1, 1, "Keys and values");
-        r.layout.add(core::RegionKind::per_token, MqaCache::kIndexBytes, 1, 1, "Index keys");
-    }
+        if (!has_rows)
+            return;
+        r.layout.add(core::RegionKind::per_token, MqaCache::kKvBytes, 1, 1, kv);
+        r.layout.add(core::RegionKind::per_token, MqaCache::kIndexBytes, 1, 1, index);
+    };
+    for (const Layer& l : g.layers)
+        add_rows(l.mixer == Mixer::Mqa, "Keys and values", "Index keys");
+    add_rows(has_drafter, "Drafter's keys and values", "Drafter's index keys");
     return r;
 }
 
@@ -166,6 +174,9 @@ private:
     int64_t get_rows_per_block(const core::PagePool& pool, size_t region) const {
         return (int64_t) (pool.block_bytes(region) / regions.layout.regions[region].unit_bytes);
     }
+    MqaCache get_cache(size_t layer) const {
+        return {get_rows(regions.kv[layer]), get_rows(regions.kv[layer] + 1)};
+    }
     models::KvRows get_rows(size_t region) const {
         models::KvRows rows;
         rows.blocks = (uint8_t* const*) tables.table(region);
@@ -186,8 +197,12 @@ private:
                 uint8_t* const at = get_recurrent() + regions.gdp[l];
                 state.gdp[l] = {(float*) at, (float*) (at + get_state_bytes(g))};
             } else {
-                state.mqa[l] = {get_rows(regions.kv[l]), get_rows(regions.kv[l] + 1)};
+                state.mqa[l] = get_cache(l);
             }
+        if (model.weights().drafter()) {
+            state.drafter = get_cache(g.layers.size());
+            state.last_hidden = (float*) (get_recurrent() + regions.last_hidden);
+        }
         return true;
     }
 };
@@ -197,8 +212,9 @@ Part& get_part(const PagedParts& parts) { return static_cast<Part&>(*parts[0]); 
 /// pool in place; the CPU computes the ones that neither holds (CpuExperts).
 class PagedNemoChonk final : public serve::PagedModel {
 public:
-    PagedNemoChonk(Model& model, CpuExperts& cpu, const ProgramOptions& o)
-        : m_(model), cpu_(cpu), o_(o), regions_(describe_conversation(model.geometry())) {
+    PagedNemoChonk(Model& model, CpuExperts& cpu, PagedCards& cards, const ProgramOptions& o, bool drafting)
+        : m_(model), cpu_(cpu), cards_(cards), o_(o),
+          regions_(describe_conversation(model.geometry(), model.weights().drafter() != nullptr)), drafting_(drafting) {
         const Geometry& g = m_.geometry();
         facts.name = kProgram;
         facts.n_layers = g.n_layers();
@@ -218,15 +234,28 @@ public:
         facts.adapt_min_gain = o.adapt_min_gain;
         facts.adapt_decay = o.adapt_decay;
         facts.row_bytes = (uint64_t) g.n_embd * sizeof(float);
-        const size_t experts = (size_t) (g.n_layers() * g.n_expert);
+        facts.drafter_start = "--mtp FILE.gguf";
+        facts.drafter_label = "MTP";
+        if (const DrafterWeights* const d = m_.weights().drafter()) {
+            facts.has_drafter = true;
+            facts.drafter_expert_bytes = d->layer.moe.expert.bytes * (uint64_t) g.n_expert;
+        }
+        const size_t experts = (size_t) ((g.n_layers() + facts.has_drafter) * g.n_expert);
         residency_.assign(experts, core::kNotResident);
         if (o.adapt_every > 0 && o.adapt_swaps > 0)
             usage_.assign(experts, 0.0f);
     }
 
     const StateLayout& get_layout() const { return regions_.layout; }
-    /// Gets every expert, those of the same number in each layer together, so that a pool holds the same share of
-    /// every layer.  (No profile of their use exists yet; the adaptive tier learns it.)
+    /// Gets the bytes of an expert of each layer, the drafter's (when there is one) last.
+    std::vector<uint64_t> get_all_expert_bytes() const {
+        std::vector<uint64_t> bytes = facts.expert_bytes;
+        if (facts.has_drafter)
+            bytes.push_back(m_.weights().drafter()->layer.moe.expert.bytes);
+        return bytes;
+    }
+    /// Gets every expert of the model's layers, those of the same number in each layer together, so that a pool holds
+    /// the same share of every layer.  (No profile of their use exists yet; the adaptive tier learns it.)
     std::vector<ExpertKey> get_ranking() const {
         std::vector<ExpertKey> ranking;
         for (int64_t e = 0; e < facts.n_expert; ++e)
@@ -251,9 +280,13 @@ public:
         return true;
     }
     std::vector<ExpertKey> get_card_ranking(int64_t, int64_t, int64_t& max_experts) const override {
-        std::vector<ExpertKey> ranking = get_ranking();
-        if (o_.gpu_experts >= 0 && ranking.size() > (size_t) o_.gpu_experts)
-            ranking.resize((size_t) o_.gpu_experts);
+        std::vector<ExpertKey> ranking;   // the drafter's first: it goes without those that the GPU lacks
+        for (int64_t e = 0; drafting_ && e < facts.n_expert; ++e)
+            ranking.push_back({(int32_t) facts.n_layers, (int32_t) e});
+        std::vector<ExpertKey> trunk = get_ranking();
+        if (o_.gpu_experts >= 0 && trunk.size() > (size_t) o_.gpu_experts)
+            trunk.resize((size_t) o_.gpu_experts);
+        ranking.insert(ranking.end(), trunk.begin(), trunk.end());
         max_experts = (int64_t) ranking.size();
         return ranking;
     }
@@ -313,6 +346,7 @@ public:
             files.push_back({"weights " + std::to_string(files.size()), path});
         core::SessionIdentityBuilder config(0x4e454d4f43484f4eull);
         config.i64("context", facts.context);
+        config.i64("drafter", facts.has_drafter);
         id.config = config.digest();
         return core::session_model_fingerprint(files, id.model, err);
     }
@@ -339,7 +373,7 @@ public:
     bool rewind(const PagedParts& parts, int64_t tokens, std::string& err) override {
         return get_part(parts).go_back(tokens, err);
     }
-    void forget_drafts(int) override {}
+    void forget_drafts(int) override {}   // (its state is in the pages)
 
     // ---- the prompt and the step
 
@@ -352,11 +386,10 @@ public:
     bool run_rows(const std::vector<spec::StepRow>& rows, std::vector<int32_t>& picks, std::string& err) override;
     bool keep_rows(const std::vector<spec::StepRow>& rows, const std::vector<int>& kept, bool,
                    std::string& err) override;
-    int propose(serve::PagedPart&, int, int32_t, int64_t, int, int32_t*, std::string&, spec::DraftContext*) override {
-        return 0;
-    }
-    bool switch_drafter(bool, std::string&) override { return true; }
-    void set_draft_rule(kernels::DraftRule) override {}   // (guesses come from the prompt's own text: exact matches)
+    int propose(serve::PagedPart& last, int session, int32_t token, int64_t pos, int n, int32_t* out,
+                std::string& err, spec::DraftContext* draft) override;
+    bool switch_drafter(bool on, std::string& err) override;
+    void set_draft_rule(kernels::DraftRule) override {}   // (a guess stays when the sampler picks the same token)
     int get_experts_per_token() const override { return (int) m_.geometry().n_expert_used; }
     void describe(Json& info) const override { info.add("engine", STRATA_VERSION).add("kv", facts.kv_quantization); }
 
@@ -372,8 +405,10 @@ private:
 
     Model& m_;
     CpuExperts& cpu_;
+    PagedCards& cards_;
     const ProgramOptions o_;
     const ConversationRegions regions_;
+    bool drafting_;   ///< whether the pool should hold the drafter's experts
     std::vector<Part*> sessions_;
     std::vector<int32_t> residency_;
     std::vector<float> usage_;
@@ -403,6 +438,8 @@ bool PagedNemoChonk::read_prompt(const PagedParts& parts, const std::vector<int6
         const int64_t at = from + took, now = std::min<int64_t>(n - took, o_.prompt_tokens);
         const std::vector<int32_t> tokens(ids.begin() + at, ids.begin() + at + now);
         m_.run(p.state, tokens.data(), (int) now, at, true);
+        if (facts.has_drafter)   // (also while it is off, so that it can guess once it is on)
+            m_.note_tokens(p.state, tokens.data(), (int) now, at);
         if (!m_.wait()) {
             err = "the GPU failed while it read the prompt";
             return false;
@@ -491,13 +528,53 @@ bool PagedNemoChonk::keep_rows(const std::vector<spec::StepRow>& rows, const std
     size_t window = 0;
     return spec::for_each_window(rows, [&](size_t first, size_t end) {
         const int n = kept[window++];
-        if (end == first + 1 || n == 0)   // (one row: run_rows kept it)
+        if (n == 0)
             return true;
         Part& p = *sessions_[(size_t) rows[first].session];
+        if (facts.has_drafter) {
+            std::vector<int32_t> tokens;
+            for (size_t r = first; r < first + (size_t) n; ++r)
+                tokens.push_back(rows[r].token);
+            m_.note_tokens(p.state, tokens.data(), n, rows[first].pos, (int) first);
+        }
+        if (end == first + 1)   // (run_rows kept it)
+            return true;
         m_.keep_tokens(p.state, n, (int) first);
         p.pos += n;
         return true;
     });
+}
+
+int PagedNemoChonk::propose(serve::PagedPart& last, int, int32_t token, int64_t pos, int n, int32_t* out,
+                            std::string& err, spec::DraftContext* draft) {
+    if (n <= 0)
+        return 0;
+    std::vector<int32_t> experts;
+    const int got = m_.draft(static_cast<Part&>(last).state, token, pos, std::min(n, kWindowTokens - 1), out,
+                             [&](int i, float probability) {
+                                 if (draft && draft->probs)
+                                     draft->probs[i] = probability;
+                                 return !draft || draft->keep_draft(i, probability);
+                             }, experts);
+    if (got < 0) {
+        err = "the GPU failed while the drafter guessed";
+        return -1;
+    }
+    if (!usage_.empty())   // (so that the adaptive tier brings in those it uses)
+        for (int32_t e : experts)
+            usage_[(size_t) (facts.n_layers * facts.n_expert + e)] += 1.0f;
+    return got;
+}
+
+bool PagedNemoChonk::switch_drafter(bool on, std::string&) {
+    drafting_ = on;
+    if (!on && !usage_.empty())   // (or the adaptive tier brings its experts back)
+        std::fill(usage_.begin() + (ptrdiff_t) (facts.n_layers * facts.n_expert), usage_.end(), 0.0f);
+    PagedCard& card = cards_.front();
+    int64_t most = 0;
+    const std::vector<ExpertKey> ranking = get_card_ranking(card.lb, card.le, most);
+    card.experts.set_ranking(ranking, std::min(most, card.experts.count_fitting(ranking)));
+    return true;
 }
 
 /// Counts the experts that the step's first `n_rows` rows used, for the adaptive tier.
@@ -577,6 +654,8 @@ int read_options(int argc, char** argv, ProgramOptions& o) {
         const std::string v = argv[++i];
         if (a == "--model")
             o.model = v;
+        else if (a == "--mtp")
+            o.drafter = v;
         else if (a == "--max-context")
             o.context = std::atoll(v.c_str());
         else if (a == "--prefill-chunk")
@@ -616,16 +695,17 @@ bool open_card_pool(const PagedNemoChonk& model, const Model& m, const PagedSett
     const uint64_t keep = s.get_vram_reserve_bytes();
     int64_t most = 0;
     const std::vector<ExpertKey> ranking = model.get_card_ranking(0, model.facts.n_layers, most);
-    std::vector<uint64_t> experts = model.facts.expert_bytes;
+    const std::vector<uint64_t> expert_bytes = model.get_all_expert_bytes();
+    std::vector<uint64_t> experts = model.facts.expert_bytes;   // (those of the model's layers choose the page)
     std::erase(experts, 0);
     serve::CardPoolPlan plan = serve::plan_card_pool(card, s, model.get_layout(), context,
-                                                     core::choose_expert_page_bytes(experts), model.facts.expert_bytes,
-                                                     ranking, most, keep, m.weights().get_gpu_bytes());
+                                                     core::choose_expert_page_bytes(experts), expert_bytes, ranking,
+                                                     most, keep, m.weights().get_gpu_bytes());
     plan.config.label_expert = serve::get_expert_labels(model.facts.n_layers);
     const core::OnDevice on(card.dev);
     if (!card.experts.open(serve::get_gpu_chunk_memory(card.dev, plan.config.chunk_bytes), plan.bytes,
-                           model.get_layout(), plan.config, model.facts.expert_bytes, model.facts.n_expert, most,
-                           ranking, {false, keep}, err)) {
+                           model.get_layout(), plan.config, expert_bytes, model.facts.n_expert, most, ranking,
+                           {false, keep}, err)) {
         err = serve::get_gpu_pool_error(card, plan, err);
         return false;
     }
@@ -650,11 +730,13 @@ int run_paged_engine(int argc, char** argv) {
     ProgramOptions o;
     if (const int status = read_options(argc, argv, o); status >= 0)
         return status;
-    settings.drafter = settings.drafter_auto = false;   // (it has none yet)
+    const bool has_drafter = !o.drafter.empty();
+    settings.drafter = settings.drafter && has_drafter;
+    settings.drafter_auto = settings.drafter_auto && has_drafter;
     if (settings.step.concurrent < 0)
         settings.step.concurrent = serve::get_default_concurrent(o.batch, settings.step.rows);
     if (settings.step.lookahead < 0)
-        settings.step.lookahead = settings.suffix_draft > 0 || settings.lookup_chain > 0 ? 3 : 0;
+        settings.step.lookahead = has_drafter || settings.suffix_draft > 0 || settings.lookup_chain > 0 ? 3 : 0;
     if (const std::string why = serve::get_step_settings_problem(settings.step, kWindowTokens); !why.empty())
         return fail(why, 2);
     serve::set_paged_runtime_env(settings, false);
@@ -662,7 +744,7 @@ int run_paged_engine(int argc, char** argv) {
     std::string err;
     serve::get_protocol().start_status("Reading the model's weights");
     Model model;
-    if (!model.load(o.model, o.prompt_tokens, o.context, err))
+    if (!model.load(o.model, o.drafter, o.prompt_tokens, o.context, err))
         return fail(err);
     core::ExpertFiles files;
     core::RamExperts ram;
@@ -670,15 +752,15 @@ int run_paged_engine(int argc, char** argv) {
     if (!files.open(model.weights().get_file_paths(), model.weights().get_expert_files(), err))
         return fail(err);
 
-    PagedNemoChonk paged(model, cpu, o);
-    const std::vector<uint64_t>& expert_bytes = paged.facts.expert_bytes;
-    kernels::init_routing_counts((int) paged.facts.n_layers, (int) paged.facts.n_expert, 1);
     PagedCards cards;
+    PagedNemoChonk paged(model, cpu, cards, o, settings.drafter);
+    const std::vector<uint64_t> expert_bytes = paged.get_all_expert_bytes();
+    kernels::init_routing_counts((int) paged.facts.n_layers, (int) paged.facts.n_expert, 1);
     PagedCard& card = serve::add_paged_card(cards, 0, 0, paged.facts.n_layers, kProgram,
                                             *std::max_element(expert_bytes.begin(), expert_bytes.end()));
     if (!open_card_pool(paged, model, settings, o.context, card, err) ||
         !serve::open_ram_pool(kProgram, settings, files, kRamHeadroom, kStagedExperts, paged.get_layout(), cards,
-                              expert_bytes, paged.facts.n_expert, paged.get_ranking(),
+                              paged.facts.expert_bytes, paged.facts.n_expert, paged.get_ranking(),
                               {card.experts.pool().page_address(0)}, 0, ram, err) ||
         !cpu.start(model.weights(), ram, std::max(o.prompt_tokens, kWindowTokens), card.dev, err))
         return fail(err);

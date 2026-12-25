@@ -9,6 +9,7 @@
 #include "strata/models/nemochonk/weights.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -25,6 +26,9 @@ struct ConversationState {
     };
     std::vector<Gdp> gdp;        ///< a GDP layer's
     std::vector<MqaCache> mqa;   ///< an MQA layer's
+    // the drafter's, null without one
+    MqaCache drafter;               ///< its layer's rows
+    float* last_hidden = nullptr;   ///< [n_embd]: the hidden state after the last token that note_tokens saw
 };
 
 class Model {
@@ -34,9 +38,10 @@ public:
     Model(const Model&) = delete;
     Model& operator=(const Model&) = delete;
 
-    /// Loads the dense weights of the GGUF model at `path` and makes the work buffers for runs of up to `max_tokens`
-    /// tokens in conversations of up to `context`, all on the current GPU.  False (and `err`) when it cannot.
-    bool load(const std::string& path, int max_tokens, int64_t context, std::string& err);
+    /// Loads the dense weights of the GGUF model at `path` and of its drafter at `drafter` (empty: none), and makes the
+    /// work buffers for runs of up to `max_tokens` tokens in conversations of up to `context`, all on the current GPU.
+    /// False (and `err`) when it cannot.
+    bool load(const std::string& path, const std::string& drafter, int max_tokens, int64_t context, std::string& err);
 
     const Geometry& geometry() const { return weights_.geometry(); }
     const Weights& weights() const { return weights_; }
@@ -44,7 +49,8 @@ public:
 
     /// Lets the CPU compute the experts that have no address; the model needs it unless all have one.
     void set_cpu_experts(CpuExperts* experts) { cpu_experts_ = experts; }
-    /// Sets where the GPU reads each routed expert (layer * n_expert + expert) from now on; null: it cannot.
+    /// Sets where the GPU reads each routed expert (layer * n_expert + expert, the drafter's layer last) from now on;
+    /// null: it cannot.  The drafter goes without the experts that have none.
     bool set_expert_addresses(const std::vector<const uint8_t*>& at, std::string& err);
 
     /// Runs `tokens`, the conversation's tokens `first` .. `first + n - 1`, and stores their K/V cells.  With `keep`
@@ -59,6 +65,17 @@ public:
     /// Copies the routed experts of the step's windows to `ids`, [layers][kWindowTokens][n_expert_used] (-1 in the
     /// layers without experts), once the queued work is done.
     bool copy_window_routes(std::vector<int32_t>& ids) const;
+    // The drafter (src/models/nemochonk/drafter.cpp), which guesses the tokens after the conversation's next one.
+
+    /// Lets the drafter read `tokens`, the conversation's tokens `first` .. `first + n - 1`: those of the last run,
+    /// when it had `keep` and more than kWindowTokens or when they are the first of the windows' places from `row` on.
+    void note_tokens(const ConversationState& c, const int32_t* tokens, int n, int64_t first, int row = 0);
+    /// Guesses up to `n` tokens after `token`, which follows the last one noted and is at `first`, into `out`.  Stops
+    /// after guess i when `keep(i, its probability)` is false, leaving that one out.  Gets how many, or -1 when the GPU
+    /// failed.  `experts` gets the experts of the drafter that the guesses used.
+    int draft(const ConversationState& c, int32_t token, int64_t first, int n, int32_t* out,
+              const std::function<bool(int, float)>& keep, std::vector<int32_t>& experts);
+
     /// Waits for the queued work.
     bool wait() const;
     void* stream() const { return stream_; }
@@ -81,7 +98,17 @@ private:
     };
     GdpInputs get_gdp_inputs(size_t layer, bool keep, int row) const;
     void run_gdp(const ConversationState::Gdp& c, size_t layer, int n, bool keep, int row);
+    /// Puts the embeddings of `tokens` into `out`, [n][n_embd].
+    void embed_tokens(const int32_t* tokens, int n, float* out);
+    /// Stores the rows of `n` tokens whose layer input is x_ in an MQA layer's cache.
+    void store_mqa(const MqaCache& c, const MqaWeights& w, int n, int64_t first);
     void run_mqa(const MqaCache& c, const MqaWeights& w, int n, int64_t first);
+    /// Puts what the drafter's layer reads for `n` tokens into joined_: each one's embedding joined with the hidden
+    /// state before it, in hidden_.
+    void join(const int32_t* tokens, int n);
+    /// Queues a copy of `n` rows of n_embd floats.
+    void copy_rows(float* to, const float* from, int n);
+    void normalize(float* x, const float* norm, int n);
     /// update_ = ff_down * activation(ff_up * x_): a dense layer's feed-forward, or the shared expert's.
     void run_dense(const LayerWeights& w, int n);
     /// Adds the routed experts' output for routed_x_ to update_.
@@ -118,10 +145,21 @@ private:
     float *expert_weights_ = nullptr, *expert_out_ = nullptr, *logits_ = nullptr;
     void *find_scratch_ = nullptr, *attend_scratch_ = nullptr, *expert_scratch_ = nullptr;
     ExpertGroups groups_;
-    unsigned long long* addresses_ = nullptr;    ///< [layers][n_expert]
-    int32_t* on_gpu_ = nullptr;                  ///< [layers][n_expert]: 0 where `addresses_` has one, else -1
-    std::vector<bool> needs_cpu_;                ///< per layer: an expert has no address
+    unsigned long long* addresses_ = nullptr;    ///< [layers + 1][n_expert]
+    int32_t* on_gpu_ = nullptr;                  ///< [layers + 1][n_expert]: 0 where `addresses_` has one, else -1
+    std::vector<bool> lacks_experts_;            ///< per layer: an expert has no address
     CpuExperts* cpu_experts_ = nullptr;
+
+    // the drafter's
+    float* window_hidden_ = nullptr;             ///< [kWindowTokens][n_embd]: the hidden states of the step's windows
+    float* hidden_ = nullptr;                    ///< [max_tokens + 1][n_embd]
+    float* joined_ = nullptr;                    ///< [max_tokens][n_embd]
+    struct Guess {
+        int32_t token;
+        float probability;
+    };
+    Guess* guess_ = nullptr;                     ///< on the GPU
+    int32_t* draft_routes_ = nullptr;            ///< [kWindowTokens][n_expert_used]
 };
 
 }  // namespace strata::nemochonk

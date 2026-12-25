@@ -54,6 +54,14 @@ struct LayerWeights {
     MoeWeights moe;              ///< FeedForward::Moe's
 };
 
+/// The drafter: one MQA layer with experts, which reads the next token's embedding and the hidden state before it and
+/// makes the hidden state that the model's own head scores for the token after.
+struct DrafterWeights {
+    const float *embedding_norm = nullptr, *hidden_norm = nullptr, *out_norm = nullptr;
+    Matrix join;                 ///< of an embedding followed by a hidden state
+    LayerWeights layer;          ///< its norms and matrices; it has one stream, so nothing to read or write there
+};
+
 class Weights {
 public:
     Weights() = default;
@@ -62,11 +70,14 @@ public:
     Weights& operator=(const Weights&) = delete;
 
     /// Opens the model of GGUF file `path` (any of its parts) and copies its dense weights to the current GPU, those
-    /// kept as BF16 converted to Q8_0.  False (and `err`) when a weight is missing or no kernel takes it.
-    bool load(const std::string& path, std::string& err);
+    /// kept as BF16 converted to Q8_0; those of the drafter in GGUF file `drafter` too, unless it is empty.  False (and
+    /// `err`) when a weight is missing or no kernel takes it.
+    bool load(const std::string& path, const std::string& drafter, std::string& err);
 
     const Geometry& geometry() const { return geometry_; }
     const std::vector<LayerWeights>& layers() const { return layers_; }
+    /// Gets the drafter's weights; null without one.
+    const DrafterWeights* drafter() const { return has_drafter_ ? &drafter_ : nullptr; }
     const float* head_read() const { return head_read_; }
     const float* head_norm() const { return head_norm_; }
     const Matrix& head() const { return head_; }
@@ -77,7 +88,8 @@ public:
 
     uint64_t get_gpu_bytes() const { return gpu_bytes_; }
     std::vector<std::string> get_file_paths() const;
-    /// Gets where the routed experts of each layer are in get_file_paths; a layer without experts has 0 of them.
+    /// Gets where the routed experts of each layer are in get_file_paths, those of the drafter's layer last; a layer
+    /// without experts has 0 of them.
     std::vector<core::ExpertFileLayout> get_expert_files() const;
 
 private:
@@ -92,6 +104,8 @@ private:
     std::vector<std::unique_ptr<GgufFile>> files_;
     Geometry geometry_;
     std::vector<LayerWeights> layers_;
+    DrafterWeights drafter_;
+    bool has_drafter_ = false;
     const float *head_read_ = nullptr, *head_norm_ = nullptr;
     Matrix head_;
     const TensorInfo* embedding_ = nullptr;

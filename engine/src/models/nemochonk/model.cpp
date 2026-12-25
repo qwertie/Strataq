@@ -29,14 +29,16 @@ Model::~Model() {
         core::gpu_stream_destroy(stream_);
 }
 
-bool Model::load(const std::string& path, int max_tokens, int64_t context, std::string& err) {
-    if (!weights_.load(path, err))
+bool Model::load(const std::string& path, const std::string& drafter, int max_tokens, int64_t context,
+                 std::string& err) {
+    if (!weights_.load(path, drafter, err))
         return false;
     const Geometry& g = geometry();
     const size_t T = (size_t) std::max(max_tokens, kWindowTokens), N = (size_t) g.n_embd,
                  channels = (size_t) g.gdp_conv_channels(), attention = (size_t) (g.n_head * g.head_dim),
-                 widest = std::max({(size_t) g.n_ff, (size_t) g.n_ff_exp, attention, N}),
-                 K = (size_t) g.n_expert_used, routed = std::min(T, kMaxGroupedEntries / K);
+                 widest = std::max({(size_t) g.n_ff, (size_t) g.n_ff_exp, attention, 2 * N}),
+                 K = (size_t) g.n_expert_used, routed = std::min(T, kMaxGroupedEntries / K),
+                 experts = (g.layers.size() + 1) * (size_t) g.n_expert;
     max_tokens_ = (int) T;
     const auto add_inputs = [&](GdpInputs& in, size_t n) {
         return add_buffer(in.raw, n * channels) && add_buffer(in.qkv, n * channels) &&
@@ -64,9 +66,12 @@ bool Model::load(const std::string& path, int max_tokens, int64_t context, std::
               add_buffer(expert, kernels::native_expert_scratch_bytes((int64_t) (routed * K), g.n_ff_exp)) &&
               add_buffer(groups_.expert, routed * K) && add_buffer(groups_.start, routed * K + 1) &&
               add_buffer(groups_.entry, routed * K) && add_buffer(groups_.token, routed * K) &&
-              add_buffer(groups_.count, 1) && add_buffer(addresses_, g.layers.size() * (size_t) g.n_expert) &&
-              add_buffer(on_gpu_, g.layers.size() * (size_t) g.n_expert) &&
+              add_buffer(groups_.count, 1) && add_buffer(addresses_, experts) && add_buffer(on_gpu_, experts) &&
               add_buffer(window_routes_, g.layers.size() * (size_t) kWindowTokens * K);
+    if (weights_.drafter())
+        ok = ok && add_buffer(window_hidden_, (size_t) kWindowTokens * N) && add_buffer(hidden_, (T + 1) * N) &&
+             add_buffer(joined_, T * N) && add_buffer(guess_, 1) &&
+             add_buffer(draft_routes_, (size_t) kWindowTokens * K);
     find_scratch_ = find;
     attend_scratch_ = attend;
     expert_scratch_ = expert;
@@ -95,15 +100,15 @@ template <class T> bool Model::add_buffer(T*& p, size_t count) {
 
 bool Model::set_expert_addresses(const std::vector<const uint8_t*>& at, std::string& err) {
     const Geometry& g = geometry();
+    const size_t layers = g.layers.size() + (weights_.drafter() != nullptr);
     std::vector<int32_t> on_gpu;
-    needs_cpu_.assign(g.layers.size(), false);
+    lacks_experts_.assign(g.layers.size() + 1, false);
     for (size_t i = 0; i < at.size(); ++i) {
         on_gpu.push_back(at[i] ? 0 : -1);
-        const size_t layer = i / (size_t) g.n_expert;
-        if (!at[i] && layer < g.layers.size() && g.layers[layer].ff == FeedForward::Moe)
-            needs_cpu_[layer] = true;
+        if (!at[i] && i / (size_t) g.n_expert < layers)
+            lacks_experts_[i / (size_t) g.n_expert] = true;
     }
-    if (at.size() == g.layers.size() * (size_t) g.n_expert && wait() &&
+    if (at.size() == layers * (size_t) g.n_expert && wait() &&
         core::gpu_copy(addresses_, at.data(), at.size() * sizeof(at[0])) &&
         core::gpu_copy(on_gpu_, on_gpu.data(), on_gpu.size() * sizeof(int32_t)))
         return true;
@@ -116,15 +121,21 @@ void Model::run(const ConversationState& c, const int32_t* tokens, int n, int64_
     for (size_t l = 0; l < geometry().layers.size(); ++l)
         run_layer(c, l, n, first, keep, row);
     finish(n);
+    if (weights_.drafter() && row + n <= kWindowTokens)
+        copy_rows(window_hidden_ + (size_t) row * (size_t) geometry().n_embd, x_, n);
 }
 
 void Model::embed(const int32_t* tokens, int n) {
-    wait();   // the last run may still read host_embeddings_
-    weights_.copy_embeddings(tokens, n, host_embeddings_);
-    kernels::iq_embed_rows(weights_.get_embedding_type(), host_embeddings_on_gpu_, weights_.get_embedding_bytes(),
-                           row_ids_, n, geometry().n_embd, x_, stream_);
+    embed_tokens(tokens, n, x_);
     residual_init(streams_, x_, n, stream_);
     pending_ = {};
+}
+
+void Model::embed_tokens(const int32_t* tokens, int n, float* out) {
+    wait();   // queued work may still read host_embeddings_
+    weights_.copy_embeddings(tokens, n, host_embeddings_);
+    kernels::iq_embed_rows(weights_.get_embedding_type(), host_embeddings_on_gpu_, weights_.get_embedding_bytes(),
+                           row_ids_, n, geometry().n_embd, out, stream_);
 }
 
 void Model::run_layer(const ConversationState& c, size_t layer, int n, int64_t first, bool keep, int row) {
@@ -208,17 +219,22 @@ Model::GdpInputs Model::get_gdp_inputs(size_t layer, bool keep, int row) const {
     return {in.raw + channels, in.qkv + channels, in.decay + heads, in.beta + kGdpUpdates * heads};
 }
 
-void Model::run_mqa(const MqaCache& c, const MqaWeights& w, int n, int64_t first) {
+void Model::store_mqa(const MqaCache& c, const MqaWeights& w, int n, int64_t first) {
     const Geometry& g = geometry();
     const size_t D = (size_t) g.head_dim;
     float *const k = small_, *const v = k + (size_t) n * D, *const index_key = v + (size_t) n * D;
     multiply(w.k, x_, k, n);
     multiply(w.v, nullptr, v, n);
-    multiply(w.q, nullptr, wide_, n);
     multiply(w.index_k, nullptr, index_key, n);
     normalize_layer(index_key, w.index_k_norm, w.index_k_bias, w.index_k.n_out, (float) g.indexer_eps, index_key, n,
                     stream_);
     store_cells(c, first, k, v, index_key, n, stream_);
+}
+
+void Model::run_mqa(const MqaCache& c, const MqaWeights& w, int n, int64_t first) {
+    const Geometry& g = geometry();
+    store_mqa(c, w, n, first);
+    multiply(w.q, nullptr, wide_, n);   // (of x_ too)
     const bool searches = first + n > kTopK;
     if (searches) {
         float *const query = mixed_, *const heads = small_;   // (k, v and index_key are stored)
@@ -243,16 +259,18 @@ void Model::run_experts(const MoeWeights& w, size_t layer, int n, int32_t* ids) 
     const int K = (int) g.n_expert_used, latent = (int) g.latent_dim;
     multiply_f32(w.router, routed_x_, (int) g.n_embd, (int) g.n_expert, small_, n, stream_);
     route_experts(small_, w.router_bias, g.expert_scale, ids, expert_weights_, n, stream_);
-    kernels::count_routing(ids, n, K, K, (int) layer, stream_);
+    const bool is_drafter = layer == g.layers.size();
+    if (!is_drafter)
+        kernels::count_routing(ids, n, K, K, (int) layer, stream_);
     multiply(w.latent_down, routed_x_, wide_, n);
     kernels::quantize_q8_1_rows(wide_, n, latent, x_q8_, stream_);
-    const bool needs_cpu = needs_cpu_[layer] && cpu_experts_;
+    const bool lacks_some = lacks_experts_[layer], needs_cpu = lacks_some && !is_drafter && cpu_experts_;
     if (needs_cpu)
         cpu_experts_->publish((int) layer, wide_, ids, expert_weights_, on_gpu_ + layer * (size_t) g.n_expert, n,
                               stream_);
     for (int t = 0; t < n; t += kMaxGroupedEntries / K) {
         const int rows = std::min(kMaxGroupedEntries / K, n - t), entries = rows * K;
-        if (needs_cpu)   // (the entries the GPU leaves out write no row)
+        if (lacks_some)   // (the entries the GPU leaves out write no row)
             core::gpu_memset_async(expert_out_, 0, (size_t) entries * (size_t) latent * sizeof(float), stream_);
         group_experts(ids + (size_t) t * K, entries, K, addresses_ + layer * (size_t) g.n_expert, groups_,
                       stream_);

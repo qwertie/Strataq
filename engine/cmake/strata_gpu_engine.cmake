@@ -28,6 +28,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   # reference is the whole point - a kernel checked against another copy of itself proves nothing.
   add_library(strata_kernels STATIC
                           src/common/kernels/cuda/router_top10.cu
+                          src/common/kernels/cuda/top_prob.cu
                           src/common/kernels/cuda/quantize_act.cu
                           src/common/kernels/cuda/quantize_weights.cu
                           src/common/kernels/cuda/rope.cu
@@ -400,8 +401,8 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
       add_test(NAME nemochonk_${_t} COMMAND nemochonk_${_t})
     endforeach()
   endif()
-  add_library(strata_nemochonk STATIC src/models/nemochonk/cpu_experts.cpp src/models/nemochonk/model.cpp
-              src/models/nemochonk/paged_model.cpp src/models/nemochonk/weights.cpp)
+  add_library(strata_nemochonk STATIC src/models/nemochonk/cpu_experts.cpp src/models/nemochonk/drafter.cpp
+              src/models/nemochonk/model.cpp src/models/nemochonk/paged_model.cpp src/models/nemochonk/weights.cpp)
   target_include_directories(strata_nemochonk PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(strata_nemochonk PUBLIC strata_nemochonk_kernels strata_relu_expert_cpu strata_engine
                         strata_paged ${_strata_gpu_runtime_target})

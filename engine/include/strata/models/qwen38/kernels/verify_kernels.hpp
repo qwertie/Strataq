@@ -17,6 +17,7 @@
 #include <cstdint>
 #include "strata/common/experts/expert_skips.hpp"
 #include "strata/core/geometry.hpp"
+#include "strata/common/kernels/top_prob.hpp"
 #include "strata/common/kernels/window_ops.hpp"
 #include "strata/models/common/cpu_lane.hpp"
 #include "strata/models/common/kernels/gdn_conv.hpp"
@@ -172,8 +173,6 @@ void copy_row_to_first(const int32_t* row_dev, float* a, int64_t a_n, float* b, 
 void gather_rows(const uint8_t* src, int64_t row_bytes, const int32_t* ids, int64_t n, uint8_t* dst, void* stream);
 /// ids[t] = table[ids[t]] for n entries (a subset index back to a token id).
 void map_ids(int32_t* ids, const int32_t* table, int n, void* stream);
-/// probs[t] = softmax(logits[t])[ids[t]] for n_rows rows of n_vocab (the probability of each row's argmax).
-void row_top_prob(const float* logits, int n_rows, int n_vocab, const int32_t* ids, float* probs, void* stream);
 /// out[t] = the argmax of row t (n floats a row; ties to the lowest index, NaN never picked, 0 when no value is above
 /// -inf): bitwise sample_tokens' greedy pick.  Up to 128 blocks a row scan slices of it, the row's last block merges
 /// their picks.  `scratch`: argmax_rows_scratch_bytes(n_rows), zero before the first launch (each launch leaves it

@@ -29,10 +29,26 @@ size_t get_row_bytes(uint32_t type, int64_t n) {
 /// std::runtime_error with the reason when the file does not hold what the kernels need.
 class Weights::Loader {
 public:
-    explicit Loader(Weights& w) : w_(w) {
-        for (size_t i = 0; i < w.files_.size(); ++i)
-            for (const TensorInfo& t : w.files_[i]->tensors())
-                tensors_[t.name] = {&t, w.files_[i].get(), i};
+    explicit Loader(Weights& w) : w_(w) {}
+
+    /// Opens the parts of GGUF file `path`, whose tensors `find` then finds, and no others.
+    void open(const std::string& path) {
+        tensors_.clear();
+        const size_t first = w_.files_.size();
+        for (const std::string& part : gguf_split_paths(path)) {
+            w_.files_.push_back(std::make_unique<GgufFile>(part, w_.files_.size() > first ? w_.files_[first].get()
+                                                                                          : nullptr));
+            const GgufFile& file = *w_.files_.back();
+            for (const TensorInfo& t : file.tensors())
+                tensors_[t.name] = {&t, &file, w_.files_.size() - 1};
+        }
+    }
+    /// Finds the start of the names of the layer that holds tensor `name` ("blk.40.").
+    std::string find_layer_of(const std::string& name) const {
+        for (const auto& [full, tensor] : tensors_)
+            if (full.starts_with("blk.") && full.ends_with("." + name))
+                return full.substr(0, full.size() - name.size());
+        throw std::runtime_error("the file has no " + name);
     }
 
     /// Finds a tensor of shape `shape` (its first dimension varies fastest).
@@ -82,6 +98,69 @@ public:
                                type == kBf16});
             to += t->info->elements() / (uint64_t) n_in * get_row_bytes((uint32_t) m.type, n_in);
         }
+    }
+
+    /// Places the attention of the layer whose tensors' names start with `p`.
+    void place_mqa(MqaWeights& w, const std::string& p, const Geometry& g) {
+        const int64_t N = g.n_embd;
+        const int64_t width = g.n_head * g.head_dim, index_width = g.idx_heads * g.idx_key_dim;
+        place_matrix(w.q, {{p + "attn_q.weight", width}}, N);
+        place_matrix(w.k, {{p + "attn_k.weight", g.head_dim}}, N);
+        place_matrix(w.v, {{p + "attn_v.weight", g.head_dim}}, N);
+        place_matrix(w.out, {{p + "attn_output.weight", N}}, width);
+        place_matrix(w.index_q, {{p + "indexer.attn_q_b.weight", index_width}}, N);
+        place_matrix(w.index_k, {{p + "indexer.attn_k.weight", g.idx_key_dim}}, N);
+        place_floats(w.index_heads, p + "indexer.proj.weight", {N, g.idx_heads});
+        place_floats(w.index_q_norm, p + "indexer.q_norm.weight", {N});
+        place_floats(w.index_q_bias, p + "indexer.q_norm.bias", {N});
+        place_floats(w.index_k_norm, p + "indexer.k_norm.weight", {g.idx_key_dim});
+        place_floats(w.index_k_bias, p + "indexer.k_norm.bias", {g.idx_key_dim});
+    }
+
+    /// Places the shared expert of the layer whose tensors' names start with `p` and what its routed experts need
+    /// beside their own weights, whose places in the files go to `e`.
+    void place_experts(LayerWeights& w, const std::string& p, const Geometry& g, core::ExpertFileLayout& e) {
+        const int64_t N = g.n_embd;
+        place_matrix(w.ff_up, {{p + "ffn_up_shexp.weight", g.n_ff_exp}}, N);
+        place_matrix(w.ff_down, {{p + "ffn_down_shexp.weight", N}}, g.n_ff_exp);
+        place_floats(w.moe.norm, p + "ffn_pre_exp_norm.weight", {N});
+        place_floats(w.moe.router, p + "ffn_gate_inp.weight", {N, g.n_expert});
+        place_floats(w.moe.router_bias, p + "exp_probs_b.bias", {g.n_expert});
+        place_floats(w.moe.routed_norm, p + "ffn_routed_norm.weight", {g.latent_dim});
+        place_matrix(w.moe.latent_down, {{p + "ffn_latent_down.weight", g.latent_dim}}, N);
+        place_matrix(w.moe.latent_up, {{p + "ffn_latent_up.weight", N}}, g.latent_dim);
+        const Tensor& up = find(p + "ffn_up_exps.weight", {g.latent_dim, g.n_ff_exp, g.n_expert});
+        const Tensor& down = find(p + "ffn_down_exps.weight", {g.n_ff_exp, g.latent_dim, g.n_expert});
+        if (up.info->type == kNvfp4 || down.info->type == kNvfp4 ||
+            !kernels::native_expert_supported((int) up.info->type, (int) down.info->type, g.latent_dim, g.n_ff_exp))
+            throw std::runtime_error(p + "ffn_*_exps are " + up.info->type_name() + " and " +
+                                     down.info->type_name() + ", which no kernel of this engine takes together");
+        w.moe.expert = kernels::native_relu_expert_layout((int) up.info->type, (int) down.info->type, g.latent_dim,
+                                                          g.n_ff_exp, kReluLimit);
+        e.n_exp = (int) g.n_expert;
+        e.blob = w.moe.expert.bytes;
+        const uint64_t up_bytes = w.moe.expert.down_off;
+        const auto place_expert = [&](int matrix, const Tensor& t, uint64_t at, uint64_t bytes) {
+            e.file[matrix] = (int) t.file_index;
+            e.off[matrix] = t.file->data_start() + t.info->offset;
+            e.bytes[matrix] = e.stride[matrix] = bytes;
+            e.tr[matrix] = at;
+        };
+        place_expert(1, up, 0, up_bytes);
+        place_expert(2, down, up_bytes, e.blob - up_bytes);
+    }
+
+    void place_drafter(DrafterWeights& w, const Geometry& g, core::ExpertFileLayout& experts) {
+        const int64_t N = g.n_embd;
+        const std::string p = find_layer_of("nextn.eh_proj.weight");
+        place_floats(w.embedding_norm, p + "nextn.enorm.weight", {N});
+        place_floats(w.hidden_norm, p + "nextn.hnorm.weight", {N});
+        place_floats(w.out_norm, p + "nextn.shared_head_norm.weight", {N});
+        place_matrix(w.join, {{p + "nextn.eh_proj.weight", N}}, 2 * N);
+        place_floats(w.layer.mixer.norm, p + "attn_norm.weight", {N});
+        place_floats(w.layer.ff.norm, p + "ffn_norm.weight", {N});
+        place_mqa(w.layer.mqa, p, g);
+        place_experts(w.layer, p, g, experts);
     }
 
     /// Copies every placed tensor to the GPU.
@@ -140,16 +219,15 @@ private:
 
 Weights::~Weights() { core::gpu_free(memory_); }
 
-bool Weights::load(const std::string& path, std::string& err) {
+bool Weights::load(const std::string& path, const std::string& drafter, std::string& err) {
     try {
-        for (const std::string& part : gguf_split_paths(path))
-            files_.push_back(std::make_unique<GgufFile>(part, files_.empty() ? nullptr : files_[0].get()));
+        Loader loader(*this);
+        loader.open(path);
         err = read_geometry(*files_[0], geometry_);
         if (!err.empty())
             return false;
         const Geometry& g = geometry_;
         const int64_t N = g.n_embd, heads = g.gdp_heads, gdp_width = heads * g.gdp_value_dim;
-        Loader loader(*this);
         const auto place_residual = [&](ResidualWeights& r, const std::string& p, const char* half, const char* norm) {
             loader.place_floats(r.read, p + half + "_read.weight", {g.streams});
             loader.place_floats(r.norm, p + norm, {N});
@@ -175,18 +253,7 @@ bool Weights::load(const std::string& path, std::string& err) {
                 loader.place_floats(w.gdp.decay, p + "ssm_a.weight", {heads});
                 loader.place_floats(w.gdp.norm, p + "ssm_norm.weight", {gdp_width});
             } else {
-                const int64_t width = g.n_head * g.head_dim, index_width = g.idx_heads * g.idx_key_dim;
-                loader.place_matrix(w.mqa.q, {{p + "attn_q.weight", width}}, N);
-                loader.place_matrix(w.mqa.k, {{p + "attn_k.weight", g.head_dim}}, N);
-                loader.place_matrix(w.mqa.v, {{p + "attn_v.weight", g.head_dim}}, N);
-                loader.place_matrix(w.mqa.out, {{p + "attn_output.weight", N}}, width);
-                loader.place_matrix(w.mqa.index_q, {{p + "indexer.attn_q_b.weight", index_width}}, N);
-                loader.place_matrix(w.mqa.index_k, {{p + "indexer.attn_k.weight", g.idx_key_dim}}, N);
-                loader.place_floats(w.mqa.index_heads, p + "indexer.proj.weight", {N, g.idx_heads});
-                loader.place_floats(w.mqa.index_q_norm, p + "indexer.q_norm.weight", {N});
-                loader.place_floats(w.mqa.index_q_bias, p + "indexer.q_norm.bias", {N});
-                loader.place_floats(w.mqa.index_k_norm, p + "indexer.k_norm.weight", {g.idx_key_dim});
-                loader.place_floats(w.mqa.index_k_bias, p + "indexer.k_norm.bias", {g.idx_key_dim});
+                loader.place_mqa(w.mqa, p, g);
             }
             if (g.layers[l].ff == FeedForward::None)
                 continue;
@@ -196,35 +263,8 @@ bool Weights::load(const std::string& path, std::string& err) {
                 loader.place_matrix(w.ff_down, {{p + "ffn_down.weight", N}}, g.n_ff);
                 continue;
             }
-            loader.place_matrix(w.ff_up, {{p + "ffn_up_shexp.weight", g.n_ff_exp}}, N);
-            loader.place_matrix(w.ff_down, {{p + "ffn_down_shexp.weight", N}}, g.n_ff_exp);
             loader.place_floats(w.moe.read, p + "hc_moe_read.weight", {g.streams});
-            loader.place_floats(w.moe.norm, p + "ffn_pre_exp_norm.weight", {N});
-            loader.place_floats(w.moe.router, p + "ffn_gate_inp.weight", {N, g.n_expert});
-            loader.place_floats(w.moe.router_bias, p + "exp_probs_b.bias", {g.n_expert});
-            loader.place_floats(w.moe.routed_norm, p + "ffn_routed_norm.weight", {g.latent_dim});
-            loader.place_matrix(w.moe.latent_down, {{p + "ffn_latent_down.weight", g.latent_dim}}, N);
-            loader.place_matrix(w.moe.latent_up, {{p + "ffn_latent_up.weight", N}}, g.latent_dim);
-            const Tensor& up = loader.find(p + "ffn_up_exps.weight", {g.latent_dim, g.n_ff_exp, g.n_expert});
-            const Tensor& down = loader.find(p + "ffn_down_exps.weight", {g.n_ff_exp, g.latent_dim, g.n_expert});
-            if (up.info->type == kNvfp4 || down.info->type == kNvfp4 ||
-                !kernels::native_expert_supported((int) up.info->type, (int) down.info->type, g.latent_dim, g.n_ff_exp))
-                throw std::runtime_error(p + "ffn_*_exps are " + up.info->type_name() + " and " +
-                                         down.info->type_name() + ", which no kernel of this engine takes together");
-            w.moe.expert = kernels::native_relu_expert_layout((int) up.info->type, (int) down.info->type, g.latent_dim,
-                                                              g.n_ff_exp, kReluLimit);
-            core::ExpertFileLayout& e = experts_[l];
-            e.n_exp = (int) g.n_expert;
-            e.blob = w.moe.expert.bytes;
-            const uint64_t up_bytes = w.moe.expert.down_off;
-            const auto place_expert = [&](int matrix, const Tensor& t, uint64_t at, uint64_t bytes) {
-                e.file[matrix] = (int) t.file_index;
-                e.off[matrix] = t.file->data_start() + t.info->offset;
-                e.bytes[matrix] = e.stride[matrix] = bytes;
-                e.tr[matrix] = at;
-            };
-            place_expert(1, up, 0, up_bytes);
-            place_expert(2, down, up_bytes, e.blob - up_bytes);
+            loader.place_experts(w, p, g, experts_[l]);
         }
         loader.place_floats(head_read_, "hc_head_read.weight", {g.streams});
         loader.place_floats(head_norm_, "output_norm.weight", {N});
@@ -235,6 +275,11 @@ bool Weights::load(const std::string& path, std::string& err) {
                                      ", which this engine cannot read");
         embedding_ = embedding.info;
         embedding_rows_ = embedding.data();
+        if (!drafter.empty()) {
+            loader.open(drafter);
+            loader.place_drafter(drafter_, g, experts_.emplace_back());
+            has_drafter_ = true;
+        }
         loader.fill();
         return true;
     } catch (const std::exception& e) {

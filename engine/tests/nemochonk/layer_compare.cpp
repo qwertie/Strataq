@@ -1,7 +1,8 @@
 // tests/nemochonk/layer_compare.cpp - compares each layer of the NemoChonk engine with llama.cpp's, whose values
 // reference_dump.cpp wrote.  Every layer gets llama.cpp's own input, so that one layer's rounding does not spread to
 // the next; then the engine runs on its own, and its scores of the next token are compared.  The layers with experts
-// are compared again with every other expert on the CPU.
+// are compared again with every other expert on the CPU, for a model whose experts take 8 GiB at most (a file cut down
+// to a few layers), as the CPU's need a copy in RAM.
 //
 //     layer_compare MODEL.gguf TOKENS.txt REFERENCE_DIR [TOKENS_A_RUN]
 //
@@ -22,6 +23,7 @@ namespace {
 
 using Floats = std::vector<float>;
 constexpr double kLayerLimit = 1e-2;
+constexpr uint64_t kMostHostBytes = 8ull << 30;
 
 /// Reads the values of a reference file; empty when there is none.
 template <class T> std::vector<T> read_reference(const std::string& path) {
@@ -58,7 +60,7 @@ public:
         : tokens_(tokens), dir_(std::move(reference)), step_(step) {
         std::string err;
         const auto start = std::chrono::steady_clock::now();
-        if (!model_.load(model, step, (int64_t) tokens.size(), err) || !load_experts(err)) {
+        if (!model_.load(model, "", step, (int64_t) tokens.size(), err) || !load_experts(err)) {
             std::fprintf(stderr, "error: %s\n", err.c_str());
             std::exit(1);
         }
@@ -76,6 +78,7 @@ public:
         for (size_t l = 0; l < g.layers.size(); ++l)
             reference.push_back(read_reference<float>(dir_ + "/l_out-" + std::to_string(l) + ".bin"));
         std::vector<Difference> differences(g.layers.size());
+        std::vector<std::vector<double>> by_token(g.layers.size());
         for (size_t at = 0; at < tokens_.size(); at += (size_t) step_) {
             const size_t n = std::min(tokens_.size() - at, (size_t) step_);
             model_.embed(&tokens_[at], (int) n);
@@ -86,20 +89,30 @@ public:
                 float* const streams = model_.get_streams((int) n);
                 model_.wait();
                 const Floats got = download(streams, n * S * N), want = get_streams(reference[l], at, n);
-                for (size_t i = 0; i < got.size(); ++i)
-                    differences[l].add(got[i], want[i]);
+                for (size_t t = 0; t < n; ++t) {
+                    Difference token;
+                    for (size_t i = t * S * N; i < (t + 1) * S * N; ++i) {
+                        token.add(got[i], want[i]);
+                        differences[l].add(got[i], want[i]);
+                    }
+                    by_token[l].push_back(token.get());
+                }
             }
         }
         for (size_t l = 0; l < g.layers.size(); ++l) {
             if (*which && g.layers[l].ff != FeedForward::Moe)
                 continue;
-            char text[120];
-            std::snprintf(text, sizeof text, "layer %zu (%s, %s%s): differs by %.1e", l,
+            std::vector<double>& tokens = by_token[l];
+            std::sort(tokens.begin(), tokens.end());
+            char text[160];
+            std::snprintf(text, sizeof text, "layer %zu (%s, %s%s): differs by %.1e (tokens: median %.1e, 99%% %.1e, "
+                          "worst %.1e)", l,
                           g.layers[l].mixer == Mixer::Gdp ? "GDP" : "MQA",
                           g.layers[l].ff == FeedForward::Moe     ? "experts"
                           : g.layers[l].ff == FeedForward::Dense ? "dense"
                                                                  : "no feed-forward",
-                          which, differences[l].get());
+                          which, differences[l].get(), tokens[tokens.size() / 2], tokens[tokens.size() * 99 / 100],
+                          tokens.back());
             check(differences[l].get() < kLayerLimit, text);
         }
     }
@@ -112,6 +125,7 @@ public:
         return cpu_.start(model_.weights(), host_, step_, 0, err) && model_.set_expert_addresses(addresses_, err);
     }
     int64_t get_cpu_experts() const { return cpu_.get_computed(); }
+    bool has_host_copies() const { return expert_bytes_ <= kMostHostBytes; }
 
     /// Runs the tokens `step` at a time (kept after each window when `guesses`) and returns the scores after every
     /// 64th token and the last.
@@ -186,9 +200,11 @@ private:
                 return false;
             }
             const uint8_t* const on_gpu = memory_.add(experts);
+            expert_bytes_ += experts.size();
             for (size_t e = 0; e < n_expert; ++e)
                 addresses_[l * n_expert + e] = on_gpu + e * blob;
-            expert_bytes_ += experts.size();
+            if (!has_host_copies())
+                host_.layers = std::vector<std::vector<uint8_t>>(layouts.size());
         }
         return model_.set_expert_addresses(addresses_, err);
     }
@@ -251,6 +267,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "usage: layer_compare MODEL.gguf TOKENS.txt REFERENCE_DIR [TOKENS_A_RUN]\n");
         return 2;
     }
+    std::setvbuf(stdout, nullptr, _IONBF, 0);   // a full model takes a minute to load
     std::vector<int32_t> tokens;
     std::ifstream f(argv[2]);
     for (int32_t id; f >> id;)
@@ -264,9 +281,10 @@ int main(int argc, char** argv) {
         check(same_bits(c.run(1, false), scores), "one token at a time: the same bits");
         check(same_bits(c.run(3, true), scores), "with guesses that are taken back: the same bits");
     }
-    std::string err;
-    check(c.leave_odd_experts_to_cpu(err), "the CPU takes the odd experts " + err);
-    c.compare_layers(", half of them on the CPU");
-    check(c.get_cpu_experts() > 0, "the CPU computed some");
+    if (std::string err; c.has_host_copies()) {
+        check(c.leave_odd_experts_to_cpu(err), "the CPU takes the odd experts " + err);
+        c.compare_layers(", half of them on the CPU");
+        check(c.get_cpu_experts() > 0, "the CPU computed some");
+    }
     return report("layer_compare");
 }
