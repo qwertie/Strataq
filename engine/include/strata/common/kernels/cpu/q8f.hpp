@@ -19,7 +19,7 @@ namespace strata::kernels::cpu {
 /// Gets the bytes of a Q8F activation of n values.
 inline size_t q8f_bytes(int n) { return (size_t) n / 32 * 4 + (size_t) n; }
 /// Rounds 32 values as the DeepSeek GPU kernels' q8_quant does: scale = max|x| / 127, q = round-half-even(x / scale).
-/// Returns the scale.  Inline because the MXFP4 CPU rows (ds4_gguf_cpu.cpp) round with it too, also in builds without
+/// Returns the scale.  Inline because the MXFP4 CPU rows (mxfp4_rows.cpp) round with it too, also in builds without
 /// this library.
 inline float q8f_round32(const float* x, int8_t* q) {
     float am = 0.0f;

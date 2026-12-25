@@ -4,6 +4,7 @@
 // NemoChonk's sizes, in the formats its packs use: no model, needs a GPU.
 #include "../../../tests/gpu_test.hpp"
 #include "../../../tests/random_blocks.hpp"
+#include "strata/common/kernels/cpu/relu_expert.hpp"
 #include "strata/common/kernels/iq_kernels.hpp"
 
 #include <algorithm>
@@ -46,6 +47,7 @@ void test_formats(int up_type, int d_type) {
     std::mt19937 rng((unsigned) (up_type * 100 + d_type));
     Uploads gpu;
 
+    std::vector<std::vector<uint8_t>> host_blobs;
     std::vector<const uint8_t*> blobs;
     std::vector<unsigned long long> group_blob;
     for (int g = 0; g < n_groups; ++g) {
@@ -55,11 +57,13 @@ void test_formats(int up_type, int d_type) {
         if (blob.size() != L.bytes)
             check(false, name + ": the layout is not the size of up and down");
         blobs.push_back(gpu.add(blob));
+        host_blobs.push_back(std::move(blob));
         group_blob.push_back((unsigned long long) blobs.back());
     }
     // inputs scaled so that some of the up products are above the limit
     std::normal_distribution<float> normal(0.0f, 60.0f);
-    const float* const x = gpu.add(make_floats((size_t) (n_tok * kWidth), [&] { return normal(rng); }));
+    const Floats host_x = make_floats((size_t) (n_tok * kWidth), [&] { return normal(rng); });
+    const float* const x = gpu.add(host_x);
     void* const x_q8_1 = gpu.add(std::vector<uint8_t>((size_t) (n_tok * kWidth / 32) * sizeof(Q81Block)));
     k::quantize_q8_1_rows(x, n_tok, kWidth, x_q8_1, nullptr);
 
@@ -82,6 +86,26 @@ void test_formats(int up_type, int d_type) {
     }
     check(above > 0, name + ": some values are above the limit");
     check_close(got, want, 1e-5, name);
+
+    // the CPU's version, whose activations have F32 scales where the GPU's have fp16 ones
+    k::cpu::CpuReluExpert expert;
+    std::string err;
+    if (!k::cpu::describe_relu_expert(up_type, d_type, kWidth, kInner, L.gu_row, L.d_row, kLimit, expert, err)) {
+        check(false, name + " on the CPU: " + err);
+        return;
+    }
+    Floats on_cpu(got.size());
+    std::vector<k::cpu::ReluExpertJob> jobs;
+    for (int g = 0; g < n_groups; ++g) {
+        jobs.push_back({host_blobs[(size_t) g].data(), {}, {}});
+        for (int e = kGroupStart[(size_t) g]; e < kGroupStart[(size_t) g + 1]; ++e) {
+            jobs.back().tokens.push_back(kEntryToken[(size_t) e]);
+            jobs.back().out.push_back(&on_cpu[(size_t) (rows[(size_t) e] * kWidth)]);
+        }
+    }
+    k::cpu::ExpertPool pool(4, false);
+    k::cpu::compute_relu_experts(pool, expert, host_x.data(), n_tok, jobs);
+    check_close(on_cpu, got, 2e-2, name + ", the CPU against the GPU");
 }
 
 /// Gets the expert's output for every token, a row each; adds how many inner values were above the limit to `above`.

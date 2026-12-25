@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Peasant Smith and the Project Maya contributors (MIT; https://github.com/mw00/project-maya, v1.1.17).
 // Ported into Strata (third_party/project-maya/NOTICE.md, LICENSE); changes are in the git history of this file.
-// src/ds4/ds4_gguf_cpu.cpp - a GGUF's MXFP4 experts on the CPU lane (see ds4_gguf_cpu.hpp).
-#include "ds4_gguf_cpu.hpp"
+// src/common/kernels/cpu/mxfp4_rows.cpp - a GGUF's MXFP4 experts on the CPU lane (see ds4_gguf_cpu.hpp).
+#include "strata/common/kernels/cpu/mxfp4_rows.hpp"
 
 #include "strata/base/settings.hpp"
 #include "strata/common/kernels/cpu/q8f.hpp"
@@ -39,7 +39,7 @@
 #define MX_AVXVNNI 1
 #endif
 
-namespace strata::ds4::gguf {
+namespace strata::kernels::cpu {
 namespace {
 
 constexpr int kBlock = 32, kBytes = 17;
@@ -126,31 +126,31 @@ MX_AVX2 void rows_avx2(const uint8_t* w, size_t rb, int k, int r0, int r1, const
     }
 }
 
-// ---- the int8 path's vector tiers (ds4_mx_kern.inc)
+// ---- the int8 path's vector tiers (mxfp4_rows.inc)
 #define MXK_NS mx_avx2
 #define MXK_ATTR MX_TARGET("avx2,fma")
 #define MXK_256 1
-#include "ds4_mx_kern.inc"
+#include "mxfp4_rows.inc"
 #if defined(MX_AVXVNNI)
 #define MXK_NS mx_avxvnni
 #define MXK_ATTR MX_TARGET("avx2,fma,avxvnni")
 #define MXK_256 1
 #define MXK_VNNI 1
-#include "ds4_mx_kern.inc"
+#include "mxfp4_rows.inc"
 #endif
 #define MXK_NS mx_avx512
 #define MXK_ATTR MX_TARGET("avx512f,avx512bw,fma")
 #define MXK_512 1
-#include "ds4_mx_kern.inc"
+#include "mxfp4_rows.inc"
 #define MXK_NS mx_avx512vnni
 #define MXK_ATTR MX_TARGET("avx512f,avx512bw,avx512vnni,fma")
 #define MXK_512 1
 #define MXK_VNNI 1
-#include "ds4_mx_kern.inc"
+#include "mxfp4_rows.inc"
 #endif
 
-// ---- the int8 path's scalar tier: ds4_mx_kern.inc's order (8 accumulators, block j of a group of 8 into L(j)), so it
-// gives the vector tiers' bits - also the tests' check on them.  The activation's layout (ds4_mx_kern.inc), for any k
+// ---- the int8 path's scalar tier: mxfp4_rows.inc's order (8 accumulators, block j of a group of 8 into L(j)), so it
+// gives the vector tiers' bits - also the tests' check on them.  The activation's layout (mxfp4_rows.inc), for any k
 // % 32 == 0: the int8 values in quads (a partial last quad padded), then per group of 8 blocks the scales and the
 // offset corrections in lane order (a partial last group padded)
 inline int act_lane(int b) { return 8 * (b >> 3) + ((b & 7) & 1) * 4 + ((b & 7) >> 1); }
@@ -409,4 +409,4 @@ void mx_rows(const uint8_t* w, size_t rb, int k, int r0, int r1, const void* con
     mx_rows_tier(mx_tier(), w, rb, k, r0, r1, act, n, y, pf);
 }
 
-}  // namespace strata::ds4::gguf
+}  // namespace strata::kernels::cpu

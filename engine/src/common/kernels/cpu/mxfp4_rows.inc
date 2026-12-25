@@ -1,17 +1,17 @@
 // Copyright (c) 2026 Peasant Smith and the Project Maya contributors (MIT; https://github.com/mw00/project-maya, v1.1.17).
 // Ported into Strata (third_party/project-maya/NOTICE.md, LICENSE); changes are in the git history of this file.
-// src/ds4/ds4_mx_kern.inc - the CPU lane's int8 MXFP4 rows (ds4_gguf_cpu.hpp: mx_rows), one body for the x86 tiers.
-// ds4_gguf_cpu.cpp includes it once a tier, inside its unnamed namespace, after <immintrin.h>, with
+// src/common/kernels/cpu/mxfp4_rows.inc - the CPU lane's int8 MXFP4 rows (mxfp4_rows.hpp: mx_rows), one body for the x86 tiers.
+// mxfp4_rows.cpp includes it once a tier, inside its unnamed namespace, after <immintrin.h>, with
 //   MXK_NS    the tier's namespace
 //   MXK_ATTR  the tier's instruction set as a function attribute (GCC / Clang: target(...); MSVC: nothing - it takes
 //             any intrinsic) on every function here, so the file is built for the baseline and each tier's code runs
-//             only where ds4_gguf_cpu.cpp's CPU check says it can
+//             only where mxfp4_rows.cpp's CPU check says it can
 //   MXK_256 or MXK_512, and MXK_VNNI (vpdpbusd; else vpmaddubsw + vpmaddwd)
 // and gets MXK_NS::rows(...) (and with MXK_256 and no MXK_VNNI, MXK_NS::quant(...)); the macros are undefined at the end.
 //
 // The arithmetic is the device's (ds4_gguf.cu, mx_dot) - a block's 32 codes times the int8 activations summed exactly
 // in integers, times (weight scale x activation scale) into F32 sums - in ONE order for every tier, the scalar one
-// included (ds4_gguf_cpu.cpp's rows_q_scalar), so every tier gives the same bits and the choice of tier never changes
+// included (mxfp4_rows.cpp's rows_q_scalar), so every tier gives the same bits and the choice of tier never changes
 // an answer:
 //   * the blocks go in groups of 8; block j of a group adds into accumulator L(j), L = {0, 4, 1, 5, 2, 6, 3, 7} (the
 //     order a 256-bit hadd tree leaves the 8 blocks' totals in: lanes = blocks 0, 2, 4, 6, 1, 3, 5, 7):
@@ -20,7 +20,7 @@
 // The codes come out of a shuffle table as w + 12 (0..24, unsigned bytes), so the products go through vpmaddubsw /
 // vpdpbusd as u8 x s8; each block's total then gets the activation's -12 x (sum of its 32 values) back, exactly.
 //
-// The activation of a call (mx_act_bytes(k): k % 256 == 0 here; quant() / ds4_gguf_cpu.cpp's quant_scalar):
+// The activation of a call (mx_act_bytes(k): k % 256 == 0 here; quant() / mxfp4_rows.cpp's quant_scalar):
 //   [0, k)            int8 values in quads of 4 blocks, quad g at 128 g: the 4 blocks' values 0..15 (block j at
 //                     +16 j), then their 16..31 - one 256-bit step takes a pair of blocks, one 512-bit step a quad
 //   [k, k + k/8)      F32 scale of each block, group G (8 blocks) at 8 G in lane order (blocks 0, 2, 4, 6, 1, 3, 5, 7)
@@ -107,7 +107,7 @@ MXK_ATTR inline void rows_n(const uint8_t* w, size_t rb, int k, int r0, int r1, 
 }
 
 #if !defined(MXK_VNNI)
-// blocks [b0, b1) of x (x at block b0's first value) into act, the bytes of quant_scalar (ds4_gguf_cpu.cpp): the same
+// blocks [b0, b1) of x (x at block b0's first value) into act, the bytes of quant_scalar (mxfp4_rows.cpp): the same
 // IEEE division and round-half-even conversion, the same max
 MXK_ATTR inline void quant(const float* x, int b0, int b1, uint8_t* act, int k) {
     int8_t* q = (int8_t*) act;

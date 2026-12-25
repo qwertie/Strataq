@@ -381,6 +381,10 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   strata_utf8_manifest(strata-qwen4)
   target_link_libraries(strata-qwen4 PRIVATE strata_qwen38 ${_strata_gpu_runtime_target})
 
+  # routed experts without a gate matrix on the CPU
+  add_library(strata_relu_expert_cpu STATIC src/common/kernels/cpu/relu_expert.cpp)
+  target_link_libraries(strata_relu_expert_cpu PUBLIC strata_kernels_cpu strata_mxfp4_rows)
+
   # Mistral 5 NemoChonk (src/models/nemochonk): its own kernels; no engine program yet
   add_library(strata_nemochonk_kernels STATIC src/models/nemochonk/kernels/cuda/attention.cu
               src/models/nemochonk/kernels/cuda/feed_forward.cu src/models/nemochonk/kernels/cuda/gdp.cu
@@ -460,7 +464,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     add_library(strata_dsv41 STATIC ${_ds4}/ds4_model.cu ${_ds4}/ds4_load.cu ${_ds4}/ds4_prefill.cu
                 ${_ds4}/ds4_verify.cu ${_ds4}/ds4_cpu_lane.cu ${_ds4}/ds4_dspark.cu ${_ds4}/ds4_engram.cu
                 ${_ds4}/ds4_vision_tower.cu ${_ds4}/ds4_checkpoints.cu ${_ds4}/ds4_options.cpp ${_ds4}/ds4_vision.cu
-                ${_ds4}/ds4_gguf.cu ${_ds4}/ds4_gguf_cpu.cpp ${_ds4}/ds4_iq.cu ${_ds4}/ds4_iq_cpu.cpp
+                ${_ds4}/ds4_gguf.cu ${_ds4}/ds4_iq.cu ${_ds4}/ds4_iq_cpu.cpp
                 ${_ds4}/ds4_tq.cu ${_ds4}/ds4_tq_cpu.cpp ${_ds4}/ds4_gg_cpu.cpp
                 src/base/platform/io_priority.cpp)
     target_include_directories(strata_dsv41 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -468,8 +472,8 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     # strata_prefill: the RDNA3 WMMA dense GEMM (src/common/kernels/prefill/wmma_gemm.cu), which gemm() prefers over hipBLAS
     # on gfx11 (measured 4.97 -> 20-40 TFLOPS on this part: the chunked prompt's dense GEMM is 11.1 s of a 4K prompt at the
     # library's rate)
-    target_link_libraries(strata_dsv41 PUBLIC strata_prefill strata_dsv41_kernels strata_dsv41_state strata_serve
-                          strata_split ${_strata_gpu_runtime_target} ${_strata_gpu_blas_target})
+    target_link_libraries(strata_dsv41 PUBLIC strata_prefill strata_dsv41_kernels strata_dsv41_state strata_mxfp4_rows
+                          strata_serve strata_split ${_strata_gpu_runtime_target} ${_strata_gpu_blas_target})
     find_package(Threads REQUIRED)
     target_link_libraries(strata_dsv41 PUBLIC Threads::Threads)
     if(WIN32 AND STRATA_ENABLE_HIP)   # cudaMemGetInfo is the DXGI-budgeted hip_compat::mem_get_info (src/base/gpu/device.cu): on a Strix Halo the
@@ -494,12 +498,13 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     endif()
     # the GGUF kernels against a double-precision reference and the packed KV caches against the BF16 rows (needs a
     # GPU, no model; built by name)
-    add_executable(ds4_gguf_test EXCLUDE_FROM_ALL tests/dsv41/ds4_gguf_test.cu ${_ds4}/ds4_gguf.cu ${_ds4}/ds4_gguf_cpu.cpp
+    add_executable(ds4_gguf_test EXCLUDE_FROM_ALL tests/dsv41/ds4_gguf_test.cu ${_ds4}/ds4_gguf.cu
                    ${_ds4}/ds4_iq.cu ${_ds4}/ds4_iq_cpu.cpp ${_ds4}/ds4_kernels.cu ${_ds4}/ds4_tq.cu
                    ${_ds4}/ds4_tq_cpu.cpp ${_ds4}/ds4_gg_cpu.cpp)
     target_include_directories(ds4_gguf_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${_strata_gpu_include_directories}
                                ${CMAKE_CURRENT_SOURCE_DIR}/third_party/ggml ${CMAKE_CURRENT_SOURCE_DIR}/src/common/kernels/prefill)
-    target_link_libraries(ds4_gguf_test PRIVATE strata_prefill strata_dsv41_kernels ${_strata_gpu_runtime_target} Threads::Threads)
+    target_link_libraries(ds4_gguf_test PRIVATE strata_prefill strata_dsv41_kernels strata_mxfp4_rows
+                          ${_strata_gpu_runtime_target} Threads::Threads)
     if(STRATA_NATIVE_EXPERTS)
       target_link_libraries(ds4_gguf_test PRIVATE strata_kernels_cpu)
       target_compile_definitions(ds4_gguf_test PRIVATE STRATA_DSV41_TQ_CPU=1)
@@ -1050,7 +1055,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   # experts without a gate matrix (Mistral 5 NemoChonk's) against the same expert made of single products
   add_executable(relu_expert_parity src/common/kernels/relu_expert_parity.cpp)
   target_include_directories(relu_expert_parity PRIVATE ${_strata_gpu_include_directories})
-  target_link_libraries(relu_expert_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
+  target_link_libraries(relu_expert_parity PRIVATE strata_kernels strata_relu_expert_cpu ${_strata_gpu_runtime_target})
   add_test(NAME relu_expert_parity COMMAND relu_expert_parity)
   # 16-bit weights converted to 8-bit as a model loads, against ggml's own conversion
   add_executable(quantize_weights_parity src/common/kernels/quantize_weights_parity.cpp)
