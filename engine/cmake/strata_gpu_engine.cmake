@@ -29,6 +29,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   add_library(strata_kernels STATIC
                           src/common/kernels/cuda/router_top10.cu
                           src/common/kernels/cuda/quantize_act.cu
+                          src/common/kernels/cuda/quantize_weights.cu
                           src/common/kernels/cuda/rope.cu
                           src/common/kernels/cuda/sampler.cu
                           src/models/qwen38/kernels/cuda/shared_expert.cu
@@ -61,6 +62,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
                           src/models/qwen38/kernels/cuda/qsa_decode_attn.cu
                           src/models/qwen38/kernels/cuda/qsa_prompt_attn.cu
                           src/models/common/kernels/cuda/fused_gdn.cu
+                          src/models/common/kernels/cuda/gdn_conv.cu
                           src/common/kernels/cuda/dequant_bf16.cu
                           src/models/qwen38/kernels/cuda/qsa_select.cu
                           src/common/kernels/cuda/window_ops.cu
@@ -381,8 +383,8 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
 
   # Mistral 5 NemoChonk (src/models/nemochonk): its own kernels; no engine program yet
   add_library(strata_nemochonk_kernels STATIC src/models/nemochonk/kernels/cuda/attention.cu
-              src/models/nemochonk/kernels/cuda/gdp.cu src/models/nemochonk/kernels/cuda/residual.cu
-              src/models/nemochonk/kernels/cuda/router.cu)
+              src/models/nemochonk/kernels/cuda/feed_forward.cu src/models/nemochonk/kernels/cuda/gdp.cu
+              src/models/nemochonk/kernels/cuda/residual.cu src/models/nemochonk/kernels/cuda/router.cu)
   target_include_directories(strata_nemochonk_kernels PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(strata_nemochonk_kernels PUBLIC strata_core strata_artifact)
   if(STRATA_BUILD_TESTS)
@@ -393,6 +395,16 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
       target_link_libraries(nemochonk_${_t} PRIVATE strata_nemochonk_kernels ${_strata_gpu_runtime_target})
       add_test(NAME nemochonk_${_t} COMMAND nemochonk_${_t})
     endforeach()
+  endif()
+  # the model on one GPU; its engine program is still to come
+  add_library(strata_nemochonk STATIC src/models/nemochonk/model.cpp src/models/nemochonk/weights.cpp)
+  target_include_directories(strata_nemochonk PRIVATE ${_strata_gpu_include_directories})
+  target_link_libraries(strata_nemochonk PUBLIC strata_nemochonk_kernels strata_engine ${_strata_gpu_runtime_target})
+  if(STRATA_BUILD_TESTS)
+    # each layer against llama.cpp's values; needs a model and a reference, so no ctest
+    add_executable(nemochonk_layer_compare tests/nemochonk/layer_compare.cpp)
+    target_include_directories(nemochonk_layer_compare PRIVATE ${_strata_gpu_include_directories})
+    target_link_libraries(nemochonk_layer_compare PRIVATE strata_nemochonk ${_strata_gpu_runtime_target})
   endif()
 
   # DeepSeek-V4.1-Flash (src/models/deepseekv41, from Project Maya's maya-ds4, MIT, third_party/project-maya), whose
@@ -1040,6 +1052,11 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   target_include_directories(relu_expert_parity PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(relu_expert_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
   add_test(NAME relu_expert_parity COMMAND relu_expert_parity)
+  # 16-bit weights converted to 8-bit as a model loads, against ggml's own conversion
+  add_executable(quantize_weights_parity src/common/kernels/quantize_weights_parity.cpp)
+  target_include_directories(quantize_weights_parity PRIVATE ${_strata_gpu_include_directories})
+  target_link_libraries(quantize_weights_parity PRIVATE strata_kernels ggml-base ${_strata_gpu_runtime_target})
+  add_test(NAME quantize_weights_parity COMMAND quantize_weights_parity)
   # #783 PR-d: the batched K/V append (INT8, Q4_0, the hybrid fold) against the per-cell appends, memcmp
   add_executable(kv_steps_parity src/models/qwen38/kernels/kv_steps_parity.cpp)
   target_include_directories(kv_steps_parity PRIVATE ${_strata_gpu_include_directories})

@@ -1,0 +1,239 @@
+// tests/nemochonk/layer_compare.cpp - compares each layer of the NemoChonk engine with llama.cpp's, whose values
+// reference_dump.cpp wrote.  Every layer gets llama.cpp's own input, so that one layer's rounding does not spread to
+// the next; then the engine runs on its own, and its scores of the next token are compared.
+//
+//     layer_compare MODEL.gguf TOKENS.txt REFERENCE_DIR [TOKENS_A_RUN]
+//
+// llama.cpp's own CPU and GPU versions round differently: a recurrent layer of theirs without a feed-forward half
+// differed by 2e-3 (NemoChonk's layer 2, Q8_0, 600 tokens, gfx1151), so an exact match is not to be expected.
+#include "../gpu_test.hpp"
+#include "strata/common/experts/expert_files.hpp"
+#include "strata/models/nemochonk/model.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <fstream>
+
+using namespace strata::nemochonk;
+using namespace gpu_test;
+
+namespace {
+
+using Floats = std::vector<float>;
+constexpr double kLayerLimit = 1e-2;
+
+/// Reads the values of a reference file; empty when there is none.
+template <class T> std::vector<T> read_reference(const std::string& path) {
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    std::vector<T> v(f ? (size_t) f.tellg() / sizeof(T) : 0);
+    f.seekg(0);
+    f.read((char*) v.data(), (std::streamsize) (v.size() * sizeof(T)));
+    return v;
+}
+
+/// Gets the difference of two rows of values, relative to the size of `reference`'s.
+struct Difference {
+    double squares = 0, reference_squares = 0;
+    void add(float got, float reference) {
+        squares += ((double) got - reference) * ((double) got - reference);
+        reference_squares += (double) reference * reference;
+    }
+    double get() const { return std::sqrt(squares / reference_squares); }
+};
+
+class Comparison {
+public:
+    Comparison(const std::string& model, const std::vector<int32_t>& tokens, std::string reference, int step)
+        : tokens_(tokens), dir_(std::move(reference)), step_(step) {
+        std::string err;
+        const auto start = std::chrono::steady_clock::now();
+        if (!model_.load(model, step, (int64_t) tokens.size(), err) || !load_experts(err)) {
+            std::fprintf(stderr, "error: %s\n", err.c_str());
+            std::exit(1);
+        }
+        const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        std::printf("loaded in %.1f s: %.2f GiB of dense weights and buffers, %.2f GiB of experts\n", s,
+                    (double) model_.get_gpu_bytes() / (1 << 30), (double) expert_bytes_ / (1 << 30));
+    }
+
+    void compare_layers() {
+        const Geometry& g = model_.geometry();
+        const ConversationState state = make_state();
+        const size_t N = (size_t) g.n_embd, S = (size_t) g.streams;
+        std::vector<Floats> reference;
+        for (size_t l = 0; l < g.layers.size(); ++l)
+            reference.push_back(read_reference<float>(dir_ + "/l_out-" + std::to_string(l) + ".bin"));
+        std::vector<Difference> differences(g.layers.size());
+        for (size_t at = 0; at < tokens_.size(); at += (size_t) step_) {
+            const size_t n = std::min(tokens_.size() - at, (size_t) step_);
+            model_.embed(&tokens_[at], (int) n);
+            for (size_t l = 0; l < g.layers.size(); ++l) {
+                if (l > 0)
+                    upload(model_.get_streams((int) n), get_streams(reference[l - 1], at, n));
+                model_.run_layer(state, l, (int) n, (int64_t) at, true);
+                float* const streams = model_.get_streams((int) n);
+                model_.wait();
+                const Floats got = download(streams, n * S * N), want = get_streams(reference[l], at, n);
+                for (size_t i = 0; i < got.size(); ++i)
+                    differences[l].add(got[i], want[i]);
+            }
+        }
+        for (size_t l = 0; l < g.layers.size(); ++l) {
+            char text[120];
+            std::snprintf(text, sizeof text, "layer %zu (%s, %s): differs by %.1e", l,
+                          g.layers[l].mixer == Mixer::Gdp ? "GDP" : "MQA",
+                          g.layers[l].ff == FeedForward::Moe     ? "experts"
+                          : g.layers[l].ff == FeedForward::Dense ? "dense"
+                                                                 : "no feed-forward",
+                          differences[l].get());
+            check(differences[l].get() < kLayerLimit, text);
+        }
+    }
+
+    /// Runs the tokens `step` at a time (kept after each window when `guesses`) and returns the scores after every
+    /// 64th token and the last.
+    Floats run(size_t step, bool guesses) {
+        const ConversationState state = make_state();
+        const size_t vocab = (size_t) model_.geometry().n_vocab;
+        Floats scores;
+        const auto start = std::chrono::steady_clock::now();
+        for (size_t at = 0; at < tokens_.size(); at += step) {
+            const size_t n = std::min(tokens_.size() - at, step);
+            if (guesses && at + n < tokens_.size()) {   // a window of which only the first n tokens are kept
+                std::vector<int32_t> window(tokens_.begin() + (ptrdiff_t) at, tokens_.begin() + (ptrdiff_t) (at + n));
+                window.resize((size_t) kWindowTokens, 7);
+                model_.run(state, window.data(), kWindowTokens, (int64_t) at, false);
+                model_.keep_tokens(state, (int) n);
+            } else {
+                model_.run(state, &tokens_[at], (int) n, (int64_t) at, true);
+            }
+            for (size_t t = at; t < at + n; ++t)
+                if (t % 64 == 63 || t + 1 == tokens_.size()) {
+                    const float* row = model_.compute_logits((int) (t - at), 1);
+                    model_.wait();
+                    const Floats host = download(row, vocab);
+                    scores.insert(scores.end(), host.begin(), host.end());
+                }
+        }
+        const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        std::printf("%zu tokens, %zu at a time%s: %.0f tokens/s\n", tokens_.size(), step,
+                    guesses ? " with guesses taken back" : "", (double) tokens_.size() / s);
+        return scores;
+    }
+
+    void compare_scores(const Floats& got) {
+        const Floats want = read_reference<float>(dir_ + "/logits.bin");
+        const size_t vocab = (size_t) model_.geometry().n_vocab;
+        if (got.size() != want.size()) {
+            check(false, "the reference has the scores of as many tokens");
+            return;
+        }
+        Difference d;
+        size_t same = 0;
+        for (size_t i = 0; i < got.size(); ++i)
+            d.add(got[i], want[i]);
+        for (size_t row = 0; row < got.size(); row += vocab)
+            same += std::max_element(&got[row], &got[row] + vocab) - &got[row] ==
+                    std::max_element(&want[row], &want[row] + vocab) - &want[row];
+        std::printf("on its own: scores differ by %.1e; %zu of %zu tokens have the same best next token\n", d.get(),
+                    same, got.size() / vocab);
+    }
+
+private:
+    bool load_experts(std::string& err) {
+        const std::vector<strata::core::ExpertFileLayout> layouts = model_.weights().get_expert_files();
+        const size_t n_expert = (size_t) model_.geometry().n_expert;
+        if (!files_.open(model_.weights().get_file_paths(), layouts, err))
+            return false;
+        std::vector<const uint8_t*> addresses(layouts.size() * n_expert);
+        for (size_t l = 0; l < layouts.size(); ++l) {
+            if (layouts[l].n_exp == 0)
+                continue;
+            const size_t blob = (size_t) layouts[l].blob;
+            std::vector<uint8_t> experts(n_expert * blob);
+            std::vector<int32_t> layer(n_expert, (int32_t) l), expert(n_expert);
+            std::vector<uint8_t*> to(n_expert);
+            for (size_t e = 0; e < n_expert; ++e)
+                expert[e] = (int32_t) e, to[e] = &experts[e * blob];
+            if (!files_.copy_blobs(layer.data(), expert.data(), to.data(), n_expert)) {
+                err = "the experts of layer " + std::to_string(l) + " could not be read";
+                return false;
+            }
+            const uint8_t* const on_gpu = memory_.add(experts);
+            for (size_t e = 0; e < n_expert; ++e)
+                addresses[l * n_expert + e] = on_gpu + e * blob;
+            expert_bytes_ += experts.size();
+        }
+        return model_.set_expert_addresses(addresses, err);
+    }
+
+    ConversationState make_state() {
+        const Geometry& g = model_.geometry();
+        const size_t cells = tokens_.size() + kWindowTokens;
+        ConversationState s;
+        s.gdp.resize(g.layers.size());
+        s.mqa.resize(g.layers.size());
+        for (size_t l = 0; l < g.layers.size(); ++l)
+            if (g.layers[l].mixer == Mixer::Gdp) {
+                s.gdp[l].state = memory_.add(Floats((size_t) g.gdp_state_floats()));
+                s.gdp[l].history = memory_.add(Floats((size_t) (g.gdp_conv_channels() * (g.gdp_taps - 1))));
+            } else {
+                s.mqa[l].kv.base = memory_.add(std::vector<uint8_t>(cells * MqaCache::kKvBytes));
+                s.mqa[l].kv.bytes = MqaCache::kKvBytes;
+                s.mqa[l].index.base = memory_.add(std::vector<uint8_t>(cells * MqaCache::kIndexBytes));
+                s.mqa[l].index.bytes = MqaCache::kIndexBytes;
+            }
+        return s;
+    }
+
+    /// Gets tokens' streams [n][3][n_embd] from llama.cpp's order [n][n_embd][3].
+    Floats get_streams(const Floats& reference, size_t first, size_t n) const {
+        const size_t N = (size_t) model_.geometry().n_embd, S = (size_t) model_.geometry().streams;
+        if (reference.size() < (first + n) * N * S) {
+            std::fprintf(stderr, "error: %s has not the values of every token and layer\n", dir_.c_str());
+            std::exit(1);
+        }
+        Floats out(n * S * N);
+        for (size_t t = 0; t < n; ++t)
+            for (size_t s = 0; s < S; ++s)
+                for (size_t i = 0; i < N; ++i)
+                    out[(t * S + s) * N + i] = reference[((first + t) * N + i) * S + s];
+        return out;
+    }
+
+    void upload(float* to, const Floats& values) {
+        model_.wait();
+        check_gpu(cudaMemcpy(to, values.data(), values.size() * sizeof(float), cudaMemcpyHostToDevice), "upload");
+    }
+
+    Uploads memory_;
+    Model model_;
+    strata::core::ExpertFiles files_;
+    uint64_t expert_bytes_ = 0;
+    const std::vector<int32_t>& tokens_;
+    const std::string dir_;
+    const int step_;
+};
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 4) {
+        std::fprintf(stderr, "usage: layer_compare MODEL.gguf TOKENS.txt REFERENCE_DIR [TOKENS_A_RUN]\n");
+        return 2;
+    }
+    std::vector<int32_t> tokens;
+    std::ifstream f(argv[2]);
+    for (int32_t id; f >> id;)
+        tokens.push_back(id);
+    const int step = argc > 4 ? std::atoi(argv[4]) : 512;
+    Comparison c(argv[1], tokens, argv[3], step);
+    c.compare_layers();
+    const Floats scores = c.run((size_t) step, false);
+    c.compare_scores(scores);
+    if (tokens.size() <= 1000) {
+        check(same_bits(c.run(1, false), scores), "one token at a time: the same bits");
+        check(same_bits(c.run(3, true), scores), "with guesses that are taken back: the same bits");
+    }
+    return report("layer_compare");
+}

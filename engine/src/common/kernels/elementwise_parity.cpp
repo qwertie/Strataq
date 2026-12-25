@@ -115,6 +115,33 @@ int main(int argc, char** argv) {
         // double softplus and double multiply on both sides, then one cast
         if (!(rel <= 1e-6)) { std::printf("    *** over 1e-6 ***\n"); ++bad; }
 
+        // three tokens at once: each gets what it gets alone (the first version left all but the first unwritten)
+        {
+            const int T = 3;
+            std::vector<float> many, alone, both((size_t) (T * n), 0.0f);
+            for (int t = 0; t < T; ++t)
+                for (int i = 0; i < n; ++i)
+                    many.push_back(alpha[(size_t) i] - (float) t);
+            float *d_many = nullptr, *d_out = nullptr;
+            check(cudaMalloc((void**) &d_many, many.size() * 4), "alloc tokens");
+            check(cudaMalloc((void**) &d_out, many.size() * 4), "alloc gates");
+            check(cudaMemcpy(d_many, many.data(), many.size() * 4, cudaMemcpyHostToDevice), "copy tokens");
+            check(cudaMemcpy(d_out, both.data(), both.size() * 4, cudaMemcpyHostToDevice), "clear gates");
+            strata::kernels::gdn_gate(d_many, d_dt, d_sa, d_out, T, H_V, nullptr);
+            check(cudaMemcpy(both.data(), d_out, both.size() * 4, cudaMemcpyDeviceToHost), "copy gates");
+            for (int t = 0; t < T; ++t) {
+                strata::kernels::gdn_gate(d_many + t * n, d_dt, d_sa, d_g, 1, H_V, nullptr);
+                std::vector<float> one((size_t) n);
+                check(cudaMemcpy(one.data(), d_g, one.size() * 4, cudaMemcpyDeviceToHost), "copy gate");
+                alone.insert(alone.end(), one.begin(), one.end());
+            }
+            const bool same = std::memcmp(both.data(), alone.data(), both.size() * 4) == 0;
+            std::printf("  %-44s %s\n", "gdn_gate, 3 tokens at once", same ? "ok" : "*** differs from 1 at a time ***");
+            bad += !same;
+            cudaFree(d_many);
+            cudaFree(d_out);
+        }
+
         // TRAP: no large-x branch.  `log1p(exp(x))` in f32, with no `x > 20` path.
         //
         // AND THE MEASUREMENT SAYS WHERE THE BRANCH ACTUALLY MATTERS.  The first version of this fixture

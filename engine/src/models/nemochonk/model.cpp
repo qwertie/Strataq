@@ -1,0 +1,254 @@
+// src/models/nemochonk/model.cpp - see include/strata/models/nemochonk/model.hpp.
+#include "strata/models/nemochonk/model.hpp"
+
+#include "strata/base/gpu/runtime.hpp"
+#include "strata/common/kernels/elementwise.hpp"
+#include "strata/models/common/kernels/gdn_conv.hpp"
+#include "strata/models/common/kernels/native_moe.hpp"
+#include "strata/models/nemochonk/kernels/gdp.hpp"
+#include "strata/models/nemochonk/kernels/router.hpp"
+
+#include <algorithm>
+#include <numeric>
+
+namespace strata::nemochonk {
+namespace {
+
+constexpr float kConvEps = 1e-6f;   // of the L2 norm after the convolution (llama.cpp fixes it too)
+constexpr size_t kQ81Block = 36;    // bytes of 32 activations
+
+}  // namespace
+
+Model::~Model() {
+    for (void* p : buffers_)
+        core::gpu_free(p);
+    core::gpu_host_free(host_embeddings_);
+    core::gpu_host_free(host_keep_);
+    if (stream_)
+        core::gpu_stream_destroy(stream_);
+}
+
+bool Model::load(const std::string& path, int max_tokens, int64_t context, std::string& err) {
+    if (!weights_.load(path, err))
+        return false;
+    const Geometry& g = geometry();
+    const size_t T = (size_t) std::max(max_tokens, kWindowTokens), N = (size_t) g.n_embd,
+                 channels = (size_t) g.gdp_conv_channels(), attention = (size_t) (g.n_head * g.head_dim),
+                 widest = std::max({(size_t) g.n_ff, (size_t) g.n_ff_exp, attention, N}),
+                 K = (size_t) g.n_expert_used, routed = std::min(T, kMaxGroupedEntries / K);
+    max_tokens_ = (int) T;
+    const auto add_inputs = [&](GdpInputs& in, size_t n) {
+        return add_buffer(in.raw, n * channels) && add_buffer(in.qkv, n * channels) &&
+               add_buffer(in.decay, n * (size_t) g.gdp_heads) &&
+               add_buffer(in.beta, n * (size_t) (kGdpUpdates * g.gdp_heads));
+    };
+    void *embeddings_on_gpu = nullptr, *keep_on_gpu = nullptr;
+    stream_ = core::gpu_stream_create();
+    host_embeddings_ = (uint8_t*) core::gpu_host_alloc_mapped(T * weights_.get_embedding_bytes(), &embeddings_on_gpu);
+    host_keep_ = (int32_t*) core::gpu_host_alloc_mapped(sizeof(int32_t), &keep_on_gpu);
+    host_embeddings_on_gpu_ = (uint8_t*) embeddings_on_gpu;
+    host_keep_on_gpu_ = (int32_t*) keep_on_gpu;
+    uint8_t *find = nullptr, *attend = nullptr, *expert = nullptr;
+    bool ok = stream_ && host_embeddings_ && host_keep_ && add_buffer(row_ids_, T) &&
+              add_buffer(streams_, T * (size_t) g.streams * N) && add_buffer(x_, T * N) &&
+              add_buffer(routed_x_, T * N) && add_buffer(update_, T * N) && add_buffer(wide_, T * widest) &&
+              add_buffer(mixed_, T * widest) &&
+              add_buffer(small_, T * std::max((size_t) g.n_expert, (size_t) (2 * g.head_dim + g.idx_key_dim))) &&
+              add_buffer(x_q8_, T * widest / 32 * kQ81Block) && add_inputs(prompt_inputs_, T) &&
+              add_buffer(cells_, T * kTopK) && add_buffer(expert_ids_, T * K) && add_buffer(expert_weights_, T * K) &&
+              add_buffer(expert_out_, routed * K * (size_t) g.latent_dim) &&
+              add_buffer(logits_, (size_t) kWindowTokens * (size_t) g.n_vocab) &&
+              add_buffer(find, get_find_cells_scratch_bytes(context, (int) T)) &&
+              add_buffer(attend, get_attend_scratch_bytes(kWindowTokens)) &&
+              add_buffer(expert, kernels::native_expert_scratch_bytes((int64_t) (routed * K), g.n_ff_exp)) &&
+              add_buffer(groups_.expert, routed * K) && add_buffer(groups_.start, routed * K + 1) &&
+              add_buffer(groups_.entry, routed * K) && add_buffer(groups_.token, routed * K) &&
+              add_buffer(groups_.count, 1) && add_buffer(addresses_, g.layers.size() * (size_t) g.n_expert);
+    find_scratch_ = find;
+    attend_scratch_ = attend;
+    expert_scratch_ = expert;
+    window_inputs_.resize(g.layers.size());
+    for (size_t l = 0; ok && l < g.layers.size(); ++l)
+        ok = g.layers[l].mixer != Mixer::Gdp || add_inputs(window_inputs_[l], kWindowTokens);
+    std::vector<int32_t> ids(T);
+    std::iota(ids.begin(), ids.end(), 0);
+    if (!ok || !core::gpu_copy(row_ids_, ids.data(), T * sizeof(int32_t))) {
+        err = "the GPU has no room for the working buffers of " + std::to_string(T) + " tokens";
+        return false;
+    }
+    return true;
+}
+
+template <class T> bool Model::add_buffer(T*& p, size_t count) {
+    p = (T*) core::gpu_alloc(count * sizeof(T));
+    if (!p)
+        return false;
+    buffers_.push_back(p);
+    buffer_bytes_ += count * sizeof(T);
+    return true;
+}
+
+bool Model::set_expert_addresses(const std::vector<const uint8_t*>& at, std::string& err) {
+    const Geometry& g = geometry();
+    if (at.size() == g.layers.size() * (size_t) g.n_expert && wait() &&
+        core::gpu_copy(addresses_, at.data(), at.size() * sizeof(at[0])))
+        return true;
+    err = "the table of the experts' places could not be written";
+    return false;
+}
+
+void Model::run(const ConversationState& c, const int32_t* tokens, int n, int64_t first, bool keep) {
+    embed(tokens, n);
+    for (size_t l = 0; l < geometry().layers.size(); ++l)
+        run_layer(c, l, n, first, keep);
+    finish(n);
+}
+
+void Model::embed(const int32_t* tokens, int n) {
+    wait();   // the last run may still read host_embeddings_
+    weights_.copy_embeddings(tokens, n, host_embeddings_);
+    kernels::iq_embed_rows(weights_.get_embedding_type(), host_embeddings_on_gpu_, weights_.get_embedding_bytes(),
+                           row_ids_, n, geometry().n_embd, x_, stream_);
+    residual_init(streams_, x_, n, stream_);
+    pending_ = {};
+}
+
+void Model::run_layer(const ConversationState& c, size_t layer, int n, int64_t first, bool keep) {
+    const LayerWeights& w = weights_.layers()[layer];
+    const Layer kind = geometry().layers[layer];
+    // the routed experts read the residual from before the mixer
+    step_residual({w.mixer.read, w.mixer.norm, x_},
+                  kind.ff == FeedForward::Moe ? ResidualRead{w.moe.read, w.moe.norm, routed_x_} : ResidualRead{}, n);
+    if (kind.mixer == Mixer::Gdp)
+        run_gdp(c.gdp[layer], layer, n, keep);
+    else
+        run_mqa(c.mqa[layer], w.mqa, n, first);
+    write_next(w.mixer);
+    if (kind.ff == FeedForward::None)
+        return;
+    step_residual({w.ff.read, w.ff.norm, x_}, {}, n);
+    run_dense(w, n);
+    if (kind.ff == FeedForward::Moe)
+        run_experts(w.moe, layer, n);
+    write_next(w.ff);
+}
+
+void Model::finish(int n) { step_residual({weights_.head_read(), weights_.head_norm(), x_}, {}, n); }
+
+float* Model::get_streams(int n) {
+    if (pending_.update)
+        step_residual({}, {}, n);
+    return streams_;
+}
+
+void Model::step_residual(const ResidualRead& read, const ResidualRead& read2, int n) {
+    residual_step(streams_, pending_, read, read2, (float) geometry().rms_eps, n, stream_);
+    pending_ = {};
+}
+
+void Model::run_gdp(const ConversationState::Gdp& c, size_t layer, int n, bool keep) {
+    const Geometry& g = geometry();
+    const GdpWeights& w = weights_.layers()[layer].gdp;
+    const GdpInputs in = get_gdp_inputs(layer, keep);
+    const int channels = (int) g.gdp_conv_channels(), heads = (int) g.gdp_heads,
+              key_heads = heads * (int) (1 + kGdpUpdates);
+    multiply(w.qkv, x_, in.raw, n);
+    multiply(w.alpha, nullptr, wide_, n);
+    kernels::gdn_gate(wide_, w.dt, w.decay, in.decay, n, heads, stream_);
+    multiply(w.beta, nullptr, in.beta, n);
+    kernels::sigmoid_inplace(in.beta, (int64_t) n * w.beta.n_out, stream_);
+    multiply(w.gate, nullptr, wide_, n);
+    kernels::gdn_conv_l2_multi(c.history, in.raw, w.conv, in.qkv, channels, key_heads, kConvEps, n, stream_);
+    gdp_scan(c.state, {in.qkv, in.decay, in.beta, wide_}, w.norm, (float) g.rms_eps, mixed_, n, nullptr, keep, stream_);
+    if (keep) {
+        *host_keep_ = n;
+        kernels::gdn_conv_commit(c.history, in.raw, channels, host_keep_on_gpu_, stream_);
+    }
+    multiply(w.out, mixed_, update_, n);
+}
+
+void Model::keep_tokens(const ConversationState& c, int n) {
+    wait();   // the last count may still be read
+    *host_keep_ = n;
+    for (size_t l = 0; l < geometry().layers.size(); ++l) {
+        if (geometry().layers[l].mixer != Mixer::Gdp)
+            continue;
+        const GdpInputs in = get_gdp_inputs(l, false);
+        gdp_scan(c.gdp[l].state, {in.qkv, in.decay, in.beta, nullptr}, nullptr, 0.0f, nullptr, kWindowTokens,
+                 host_keep_on_gpu_, true, stream_);
+        kernels::gdn_conv_commit(c.gdp[l].history, in.raw, (int) geometry().gdp_conv_channels(), host_keep_on_gpu_,
+                                 stream_);
+    }
+}
+
+Model::GdpInputs Model::get_gdp_inputs(size_t layer, bool keep) const {
+    return keep ? prompt_inputs_ : window_inputs_[layer];
+}
+
+void Model::run_mqa(const MqaCache& c, const MqaWeights& w, int n, int64_t first) {
+    const Geometry& g = geometry();
+    const size_t D = (size_t) g.head_dim;
+    float *const k = small_, *const v = k + (size_t) n * D, *const index_key = v + (size_t) n * D;
+    multiply(w.k, x_, k, n);
+    multiply(w.v, nullptr, v, n);
+    multiply(w.q, nullptr, wide_, n);
+    multiply(w.index_k, nullptr, index_key, n);
+    normalize_layer(index_key, w.index_k_norm, w.index_k_bias, w.index_k.n_out, (float) g.indexer_eps, index_key, n,
+                    stream_);
+    store_cells(c, first, k, v, index_key, n, stream_);
+    const bool searches = first + n > kTopK;
+    if (searches) {
+        float *const query = mixed_, *const heads = small_;   // (k, v and index_key are stored)
+        normalize_layer(x_, w.index_q_norm, w.index_q_bias, (int) g.n_embd, (float) g.indexer_eps, update_, n, stream_);
+        multiply(w.index_q, update_, query, n);
+        // (llama.cpp divides these weights by sqrt(512), which does not change the cells found)
+        multiply_f32(w.index_heads, x_, (int) g.n_embd, (int) g.idx_heads, heads, n, stream_);
+        find_cells(c.index, first, query, heads, cells_, n, find_scratch_, stream_);
+    }
+    attend(c.kv, first, wide_, searches ? cells_ : nullptr, mixed_, n, attend_scratch_, stream_);
+    multiply(w.out, mixed_, update_, n);
+}
+
+void Model::run_dense(const LayerWeights& w, int n) {
+    multiply(w.ff_up, x_, wide_, n);
+    apply_activation(wide_, (int64_t) n * w.ff_up.n_out, stream_);
+    multiply(w.ff_down, wide_, update_, n);
+}
+
+void Model::run_experts(const MoeWeights& w, size_t layer, int n) {
+    const Geometry& g = geometry();
+    const int K = (int) g.n_expert_used, latent = (int) g.latent_dim;
+    multiply_f32(w.router, routed_x_, (int) g.n_embd, (int) g.n_expert, small_, n, stream_);
+    route_experts(small_, w.router_bias, g.expert_scale, expert_ids_, expert_weights_, n, stream_);
+    multiply(w.latent_down, routed_x_, wide_, n);
+    kernels::quantize_q8_1_rows(wide_, n, latent, x_q8_, stream_);
+    for (int t = 0; t < n; t += kMaxGroupedEntries / K) {
+        const int rows = std::min(kMaxGroupedEntries / K, n - t), entries = rows * K;
+        group_experts(expert_ids_ + (size_t) t * K, entries, K, addresses_ + layer * (size_t) g.n_expert, groups_,
+                      stream_);
+        kernels::native_expert_grouped(w.expert, groups_.expert, groups_.start, groups_.count, groups_.entry,
+                                       groups_.token, std::min((int64_t) entries, g.n_expert), entries,
+                                       x_q8_ + (size_t) t * (size_t) latent / 32 * kQ81Block, expert_scratch_,
+                                       expert_out_, stream_);
+        kernels::native_moe_combine_multi(expert_out_, expert_weights_ + (size_t) t * K, nullptr,
+                                          mixed_ + (size_t) t * (size_t) latent, latent, K, rows, stream_);
+    }
+    kernels::rms_norm_weighted(mixed_, w.routed_norm, n, latent, (float) g.rms_eps, stream_);
+    multiply(w.latent_up, mixed_, wide_, n);
+    kernels::add_inplace(update_, wide_, (int64_t) n * g.n_embd, stream_);
+}
+
+const float* Model::compute_logits(int row, int n) {
+    multiply(weights_.head(), x_ + (size_t) row * (size_t) geometry().n_embd, logits_, n);
+    return logits_;
+}
+
+void Model::multiply(const Matrix& m, const float* x, float* y, int n) {
+    if (x)
+        kernels::quantize_q8_1_rows(x, n, m.n_in, x_q8_, stream_);
+    kernels::iq_mmvq(m.type, m.rows, x_q8_, y, m.n_in, m.n_out, n, stream_);
+}
+
+bool Model::wait() const { return core::gpu_stream_synchronize(stream_); }
+
+}  // namespace strata::nemochonk

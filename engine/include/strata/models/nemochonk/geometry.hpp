@@ -8,7 +8,7 @@
 //   - the feed-forward half is dense or MoE. The routed experts work in a narrower "latent" space, which one matrix
 //     leads into and another out of, and read the residual from before the mixer; the shared expert reads it from
 //     after the mixer.
-// Every matrix pair has the activation min(relu(x), kReluClamp)^2 between them, without a gate matrix.
+// Every matrix pair has the activation relu(kReluLimit * tanh(x / kReluLimit))^2 between them, without a gate matrix.
 //
 // The layer kinds follow no interval (Qwen's do), so each layer has its own entry.
 //
@@ -22,7 +22,7 @@ namespace strata::nemochonk {
 
 /// Facts of the architecture that a GGUF does not state (llama.cpp's nemochonk.cpp fixes them too).
 inline constexpr int64_t kGdpUpdates = 3;     ///< state updates (Householder products) per token
-inline constexpr float kReluClamp = 16.0f;    ///< the activation's ceiling, before it is squared
+inline constexpr float kReluLimit = 16.0f;    ///< what the activation levels off towards, before it is squared
 
 enum class Mixer { Gdp, Mqa };
 enum class FeedForward { None, Dense, Moe };

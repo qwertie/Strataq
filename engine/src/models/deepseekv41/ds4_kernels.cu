@@ -9,6 +9,7 @@
 #include "ds4_kernels.cuh"
 #include "strata/models/deepseekv41/exl3.hpp"
 #include "strata/models/common/kernels/cpu_lane_kernels.hpp"
+#include "strata/models/common/kernels/gemv_f32.cuh"
 #include "strata/models/common/kernels/index_search.cuh"
 #include "ds4_numerics.cuh"
 #include "ds4_q6k.cuh"
@@ -260,15 +261,7 @@ __global__ void __launch_bounds__(kThreads) finish_kernel(float* x, int len, lon
     }
 }
 
-__device__ __forceinline__ float4 k_nt_ld_f4(const float4* p) {
-#if defined(__HIPCC__)
-    using f32x4 = float __attribute__((ext_vector_type(4)));
-    const f32x4 v = __builtin_nontemporal_load(reinterpret_cast<const f32x4*>(p));
-    return make_float4(v[0], v[1], v[2], v[3]);
-#else
-    return __ldcs(p);
-#endif
-}
+using models::k_nt_ld_f4;
 __device__ __forceinline__ uint2 k_nt_ld_u2(const uint2* p) {
 #if defined(__HIPCC__)
     using u32x2 = uint32_t __attribute__((ext_vector_type(2)));
@@ -519,33 +512,7 @@ __global__ void __launch_bounds__(kThreads) gemv_f16_rows_kernel(const uint16_t*
         }
 }
 
-// ---------------------------------------------------------------- gemv over F32 weights, a warp a row (the router)
-__global__ void __launch_bounds__(kThreads) gemv_f32_kernel(const float* __restrict__ W, const float* __restrict__ x,
-                                                            int n, int k, float* __restrict__ y, int ldy) {
-    const int row = blockIdx.x * (kThreads / 32) + (threadIdx.x >> 5);
-    const int lane = threadIdx.x & 31, t = blockIdx.y;
-    if (row >= n) return;
-    const float4* w = (const float4*) (W + (size_t) row * k);
-    const float4* xv = (const float4*) (x + (size_t) t * k);
-    const auto add = [&](float acc, float4 a, float4 b) {
-        return fmaf(a.w, b.w, fmaf(a.z, b.z, fmaf(a.y, b.y, fmaf(a.x, b.x, acc))));
-    };
-    constexpr int kAhead = 8;   // (W's loads kept in flight: a decode step's few rows leave the bus idle otherwise)
-    float acc = 0.0f;
-    int c = lane;
-    for (; c + 32 * (kAhead - 1) < k / 4; c += 32 * kAhead) {
-        float4 a[kAhead];
-#pragma unroll
-        for (int u = 0; u < kAhead; ++u) a[u] = k_nt_ld_f4(w + c + 32 * u);
-#pragma unroll
-        for (int u = 0; u < kAhead; ++u) acc = add(acc, a[u], xv[c + 32 * u]);
-    }
-    for (; c < k / 4; c += 32)
-        acc = add(acc, k_nt_ld_f4(w + c), xv[c]);
-    acc = warp_sum(acc);
-    if (lane == 0) y[(size_t) t * ldy + row] = acc;
-}
-
+// ---------------------------------------------------------------- gemv_f32_kernel (gemv_f32.cuh) over BF16 weights
 __global__ void __launch_bounds__(kThreads) gemv_bf16_f32_kernel(const uint16_t* __restrict__ W,
                                                                  const float* __restrict__ x, int n, int k,
                                                                  float* __restrict__ y, int ldy) {
@@ -1949,7 +1916,7 @@ void gemv_f16_rows(const uint16_t* W, const float* x, size_t ldx, int n, int k, 
 }
 
 void gemv_f32(const float* W, const float* x, int n, int k, int T, float* y, int ldy, cudaStream_t s) {
-    if (T > 0) strata_ds4_launch(gemv_f32_kernel, dim3(cdiv(n, kThreads / 32), T), kThreads, 0, s, W, x, n, k, y, ldy);
+    if (T > 0) strata_ds4_launch(models::gemv_f32_kernel, dim3(cdiv(n, kThreads / 32), T), kThreads, 0, s, W, x, n, k, y, ldy);
 }
 void gemv_bf16_f32(const uint16_t* W, const float* x, int n, int k, int T, float* y, int ldy, cudaStream_t s) {
     if (T > 0) strata_ds4_launch(gemv_bf16_f32_kernel, dim3(cdiv(n, kThreads / 32), T), kThreads, 0, s, W, x, n, k, y, ldy);

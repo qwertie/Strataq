@@ -63,6 +63,8 @@ void f32_to_f16_bulk(const float* x, uint16_t* y, int64_t n, void* stream);
 /// four - and nothing downstream could tell which was intended.
 void f32_to_bf16_bulk(const float* x, uint16_t* y, int64_t n, void* stream);
 
+/// `x[i] = 1 / (1 + exp(-x[i]))`, in place.
+void sigmoid_inplace(float* x, int64_t n, void* stream);
 /// `x[i] = x[i] / (1 + exp(-x[i]))`, in place.
 void silu_inplace(float* x, int64_t n, void* stream);
 

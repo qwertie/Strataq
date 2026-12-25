@@ -1,7 +1,9 @@
-// src/models/nemochonk/kernels/layer_parity.cpp - the small kernels between a NemoChonk layer's matrices (residual.hpp,
-// router.hpp) against their formulas in double precision, on random inputs: no model, needs a GPU.
+// src/models/nemochonk/kernels/layer_parity.cpp - the small kernels between a NemoChonk layer's matrices
+// (feed_forward.hpp, residual.hpp, router.hpp) against their formulas in double precision, on random inputs: no model,
+// needs a GPU.
 #include "../../../../tests/gpu_test.hpp"
 #include "strata/models/nemochonk/geometry.hpp"
+#include "strata/models/nemochonk/kernels/feed_forward.hpp"
 #include "strata/models/nemochonk/kernels/residual.hpp"
 #include "strata/models/nemochonk/kernels/router.hpp"
 
@@ -117,10 +119,76 @@ void test_router() {
     check_close(download(weights, want_weights.size()), want_weights, 1e-5, "route_experts' weights");
 }
 
+void test_feed_forward() {
+    const size_t n_tok = 5, n_out = (size_t) g.n_expert;
+    const Floats weight = make_normal(n_out * N), x = make_normal(n_tok * N);
+    Uploads gpu;
+    const float *const d_weight = gpu.add(weight), *const d_x = gpu.add(x);
+    float* const y = gpu.add(Floats(n_tok * n_out)), * const alone = gpu.add(Floats(n_tok * n_out));
+    multiply_f32(d_weight, d_x, (int) N, (int) n_out, y, (int) n_tok, nullptr);
+    Floats want;
+    for (size_t t = 0; t < n_tok; ++t) {
+        multiply_f32(d_weight, d_x + t * N, (int) N, (int) n_out, alone + t * n_out, 1, nullptr);
+        for (size_t r = 0; r < n_out; ++r) {
+            double sum = 0;
+            for (size_t i = 0; i < N; ++i)
+                sum += (double) weight[r * N + i] * x[t * N + i];
+            want.push_back((float) sum);
+        }
+    }
+    const Floats got = download(y, want.size());
+    check_close(got, want, 1e-5, "multiply_f32");
+    check(same_bits(got, download(alone, want.size())), "multiply_f32: the same bits token by token");
+
+    apply_activation(y, (int64_t) want.size(), nullptr);
+    for (size_t i = 0; i < want.size(); ++i)
+        want[i] = got[i] <= 0 ? 0.0f : (float) std::pow(kReluLimit * std::tanh((double) got[i] / kReluLimit), 2);
+    check_close(download(y, want.size()), want, 1e-5, "apply_activation");
+}
+
+void test_group_experts() {
+    const int k = (int) g.n_expert_used;
+    for (int n : {k, 7 * k, kMaxGroupedEntries}) {
+        std::vector<int32_t> ids;
+        while ((int) ids.size() < n)   // few experts, so that tokens share them
+            ids.push_back((int32_t) (rng() % 97) * 5);
+        std::vector<unsigned long long> addresses((size_t) g.n_expert);
+        std::iota(addresses.begin(), addresses.end(), 1000);
+        Uploads gpu;
+        const std::vector<int32_t> room((size_t) n + 1, -1);
+        const ExpertGroups groups{gpu.add(std::vector<unsigned long long>((size_t) n)), gpu.add(room), gpu.add(room),
+                                  gpu.add(room), gpu.add(room)};
+        group_experts(gpu.add(ids), n, k, gpu.add(addresses), groups, nullptr);
+
+        std::vector<int32_t> entries((size_t) n), tokens, starts;
+        std::vector<unsigned long long> experts;
+        std::iota(entries.begin(), entries.end(), 0);
+        std::stable_sort(entries.begin(), entries.end(), [&](int32_t a, int32_t b) {
+            return ids[(size_t) a] < ids[(size_t) b];
+        });
+        for (int32_t e : entries) {
+            const unsigned long long at = addresses[(size_t) ids[(size_t) e]];
+            if (experts.empty() || experts.back() != at) {
+                experts.push_back(at);
+                starts.push_back((int32_t) tokens.size());
+            }
+            tokens.push_back(e / k);
+        }
+        starts.push_back(n);
+        check(download(groups.count, 1)[0] == (int32_t) experts.size() &&
+                  download(groups.expert, experts.size()) == experts &&
+                  download(groups.start, starts.size()) == starts &&
+                  download(groups.entry, (size_t) n) == entries && download(groups.token, (size_t) n) == tokens,
+              "group_experts, " + std::to_string(n) + " entries of " + std::to_string(experts.size()) + " experts");
+    }
+}
+
 }  // namespace
 
 int main() {
     test_residual();
     test_router();
+    test_feed_forward();
+    test_group_experts();
     return report("nemochonk_layer_parity");
 }

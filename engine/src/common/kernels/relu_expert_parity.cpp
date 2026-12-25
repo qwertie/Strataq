@@ -1,5 +1,5 @@
 // src/common/kernels/relu_expert_parity.cpp - native_expert_grouped on experts without a gate matrix
-// (NativeExpertLayout::relu_clamp) against the same expert computed one step at a time: each matrix product by iq_mmvq,
+// (NativeExpertLayout::relu_limit) against the same expert computed one step at a time: each matrix product by iq_mmvq,
 // or on the host where iq_mmvq has no kernel (MXFP4), and the activation on the host.  Synthetic weights at Mistral 5
 // NemoChonk's sizes, in the formats its packs use: no model, needs a GPU.
 #include "../../../tests/gpu_test.hpp"
@@ -16,7 +16,7 @@ namespace {
 
 using Floats = std::vector<float>;
 constexpr int64_t kWidth = 768, kInner = 4096;
-constexpr float kClamp = 16.0f;
+constexpr float kLimit = 16.0f;
 constexpr int kMxfp4 = 39;
 
 /// Which token each entry reads, by group: three experts, one of them with a single entry.
@@ -29,7 +29,7 @@ struct Q81Block {
 };
 
 Floats run_in_steps(const k::NativeExpertLayout& L, const uint8_t* blob, const void* x_q8_1, int n_tok,
-                    size_t& clamped);
+                    size_t& above);
 Floats multiply(int type, const uint8_t* weights, int64_t rows, int64_t cols, const void* x_q8_1, int n_tok);
 Floats multiply_on_host(int type, const uint8_t* weights, int64_t rows, int64_t cols, const void* x_q8_1, int n_tok);
 double widen_half(uint16_t h);
@@ -41,7 +41,7 @@ void test_formats(int up_type, int d_type) {
         check(false, name + ": no kernels");
         return;
     }
-    const k::NativeExpertLayout L = k::native_relu_expert_layout(up_type, d_type, kWidth, kInner, kClamp);
+    const k::NativeExpertLayout L = k::native_relu_expert_layout(up_type, d_type, kWidth, kInner, kLimit);
     const int n_groups = (int) kGroupStart.size() - 1, n_entries = (int) kEntryToken.size(), n_tok = 5;
     std::mt19937 rng((unsigned) (up_type * 100 + d_type));
     Uploads gpu;
@@ -57,7 +57,7 @@ void test_formats(int up_type, int d_type) {
         blobs.push_back(gpu.add(blob));
         group_blob.push_back((unsigned long long) blobs.back());
     }
-    // inputs scaled so that some of the up products pass the clamp
+    // inputs scaled so that some of the up products are above the limit
     std::normal_distribution<float> normal(0.0f, 60.0f);
     const float* const x = gpu.add(make_floats((size_t) (n_tok * kWidth), [&] { return normal(rng); }));
     void* const x_q8_1 = gpu.add(std::vector<uint8_t>((size_t) (n_tok * kWidth / 32) * sizeof(Q81Block)));
@@ -73,24 +73,24 @@ void test_formats(int up_type, int d_type) {
     const Floats got = download(out, (size_t) (n_entries * kWidth));
 
     Floats want(got.size());
-    size_t clamped = 0;
+    size_t above = 0;
     for (int g = 0; g < n_groups; ++g) {
-        const Floats products = run_in_steps(L, blobs[(size_t) g], x_q8_1, n_tok, clamped);
+        const Floats products = run_in_steps(L, blobs[(size_t) g], x_q8_1, n_tok, above);
         for (int e = kGroupStart[(size_t) g]; e < kGroupStart[(size_t) g + 1]; ++e)
             std::copy_n(&products[(size_t) (kEntryToken[(size_t) e] * kWidth)], kWidth,
                         &want[(size_t) (rows[(size_t) e] * kWidth)]);
     }
-    check(clamped > 0, name + ": some values reach the clamp");
+    check(above > 0, name + ": some values are above the limit");
     check_close(got, want, 1e-5, name);
 }
 
-/// Gets the expert's output for every token, a row each; adds how many inner values were clamped to `clamped`.
+/// Gets the expert's output for every token, a row each; adds how many inner values were above the limit to `above`.
 Floats run_in_steps(const k::NativeExpertLayout& L, const uint8_t* blob, const void* x_q8_1, int n_tok,
-                    size_t& clamped) {
+                    size_t& above) {
     Floats h = multiply(L.gu_type, blob, kInner, kWidth, x_q8_1, n_tok);
     for (float& v : h) {
-        clamped += v > kClamp;
-        v = std::min(std::max(v, 0.0f), kClamp);
+        above += v > kLimit;
+        v = v > 0 ? kLimit * std::tanh(v / kLimit) : 0.0f;
         v *= v;
     }
     Uploads gpu;

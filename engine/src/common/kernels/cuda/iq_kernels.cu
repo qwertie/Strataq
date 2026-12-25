@@ -8,6 +8,7 @@
 #include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
 #include "strata/common/kernels/iq_kernels.hpp"
+#include "strata/common/kernels/relu_square.cuh"
 #include "strata/base/gpu/sm75_series.hpp"
 #include "strata/base/gpu/sm120_series.hpp"
 #include "strata/core/dispatch_stats.hpp"
@@ -2987,30 +2988,21 @@ __global__ void __launch_bounds__(256) swiglu_q8_1_entries_kernel(const float* _
     }
 }
 
-// The activation of an expert without a gate, h = min(relu(x), clamp)^2, and its q8_1 blocks over the call's own
+// The activation of an expert without a gate, get_relu_square, and its q8_1 blocks over the call's own
 // entries.  The gate/up kernels computed the halves of the up matrix (split_up_rows), so an entry's first n_ff / 2
 // values are in `first` and the others in `second`.  The square is rounded on its own, as SwiGLU's product above.
 __global__ void __launch_bounds__(256) relu_square_q8_1_entries_kernel(const float* __restrict__ first,
                                                                        const float* __restrict__ second,
                                                                        const int32_t* __restrict__ grp_start,
                                                                        const int32_t* __restrict__ n_groups, int n_ff,
-                                                                       float clamp, block_q8_1* __restrict__ hq) {
-#if defined(__HIPCC__)
-#pragma clang fp contract(off)
-#endif
+                                                                       float limit, block_q8_1* __restrict__ hq) {
     const int half = n_ff / 2;
     const long long lo = (long long) grp_start[0] * n_ff, hi = (long long) grp_start[*n_groups] * n_ff;
     for (long long i = lo + (long long) blockIdx.x * blockDim.x + threadIdx.x; i < hi;
          i += (long long) gridDim.x * blockDim.x) {
         const int row = (int) (i % n_ff);
         const long long at = i / n_ff * half + row % half;
-        const float x = fminf(fmaxf(row < half ? first[at] : second[at], 0.0f), clamp);
-#if defined(__HIPCC__)
-        const float h = x * x;
-#else
-        const float h = __fmul_rn(x, x);
-#endif
-        q8_1_store(h, hq, i);
+        q8_1_store(get_relu_square(row < half ? first[at] : second[at], limit), hq, i);
     }
 }
 
@@ -4645,12 +4637,12 @@ NativeExpertLayout native_expert_layout(int gu_type, int d_type, int64_t n_embd,
     return L;
 }
 
-NativeExpertLayout native_relu_expert_layout(int up_type, int d_type, int64_t n_embd, int64_t n_ff, float relu_clamp) {
+NativeExpertLayout native_relu_expert_layout(int up_type, int d_type, int64_t n_embd, int64_t n_ff, float relu_limit) {
     NativeExpertLayout L = native_expert_layout(up_type, d_type, n_embd, n_ff);
     L.down_off = L.up_off;   // [up rows | down rows]
     L.up_off = 0;
     L.bytes = L.down_off + (size_t) n_embd * L.d_row;
-    L.relu_clamp = relu_clamp;
+    L.relu_limit = relu_limit;
     return L;
 }
 
@@ -5505,7 +5497,7 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
         check("native_expert_grouped (v2k)");
         return;
     }
-    const bool has_gate = L.relu_clamp <= 0.0f;
+    const bool has_gate = L.relu_limit <= 0.0f;
     const NativeExpertLayout GU = has_gate ? L : split_up_rows(L);   // what the gate/up kernels run
     const bool v1 = g_grouped_v1;
     const int64_t gy = (v1 || grid_groups <= 0 || grid_groups > cap_groups) ? cap_groups : grid_groups;
@@ -5629,7 +5621,7 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
     // APR: Hadamard-folded down weights take the rotated h, so h exists as floats first (the separate passes)
     if (!has_gate) {
         relu_square_q8_1_entries_kernel<<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(gate, up, grp_start, n_groups,
-                                                                                     (int) L.n_ff, L.relu_clamp, hq);
+                                                                                     (int) L.n_ff, L.relu_limit, hq);
     } else if (sw_v1 || L.had_block > 0) {
         swiglu_entries_kernel<<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(gate, up, h, nh);
         if (L.had_block > 0)   // APR: the down weights are Hadamard-folded, so is their input (in place, every entry row)
