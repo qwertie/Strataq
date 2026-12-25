@@ -68,6 +68,10 @@ Facts you must not invent:
 - This fork is being reorganized into layers so that code is shared instead of copied. Read
   [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) before adding code: it says where new code goes and which old
   practices not to copy.
+- Never fetch, pull or merge upstream Strata into this repository, and don't add a remote for it. To look at upstream's
+  code, fetch in a separate clone beside this checkout, `../Strata` (if it doesn't exist, create it:
+  `git clone --filter=blob:none https://github.com/Niko1221/Strata.git ../Strata`). Carry changes over only when the
+  user asks, as [docs/UPSTREAM_PORTING.md](docs/UPSTREAM_PORTING.md) says.
 - Run Strataq's TypeScript with `--experimental-transform-types`, as `npm run ts -- file.ts` in `app/` does: the code
   may use enums and constructor parameter properties, which Node runs only with that option.
 - Keep the docs' style: plain words, short sentences, written for non-technical users first. Give measured numbers

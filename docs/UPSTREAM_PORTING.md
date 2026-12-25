@@ -7,24 +7,30 @@ to carry a change over.
 
 ## Where we are
 
-- The checkout has no `upstream` remote. Add it when you start a batch:
-  `git remote add upstream https://github.com/Niko1221/Strata.git`.
+- Upstream lives in a clone of its own beside this checkout, `../Strata`. Never fetch it into this repository or add a
+  remote for it here: its commits and tags would mix with the fork's. If the clone doesn't exist, create it:
+  `git clone --filter=blob:none https://github.com/Niko1221/Strata.git ../Strata` (it downloads old file versions only
+  when they are needed).
 - **Last upstream commit carried over: `504b1433`** (2026-11-09, version 0.2.13.1). Update this line whenever you
   finish a batch.
 
 ## Steps
 
-1. `git fetch upstream`, then list what is new: `git log --oneline --reverse 504b1433..upstream/main` (use the
-   commit from the line above). Work through it one upstream pull request at a time.
+1. `git -C ../Strata fetch`, then list what is new:
+   `git -C ../Strata log --oneline --reverse 504b1433..origin/main` (use the commit from the line above). Work through
+   it one upstream pull request at a time.
 2. Decide: **carry over**, **skip** (with a reason), or **already done** (the fork has its own version). Record the
    decision in the [log](#log).
-3. Try git first: `git cherry-pick -x <commit>` (or `-m 1` for a merge commit). Git follows a file that was moved
-   whole, because its content is unchanged. It cannot follow a file that was split, merged with a copy or moved
-   into a renamed module; those hunks conflict or land in a deleted file.
+3. Try git first: `git -C ../Strata format-patch --binary --full-index -o <folder> <commit>^1..<commit>` writes the
+   change as patch files (for a merge commit, one for each commit it merged; `<folder>` is an absolute path outside
+   both checkouts), then `git am -3 <patch file>` applies one here. Git follows a file that was moved whole, because
+   its content is unchanged. It cannot follow a file that was split, merged with a copy or moved into a renamed
+   module; those hunks conflict or land in a deleted file. It also needs the old version of each file in this
+   repository: when it says that blobs are missing, apply that patch by hand.
 4. For each hunk git could not place, look up its old path in the [path map](#path-map) and apply it by hand
    where the code is now. The [special cases](#special-cases) cover changes with no file-for-file destination.
 5. Run the checks in [DEVELOPING.md](DEVELOPING.md) and [REFACTOR_PLAN.md](REFACTOR_PLAN.md) that the change touches.
-6. Commit with the upstream reference in the message (`-x` adds it), and update the log and the "last commit"
+6. Commit with the upstream commit's hash and pull request in the message, and update the log and the "last commit"
    line above.
 
 ## Special cases
