@@ -380,13 +380,14 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   target_link_libraries(strata-qwen4 PRIVATE strata_qwen38 ${_strata_gpu_runtime_target})
 
   # Mistral 5 NemoChonk (src/models/nemochonk): its own kernels; no engine program yet
-  add_library(strata_nemochonk_kernels STATIC src/models/nemochonk/kernels/cuda/gdp.cu
-              src/models/nemochonk/kernels/cuda/residual.cu src/models/nemochonk/kernels/cuda/router.cu)
+  add_library(strata_nemochonk_kernels STATIC src/models/nemochonk/kernels/cuda/attention.cu
+              src/models/nemochonk/kernels/cuda/gdp.cu src/models/nemochonk/kernels/cuda/residual.cu
+              src/models/nemochonk/kernels/cuda/router.cu)
   target_include_directories(strata_nemochonk_kernels PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(strata_nemochonk_kernels PUBLIC strata_core strata_artifact)
   if(STRATA_BUILD_TESTS)
     # each kernel against its formula in double precision; needs a GPU, no model
-    foreach(_t gdp_parity layer_parity)
+    foreach(_t attention_parity gdp_parity layer_parity)
       add_executable(nemochonk_${_t} src/models/nemochonk/kernels/${_t}.cpp)
       target_include_directories(nemochonk_${_t} PRIVATE ${_strata_gpu_include_directories})
       target_link_libraries(nemochonk_${_t} PRIVATE strata_nemochonk_kernels ${_strata_gpu_runtime_target})

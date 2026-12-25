@@ -1,5 +1,6 @@
 // src/models/nemochonk/kernels/cuda/residual.cu - see include/strata/models/nemochonk/kernels/residual.hpp.
 #include "strata/models/nemochonk/kernels/residual.hpp"
+#include "block_sum.cuh"
 #include "launch_check.hpp"
 
 #include "strata/models/nemochonk/geometry.hpp"
@@ -31,17 +32,7 @@ __device__ __forceinline__ void read_streams(const float4 (&streams)[kEach][S], 
             x[i] = add_scaled(x[i], read.weights[s], streams[i][s]);
         sq = fmaf(x[i].x, x[i].x, fmaf(x[i].y, x[i].y, fmaf(x[i].z, x[i].z, fmaf(x[i].w, x[i].w, sq))));
     }
-#pragma unroll
-    for (int lanes = 16; lanes > 0; lanes >>= 1)
-        sq += __shfl_xor_sync(0xffffffffu, sq, lanes);
-    if (threadIdx.x % 32 == 0)
-        squares[threadIdx.x / 32] = sq;
-    __syncthreads();
-    float sum = 0.0f;
-#pragma unroll
-    for (int w = 0; w < kThreads / 32; ++w)
-        sum += squares[w];
-    const float scale = rsqrtf(sum / (float) N + eps);
+    const float scale = rsqrtf(add_up_block(sq, squares) / (float) N + eps);
     const float4* norm = reinterpret_cast<const float4*>(read.norm);
     float4* out = reinterpret_cast<float4*>(read.out + (size_t) token * N);
 #pragma unroll

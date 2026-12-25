@@ -109,10 +109,10 @@ __device__ __forceinline__ uint32_t ord_key(float f) {
     return (b & 0x80000000u) ? ~b : (b | 0x80000000u);
 }
 
-/// The top r.k[t] of vals[t][0, r.n[t]) (row t at vals + t * stride): their positions, ascending (with candidates
-/// cand[t][i / blk] * blk + i % blk), into out[t][0, k).  r.k[t] >= r.n[t] takes them all.  Launch it with a block of
-/// 1024 threads a row: the k-th largest key by four 8-bit radix passes, then everything above it and enough of its
-/// ties.
+/// The top r.k[t] of vals[t][0, r.n[t]) (row t at vals + t * stride): their positions (with candidates
+/// cand[t][i / blk] * blk + i % blk) into out[t][0, k), ascending, but those of the k-th largest value last.
+/// r.k[t] >= r.n[t] takes them all.  Launch it with a block of 1024 threads a row: the k-th largest key by four 8-bit
+/// radix passes, then everything above it and enough of its ties.
 static __global__ void __launch_bounds__(1024) topk_kernel(const float* __restrict__ vals, long long stride,
                                                            QuerySizes r, const int* __restrict__ cand, int cand_stride,
                                                            int blk, int* __restrict__ out, int out_stride) {
