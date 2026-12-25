@@ -1,7 +1,7 @@
 // src/models/nemochonk/kernels/attention_parity.cpp - the attention layer's kernels (attention.hpp) against their
 // formulas in double precision, on random inputs with the cache rows scattered over blocks: no model, needs a GPU.
 #include "../../../../tests/gpu_test.hpp"
-#include "strata/common/kernels/bf16_bits.hpp"
+#include "strata/common/kernels/f16_bits.hpp"
 #include "strata/models/nemochonk/kernels/attention.hpp"
 
 #include <algorithm>
@@ -10,8 +10,8 @@
 
 using namespace strata::nemochonk;
 using namespace gpu_test;
-using strata::kernels::bf16_from_f32;
-using strata::kernels::f32_from_bf16;
+using strata::kernels::f16_from_f32;
+using strata::kernels::f32_from_f16;
 using strata::models::KvRows;
 
 namespace {
@@ -65,9 +65,9 @@ struct Conversation {
         for (size_t c = 0; c < (size_t) kCells; ++c) {
             for (const Floats* x : {&k, &v})
                 for (size_t i = 0; i < kDim; ++i)
-                    kv_bits.push_back(bf16_from_f32((*x)[c * kDim + i]));
+                    kv_bits.push_back(f16_from_f32((*x)[c * kDim + i]));
             for (size_t i = 0; i < kIndexDim; ++i)
-                index_bits.push_back(bf16_from_f32(ik[c * kIndexDim + i]));
+                index_bits.push_back(f16_from_f32(ik[c * kIndexDim + i]));
         }
         const float *d_k = gpu.add(k), *d_v = gpu.add(v), *d_ik = gpu.add(ik);
         for (int64_t at = 0, n = 0; at < kCells; at += n) {   // a prompt's chunk, then windows of 1 to 7 tokens
@@ -128,7 +128,7 @@ Ids test_find_cells(const Conversation& c, int64_t first, size_t n_tok) {
                 double dot = 0;
                 for (size_t i = 0; i < kIndexDim; ++i)
                     dot += (double) q[(t * kIndexHeads + h) * kIndexDim + i] *
-                           f32_from_bf16(c.index_bits[p * kIndexDim + i]);
+                           f32_from_f16(c.index_bits[p * kIndexDim + i]);
                 scores[p] += std::max(dot, 0.0) * w[t * kIndexHeads + h];
             }
         std::vector<double> sorted = scores;
@@ -150,7 +150,7 @@ void attend_reference(const Conversation& c, const float* q, const int32_t* ids,
         for (size_t i = 0; i < cells; ++i) {
             const uint16_t* key = &c.kv_bits[(ids ? (size_t) ids[i] : i) * 2 * kDim];
             for (size_t j = 0; j < kDim; ++j)
-                p[i] += (double) q[h * kDim + j] * f32_from_bf16(key[j]) / 16.0;
+                p[i] += (double) q[h * kDim + j] * f32_from_f16(key[j]) / 16.0;
         }
         const double top = *std::max_element(p.begin(), p.end());
         double total = 0;
@@ -159,7 +159,7 @@ void attend_reference(const Conversation& c, const float* q, const int32_t* ids,
             total += p[i];
             const uint16_t* value = &c.kv_bits[(ids ? (size_t) ids[i] : i) * 2 * kDim + kDim];
             for (size_t j = 0; j < kDim; ++j)
-                sum[j] += p[i] * f32_from_bf16(value[j]);
+                sum[j] += p[i] * f32_from_f16(value[j]);
         }
         for (double v : sum)
             out.push_back((float) (v / total));

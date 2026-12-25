@@ -10,6 +10,7 @@
 #include "strata/models/common/kernels/index_search.hpp"
 #include "strata/models/common/kv_rows.hpp"
 
+#include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
 #include <cstdint>
@@ -42,6 +43,16 @@ struct Bf16Keys {
         const uint16_t* b = (const uint16_t*) &raw;
 #pragma unroll
         for (int x = 0; x < 8; ++x) v[x] = __uint_as_float((uint32_t) b[x] << 16);
+    }
+};
+
+/// The same for keys stored as FP16 rows.
+struct Fp16Keys {
+    __device__ __forceinline__ static void read(const uint8_t* row, int c, float (&v)[8]) {
+        const uint4 raw = *(const uint4*) (row + c * 2);
+        const uint16_t* b = (const uint16_t*) &raw;
+#pragma unroll
+        for (int x = 0; x < 8; ++x) v[x] = __half2float(__ushort_as_half(b[x]));
     }
 };
 

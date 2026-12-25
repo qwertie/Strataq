@@ -6,8 +6,11 @@
 //
 //     layer_compare MODEL.gguf TOKENS.txt REFERENCE_DIR [TOKENS_A_RUN]
 //
-// llama.cpp's own CPU and GPU versions round differently: a recurrent layer of theirs without a feed-forward half
-// differed by 2e-3 (NemoChonk's layer 2, Q8_0, 600 tokens, gfx1151), so an exact match is not to be expected.
+// llama.cpp's own CPU and GPU versions round differently, and a product's 8-bit activations turn a tiny difference of its
+// input into one of about 5e-3.  With Q8_0 weights (gfx1151, 60 tokens), layer 17 of theirs differed by 9.4e-3, and this
+// engine by 9.0e-3 from their GPU's values and 9.5e-3 from their CPU's; in the recurrent layers after it, this engine
+// gave most tokens their CPU's values to 3e-7.  A file with BF16 weights adds their conversion to Q8_0, which
+// llama.cpp does not do: up to 1.3e-2 a layer (600 tokens).
 #include "../gpu_test.hpp"
 #include "strata/common/experts/expert_files.hpp"
 #include "strata/models/nemochonk/model.hpp"
@@ -22,7 +25,7 @@ using namespace gpu_test;
 namespace {
 
 using Floats = std::vector<float>;
-constexpr double kLayerLimit = 1e-2;
+constexpr double kLayerLimit = 2e-2;
 constexpr uint64_t kMostHostBytes = 8ull << 30;
 
 /// Reads the values of a reference file; empty when there is none.

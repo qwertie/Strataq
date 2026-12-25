@@ -16,7 +16,8 @@ namespace strata::nemochonk {
 
 inline constexpr int kTopK = 2048;   ///< Geometry::idx_top_k
 
-/// What one attention layer keeps of a conversation, a row a token, as BF16.
+/// What one attention layer keeps of a conversation, a row a token, as FP16 (BF16's 8 bits moved a layer's output by
+/// 1%).
 struct MqaCache {
     static constexpr uint32_t kKvBytes = 1024, kIndexBytes = 256;   ///< a row of each
     models::KvRows kv;      ///< the key [256], then the value [256]
@@ -28,7 +29,7 @@ struct MqaCache {
 void normalize_layer(const float* x, const float* weight, const float* bias, int width, float eps, float* y, int n_tok,
                      void* stream);
 
-/// Rounds tokens' keys and values ([n_tok][256] each) and normalized indexer keys ([n_tok][128]) to BF16 and stores
+/// Rounds tokens' keys and values ([n_tok][256] each) and normalized indexer keys ([n_tok][128]) to FP16 and stores
 /// them as the rows from `first` on.
 void store_cells(const MqaCache& cache, int64_t first, const float* k, const float* v, const float* index_key,
                  int n_tok, void* stream);

@@ -3,7 +3,7 @@
 #include "block_sum.cuh"
 #include "launch_check.hpp"
 
-#include "strata/common/kernels/bf16_bits.hpp"
+#include "strata/common/kernels/f16_bits.hpp"
 #include "strata/models/common/kernels/index_search.cuh"
 
 #include <cuda_runtime.h>
@@ -14,8 +14,7 @@
 namespace strata::nemochonk {
 namespace {
 
-using kernels::bf16_from_f32;
-using kernels::f32_from_bf16;
+using kernels::f16_from_f32;
 using models::KvRows;
 
 constexpr int kThreads = 256, kWarps = kThreads / 32;
@@ -57,10 +56,10 @@ store_cells_kernel(KvRows kv, KvRows index, int64_t first, const float* __restri
     const size_t token = blockIdx.x;
     const int i = threadIdx.x;
     uint16_t* cell = (uint16_t*) kv.row(first + (int64_t) token);
-    cell[i] = bf16_from_f32(k[token * D + i]);
-    cell[D + i] = bf16_from_f32(v[token * D + i]);
+    cell[i] = f16_from_f32(k[token * D + i]);
+    cell[D + i] = f16_from_f32(v[token * D + i]);
     if (i < kIndexDim)
-        ((uint16_t*) index.row(first + (int64_t) token))[i] = bf16_from_f32(index_key[token * kIndexDim + i]);
+        ((uint16_t*) index.row(first + (int64_t) token))[i] = f16_from_f32(index_key[token * kIndexDim + i]);
 }
 
 // ---- attention ------------------------------------------------------------------------------------------------
@@ -102,7 +101,7 @@ __device__ __forceinline__ void attend_chunk(const KvRows& kv, const float (&q)[
 #pragma unroll 1
     for (int c = warp; c < n; c += kWarps) {
         float k[8], dots[H];
-        models::Bf16Keys::read(m.cells[c], lane * 8, k);
+        models::Fp16Keys::read(m.cells[c], lane * 8, k);
 #pragma unroll
         for (int h = 0; h < H; ++h) {
             const float* qh = q[h] + lane * 8;
@@ -140,7 +139,7 @@ __device__ __forceinline__ void attend_chunk(const KvRows& kv, const float (&q)[
     for (int h = 0; h < H; ++h)
         values[h] = 0.0f;
     for (int c = 0; c < n; ++c) {
-        const float v = f32_from_bf16(((const uint16_t*) m.cells[c])[D + threadIdx.x]);
+        const float v = __half2float(__ushort_as_half(((const uint16_t*) m.cells[c])[D + threadIdx.x]));
 #pragma unroll
         for (int h = 0; h < H; ++h)
             values[h] = fmaf(m.p[h][c], v, values[h]);
@@ -261,7 +260,7 @@ void find_cells(const KvRows& index, int64_t first, const float* q, const float*
         const int n = std::min(kSearchTokens, n_tok - t);
         sizes.p0 = first + t;
         const int cells = (int) (sizes.p0 + n);
-        models::index_score_kernel<kIndexDim, models::Bf16Keys>
+        models::index_score_kernel<kIndexDim, models::Fp16Keys>
             <<<dim3((unsigned) divide_up(cells, 256), (unsigned) n), 256, kIndexHeads * (kIndexDim + 1) * sizeof(float),
                s>>>(q + (size_t) t * kIndexHeads * kIndexDim, w + (size_t) t * kIndexHeads, kIndexHeads, index,
                     kIndexHeads, cells, nullptr, 0, 1, sizes, scores, cells);
