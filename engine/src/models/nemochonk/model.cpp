@@ -3,6 +3,7 @@
 
 #include "strata/base/gpu/runtime.hpp"
 #include "strata/common/kernels/elementwise.hpp"
+#include "strata/common/kernels/prefill/moe_f16_relu.hpp"
 #include "strata/common/kernels/routing_stats.hpp"
 #include "strata/models/common/kernels/gdn_conv.hpp"
 #include "strata/models/common/kernels/native_moe.hpp"
@@ -17,7 +18,9 @@ namespace {
 
 constexpr float kConvEps = 1e-6f;   // of the L2 norm after the convolution (llama.cpp fixes it too)
 constexpr size_t kQ81Block = 36;    // bytes of 32 activations
-constexpr int kGroupedTokens = 512; // whose experts run in one launch: more of them share an expert's weights
+constexpr int kGroupedTokens = 128; // whose experts native_expert_grouped computes in one launch
+constexpr int kPromptGroupedTokens = 1024;   // run_relu_experts: more of them share an expert's weights
+constexpr int64_t kPromptScratch = 32 << 20; // weights that a prompt's product unpacks at once
 
 }  // namespace
 
@@ -38,8 +41,19 @@ bool Model::load(const std::string& path, const std::string& drafter, int max_to
     const size_t T = (size_t) std::max(max_tokens, kWindowTokens), N = (size_t) g.n_embd,
                  channels = (size_t) g.gdp_conv_channels(), attention = (size_t) (g.n_head * g.head_dim),
                  widest = std::max({(size_t) g.n_ff, (size_t) g.n_ff_exp, attention, 2 * N}),
-                 K = (size_t) g.n_expert_used, routed = std::min(T, (size_t) kGroupedTokens),
-                 experts = (g.layers.size() + 1) * (size_t) g.n_expert;
+                 K = (size_t) g.n_expert_used, experts = (g.layers.size() + 1) * (size_t) g.n_expert;
+    // the most entries that native_expert_grouped and run_relu_experts compute at once
+    size_t grouped = (size_t) kWindowTokens * K, prompt_grouped = 0;
+    for (const LayerWeights& l : weights_.layers()) {
+        const bool has_prompt_kernels = prefill::has_relu_expert_kernels(l.moe.expert);
+        has_prompt_experts_.push_back(has_prompt_kernels);
+        if (has_prompt_kernels)
+            prompt_grouped = std::min(T, (size_t) kPromptGroupedTokens) * K;
+        else if (l.moe.router)
+            grouped = std::min(T, (size_t) kGroupedTokens) * K;
+    }
+    has_prompt_experts_.push_back(false);   // the drafter's, one token at a time
+    const size_t entries = std::max(grouped, prompt_grouped);
     max_tokens_ = (int) T;
     const auto add_inputs = [&](GdpInputs& in, size_t n) {
         return add_buffer(in.raw, n * channels) && add_buffer(in.qkv, n * channels) &&
@@ -58,16 +72,20 @@ bool Model::load(const std::string& path, const std::string& drafter, int max_to
               add_buffer(routed_x_, T * N) && add_buffer(update_, T * N) && add_buffer(wide_, T * widest) &&
               add_buffer(mixed_, T * widest) &&
               add_buffer(small_, T * std::max((size_t) g.n_expert, (size_t) (2 * g.head_dim + g.idx_key_dim))) &&
-              add_buffer(x_q8_, T * widest / 32 * kQ81Block) && add_inputs(prompt_inputs_, T) &&
+              add_buffer(x_q8_, T * widest / 32 * kQ81Block) && add_buffer(x_f16_, T * widest) &&
+              add_inputs(prompt_inputs_, T) &&
               add_buffer(cells_, T * kTopK) && add_buffer(expert_ids_, T * K) && add_buffer(expert_weights_, T * K) &&
-              add_buffer(expert_out_, routed * K * (size_t) g.latent_dim) &&
+              add_buffer(expert_out_, entries * (size_t) g.latent_dim) &&
               add_buffer(logits_, (size_t) kWindowTokens * (size_t) g.n_vocab) &&
               add_buffer(find, get_find_cells_scratch_bytes(context, (int) T)) &&
               add_buffer(attend, get_attend_scratch_bytes(kWindowTokens)) &&
-              add_buffer(expert, kernels::native_expert_scratch_bytes((int64_t) (routed * K), g.n_ff_exp)) &&
-              add_buffer(groups_.expert, routed * K) && add_buffer(groups_.start, routed * K + 1) &&
-              add_buffer(groups_.entry, routed * K) && add_buffer(groups_.token, routed * K) &&
-              add_buffer(groups_.count, 1) && add_buffer(addresses_, experts) && add_buffer(on_gpu_, experts) &&
+              add_buffer(expert, kernels::native_expert_scratch_bytes((int64_t) grouped, g.n_ff_exp)) &&
+              add_buffer(expert_inner_, prompt_grouped * (size_t) g.n_ff_exp) &&
+              add_buffer(groups_.expert, entries) && add_buffer(groups_.start, entries + 1) &&
+              add_buffer(groups_.entry, entries) && add_buffer(groups_.token, entries) &&
+              add_buffer(groups_.count, 1) && add_buffer(groups_.tile_count, 1) &&
+              add_buffer(groups_.tile, (size_t) kernels::count_most_tiles((int64_t) entries, g.n_expert)) &&
+              add_buffer(addresses_, experts) && add_buffer(on_gpu_, experts) &&
               add_buffer(window_routes_, g.layers.size() * (size_t) kWindowTokens * K);
     if (weights_.drafter())
         ok = ok && add_buffer(window_hidden_, (size_t) kWindowTokens * N) && add_buffer(hidden_, (T + 1) * N) &&
@@ -79,6 +97,8 @@ bool Model::load(const std::string& path, const std::string& drafter, int max_to
     window_inputs_.resize(g.layers.size());
     for (size_t l = 0; ok && l < g.layers.size(); ++l)
         ok = g.layers[l].mixer != Mixer::Gdp || add_inputs(window_inputs_[l], kWindowTokens);
+    if (ok && !prompt_products_.init(stream_, kPromptScratch, err))
+        return false;
     std::vector<int32_t> ids(T);
     std::iota(ids.begin(), ids.end(), 0);
     const std::vector<int32_t> no_routes(g.layers.size() * (size_t) kWindowTokens * K, -1);
@@ -258,27 +278,39 @@ void Model::run_dense(const LayerWeights& w, int n) {
 void Model::run_experts(const MoeWeights& w, size_t layer, int n, int32_t* ids) {
     const Geometry& g = geometry();
     const int K = (int) g.n_expert_used, latent = (int) g.latent_dim;
-    multiply_f32(w.router, routed_x_, (int) g.n_embd, (int) g.n_expert, small_, n, stream_);
+    if (n > kWindowTokens)
+        prompt_products_.f32(routed_x_, w.router, small_, n, g.n_expert, g.n_embd);
+    else
+        multiply_f32(w.router, routed_x_, (int) g.n_embd, (int) g.n_expert, small_, n, stream_);
     route_experts(small_, w.router_bias, g.expert_scale, ids, expert_weights_, n, stream_);
     const bool is_drafter = layer == g.layers.size();
     if (!is_drafter)
         kernels::count_routing(ids, n, K, K, (int) layer, stream_);
     multiply(w.latent_down, routed_x_, wide_, n);
-    kernels::quantize_q8_1_rows(wide_, n, latent, x_q8_, stream_);
+    const bool is_prompt = n > kWindowTokens && has_prompt_experts_[layer];
+    if (is_prompt)
+        kernels::f32_to_f16_bulk(wide_, x_f16_, (int64_t) n * latent, stream_);
+    else
+        kernels::quantize_q8_1_rows(wide_, n, latent, x_q8_, stream_);
     const bool lacks_some = lacks_experts_[layer], needs_cpu = lacks_some && !is_drafter && cpu_experts_;
     if (needs_cpu)
         cpu_experts_->publish((int) layer, wide_, ids, expert_weights_, on_gpu_ + layer * (size_t) g.n_expert, n,
                               stream_);
-    for (int t = 0; t < n; t += kGroupedTokens) {
-        const int rows = std::min(kGroupedTokens, n - t), entries = rows * K;
+    const int most = is_prompt ? kPromptGroupedTokens : kGroupedTokens;
+    for (int t = 0; t < n; t += most) {
+        const int rows = std::min(most, n - t), entries = rows * K;
         if (lacks_some)   // (the entries the GPU leaves out write no row)
             core::gpu_memset_async(expert_out_, 0, (size_t) entries * (size_t) latent * sizeof(float), stream_);
-        group_experts(ids + (size_t) t * K, entries, K, addresses_ + layer * (size_t) g.n_expert, (int) g.n_expert,
-                      groups_, stream_);
-        kernels::native_expert_grouped(w.expert, groups_.expert, groups_.start, groups_.count, groups_.entry,
-                                       groups_.token, std::min((int64_t) entries, g.n_expert), entries,
-                                       x_q8_ + (size_t) t * (size_t) latent / 32 * kQ81Block, expert_scratch_,
-                                       expert_out_, stream_);
+        kernels::group_experts(ids + (size_t) t * K, entries, K, addresses_ + layer * (size_t) g.n_expert,
+                               (int) g.n_expert, groups_, stream_);
+        if (is_prompt)
+            prefill::run_relu_experts(w.expert, groups_, entries, (int) g.n_expert, x_f16_ + (size_t) t * latent,
+                                      expert_inner_, expert_out_, stream_);
+        else
+            kernels::native_expert_grouped(w.expert, groups_.expert, groups_.start, groups_.count, groups_.entry,
+                                           groups_.token, std::min((int64_t) entries, g.n_expert), entries,
+                                           x_q8_ + (size_t) t * (size_t) latent / 32 * kQ81Block, expert_scratch_,
+                                           expert_out_, stream_);
         kernels::native_moe_combine_multi(expert_out_, expert_weights_ + (size_t) t * K, nullptr,
                                           mixed_ + (size_t) t * (size_t) latent, latent, K, rows, stream_);
     }
@@ -300,6 +332,12 @@ const float* Model::compute_logits(int token, int n) {
 }
 
 void Model::multiply(const Matrix& m, const float* x, float* y, int n) {
+    if (n > kWindowTokens) {
+        if (x)
+            kernels::f32_to_f16_bulk(x, x_f16_, (int64_t) n * m.n_in, stream_);
+        prompt_products_.native(x_f16_, m.type, m.rows, y, n, m.n_out, m.n_in);
+        return;
+    }
     if (x)
         kernels::quantize_q8_1_rows(x, n, m.n_in, x_q8_, stream_);
     kernels::iq_mmvq(m.type, m.rows, x_q8_, y, m.n_in, m.n_out, n, stream_);

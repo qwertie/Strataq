@@ -13,6 +13,7 @@
 #include "strata/common/settings_list.hpp"
 #include "strata/common/state/conversation_block_tables.hpp"
 #include "strata/common/state/restore_points.hpp"
+#include "strata/core/gpu_defaults.hpp"
 #include "strata/models/common/adapt_decay.hpp"
 #include "strata/models/nemochonk/model.hpp"
 
@@ -740,6 +741,7 @@ int run_paged_engine(int argc, char** argv) {
     if (const std::string why = serve::get_step_settings_problem(settings.step, kWindowTokens); !why.empty())
         return fail(why, 2);
     serve::set_paged_runtime_env(settings, false);
+    core::apply_gpu_defaults();
 
     std::string err;
     serve::get_protocol().start_status("Reading the model's weights");

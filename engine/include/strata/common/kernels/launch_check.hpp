@@ -1,4 +1,4 @@
-// src/models/nemochonk/kernels/cuda/launch_check.hpp - how these kernels' launchers stop on a caller's or a GPU error.
+// include/strata/common/kernels/launch_check.hpp - how the kernels' launchers stop on a caller's or a GPU error.
 #pragma once
 
 #include <cuda_runtime.h>
@@ -6,7 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 
-namespace strata::nemochonk {
+namespace strata::kernels {
 
 inline void check_arguments(bool ok, const char* launcher) {
     if (ok)
@@ -23,4 +23,4 @@ inline void check_launch(const char* launcher) {
     std::exit(1);
 }
 
-}  // namespace strata::nemochonk
+}  // namespace strata::kernels

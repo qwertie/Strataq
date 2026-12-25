@@ -5,9 +5,6 @@
 #include "strata/base/settings.hpp"
 #include "strata/common/kernels/prefill/gemm.hpp"
 #include "strata/common/kernels/dequant_bf16.hpp"
-#if defined(STRATA_PREFILL_MMQ) && defined(__HIPCC__)
-#include "strata/common/kernels/prefill/moe_mmq.hpp"
-#endif
 
 #ifdef STRATA_USE_HIP
 #include "strata/common/kernels/prefill/wmma_gemm.h"
@@ -1008,6 +1005,14 @@ void Gemm::f16_inplace(const uint16_t* X, const uint16_t* W, float* Y, int64_t T
 #else
     (void) X; (void) W; (void) Y; (void) T; (void) N; (void) K; (void) ldy;
 #endif
+}
+
+void Gemm::f32(const float* X, const float* W, float* Y, int64_t T, int64_t N, int64_t K) {
+    const strata::core::OnDevice on(device_);
+    const float one = 1.0f, zero = 0.0f;
+    ck(cublasSgemm((cublasHandle_t) handle_, CUBLAS_OP_T, CUBLAS_OP_N, (int) N, (int) T, (int) K, &one, W, (int) K, X,
+                   (int) K, &zero, Y, (int) N), "cublasSgemm");
+    STRATA_ABSORB_HIPBLAS_STICKY("cublasSgemm");
 }
 
 void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float* Y, int64_t T, int64_t N, int64_t K,

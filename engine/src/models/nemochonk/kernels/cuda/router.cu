@@ -1,7 +1,7 @@
 // src/models/nemochonk/kernels/cuda/router.cu - see include/strata/models/nemochonk/kernels/router.hpp.
 #include "strata/models/nemochonk/kernels/router.hpp"
-#include "launch_check.hpp"
 
+#include "strata/common/kernels/launch_check.hpp"
 #include "strata/models/common/kernels/top_expert.cuh"
 #include "strata/models/nemochonk/geometry.hpp"
 
@@ -12,6 +12,7 @@
 namespace strata::nemochonk {
 namespace {
 
+using kernels::check_arguments, kernels::check_launch;
 constexpr int kExperts = 512, kPicks = 10, kTokensPerBlock = 8;
 constexpr float kLeastSum = 6.103515625e-5f;   // llama.cpp's guard against a division by zero
 static_assert(Geometry{}.n_expert == kExperts && Geometry{}.n_expert_used == kPicks);

@@ -2,6 +2,8 @@
 // time, a prompt's piece or a window of a few tokens of which some may be guesses.
 #pragma once
 
+#include "strata/common/kernels/expert_groups.hpp"
+#include "strata/common/kernels/prefill/gemm.hpp"
 #include "strata/models/nemochonk/cpu_experts.hpp"
 #include "strata/models/nemochonk/kernels/attention.hpp"
 #include "strata/models/nemochonk/kernels/feed_forward.hpp"
@@ -55,7 +57,8 @@ public:
 
     /// Runs `tokens`, the conversation's tokens `first` .. `first + n - 1`, and stores their K/V cells.  With `keep`
     /// the recurrent state moves past them; otherwise it stays until keep_tokens, and the tokens take the places
-    /// `row` .. `row + n - 1` of the step's kWindowTokens.
+    /// `row` .. `row + n - 1` of the step's kWindowTokens.  More tokens than those take kernels made for prompts, which
+    /// round differently.
     void run(const ConversationState& c, const int32_t* tokens, int n, int64_t first, bool keep, int row = 0);
     /// Moves the recurrent state past the first `n` tokens of the run that took the places from `row` on.
     void keep_tokens(const ConversationState& c, int n, int row = 0);
@@ -122,6 +125,7 @@ private:
     template <class T> bool add_buffer(T*& p, size_t count);
 
     Weights weights_;
+    prefill::Gemm prompt_products_;
     void* stream_ = nullptr;
     int max_tokens_ = 0;
     std::vector<void*> buffers_;
@@ -137,17 +141,20 @@ private:
     float *streams_ = nullptr, *x_ = nullptr, *routed_x_ = nullptr, *update_ = nullptr;
     float *wide_ = nullptr, *mixed_ = nullptr;   ///< inner values of a layer
     float *small_ = nullptr;                     ///< the attention's K, V and index key; the routed layers' logits
-    uint8_t* x_q8_ = nullptr;                    ///< the last product's input as q8_1 blocks
+    uint8_t* x_q8_ = nullptr;                    ///< the last product's input as q8_1 blocks, or
+    uint16_t* x_f16_ = nullptr;                  ///< as FP16, for a prompt's piece
     GdpInputs prompt_inputs_;                    ///< of the layer that runs, with `keep`
     std::vector<GdpInputs> window_inputs_;       ///< per layer, [kWindowTokens][..]
     int32_t *cells_ = nullptr, *expert_ids_ = nullptr;
     int32_t* window_routes_ = nullptr;           ///< copy_window_routes' ids on the GPU
     float *expert_weights_ = nullptr, *expert_out_ = nullptr, *logits_ = nullptr;
     void *find_scratch_ = nullptr, *attend_scratch_ = nullptr, *expert_scratch_ = nullptr;
-    ExpertGroups groups_;
+    uint16_t* expert_inner_ = nullptr;           ///< run_relu_experts' inner values
+    kernels::ExpertGroups groups_;
     unsigned long long* addresses_ = nullptr;    ///< [layers + 1][n_expert]
     int32_t* on_gpu_ = nullptr;                  ///< [layers + 1][n_expert]: 0 where `addresses_` has one, else -1
     std::vector<bool> lacks_experts_;            ///< per layer: an expert has no address
+    std::vector<bool> has_prompt_experts_;       ///< per layer: prefill::run_relu_experts takes its experts
     CpuExperts* cpu_experts_ = nullptr;
 
     // the drafter's

@@ -1,9 +1,9 @@
 // src/models/nemochonk/kernels/cuda/attention.cu - see include/strata/models/nemochonk/kernels/attention.hpp.
 #include "strata/models/nemochonk/kernels/attention.hpp"
 #include "block_sum.cuh"
-#include "launch_check.hpp"
 
 #include "strata/common/kernels/f16_bits.hpp"
+#include "strata/common/kernels/launch_check.hpp"
 #include "strata/models/common/kernels/index_search.cuh"
 
 #include <cuda_runtime.h>
@@ -14,6 +14,7 @@
 namespace strata::nemochonk {
 namespace {
 
+using kernels::check_arguments, kernels::check_launch;
 using kernels::f16_from_f32;
 using models::KvRows;
 

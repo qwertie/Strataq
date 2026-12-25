@@ -28,6 +28,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   # reference is the whole point - a kernel checked against another copy of itself proves nothing.
   add_library(strata_kernels STATIC
                           src/common/kernels/cuda/router_top10.cu
+                          src/common/kernels/cuda/expert_groups.cu
                           src/common/kernels/cuda/top_prob.cu
                           src/common/kernels/cuda/quantize_act.cu
                           src/common/kernels/cuda/quantize_weights.cu
@@ -210,7 +211,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     src/base/platform/piece_reads.cpp
     src/common/state/conversation_block_tables.cpp
     src/core/expert_source.cpp src/core/remote_experts.cpp src/core/expert_cache.cpp
-    src/core/peer_experts.cpp src/core/arch_defaults.cpp src/core/nv_defaults.cpp
+    src/core/peer_experts.cpp src/core/arch_defaults.cpp src/core/nv_defaults.cpp src/core/gpu_defaults.cpp
     src/models/qwen38/layer.cpp src/models/qwen38/residual.cpp src/models/qwen38/session.cpp
     src/models/qwen38/native_head.cpp
     src/models/qwen38/native_dense.cpp src/models/qwen38/verify.cpp src/models/qwen38/mtp.cpp
@@ -322,33 +323,37 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     set_tests_properties(conversation_validation_test PROPERTIES ENVIRONMENT "CUDA_VISIBLE_DEVICES=-1" TIMEOUT 120)
   endif()
 
-  # plan v0.3 P5: batched prompt processing (tensor-core GEMMs through cuBLAS).
-  add_library(strata_prefill STATIC src/common/kernels/prefill/gemm.cu src/models/qwen38/prefill/kernels.cu
-                                    src/models/qwen38/prefill/gdn_kernels.cu
-                                    src/models/qwen38/prefill/prefill.cpp src/models/qwen38/prefill/prefill_run.cpp
-                                    src/models/qwen38/prefill/prefill_layer_major.cpp
-                                    src/models/qwen38/prefill/prefill_stages.cpp)
+  # plan v0.3 P5: batched prompt processing (tensor-core GEMMs through cuBLAS): the products, for any model
+  add_library(strata_gemm STATIC src/common/kernels/prefill/gemm.cu src/common/kernels/prefill/moe_f16_relu.cu)
   if(STRATA_ENABLE_HIP)
     # #313: the RDNA3 WMMA GEMMs include hip_runtime.h: AMD builds only (a CUDA build never sees this file)
-    target_sources(strata_prefill PRIVATE src/common/kernels/prefill/wmma_gemm.cu)
+    target_sources(strata_gemm PRIVATE src/common/kernels/prefill/wmma_gemm.cu)
   endif()
-  target_include_directories(strata_prefill PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${_strata_gpu_include_directories})
-  target_link_libraries(strata_prefill PUBLIC strata_engine ${_strata_gpu_blas_target} ${_strata_gpu_runtime_target})
+  target_include_directories(strata_gemm PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${_strata_gpu_include_directories})
+  target_link_libraries(strata_gemm PUBLIC strata_kernels strata_core ${_strata_gpu_blas_target}
+                        ${_strata_gpu_runtime_target})
   if(STRATA_ENABLE_HIP AND STRATA_HIPBLASLT_AVAILABLE)
-    target_compile_definitions(strata_prefill PRIVATE STRATA_HIPBLASLT_AVAILABLE=1)
-    target_link_libraries(strata_prefill PRIVATE roc::hipblaslt)
+    target_compile_definitions(strata_gemm PRIVATE STRATA_HIPBLASLT_AVAILABLE=1)
+    target_link_libraries(strata_gemm PRIVATE roc::hipblaslt)
 
     add_executable(tune_hipblaslt tools/hip/tune_hipblaslt.cpp)
     target_link_libraries(tune_hipblaslt PRIVATE hip::host roc::hipblas roc::hipblaslt)
   endif()
   if(STRATA_ENABLE_HIP AND STRATA_ROCBLAS_AVAILABLE)
     # the prompt path's rocBLAS solution table (STRATA_ROCBLAS_TUNING; tools/hip/tune_rocblas makes one)
-    target_compile_definitions(strata_prefill PRIVATE STRATA_ROCBLAS_AVAILABLE=1)
-    target_link_libraries(strata_prefill PRIVATE roc::rocblas)
+    target_compile_definitions(strata_gemm PRIVATE STRATA_ROCBLAS_AVAILABLE=1)
+    target_link_libraries(strata_gemm PRIVATE roc::rocblas)
 
     add_executable(tune_rocblas tools/hip/tune_rocblas.cpp)
     target_link_libraries(tune_rocblas PRIVATE hip::host roc::rocblas)
   endif()
+  # Qwen's prompt path
+  add_library(strata_prefill STATIC src/models/qwen38/prefill/kernels.cu
+                                    src/models/qwen38/prefill/gdn_kernels.cu
+                                    src/models/qwen38/prefill/prefill.cpp src/models/qwen38/prefill/prefill_run.cpp
+                                    src/models/qwen38/prefill/prefill_layer_major.cpp
+                                    src/models/qwen38/prefill/prefill_stages.cpp)
+  target_link_libraries(strata_prefill PUBLIC strata_gemm strata_engine)
 
   # The list of settings: the engines take them from the command line and warn about ones no Strata program reads
   add_library(strata_settings_list STATIC src/common/settings_list.cpp)
@@ -405,7 +410,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
               src/models/nemochonk/model.cpp src/models/nemochonk/paged_model.cpp src/models/nemochonk/weights.cpp)
   target_include_directories(strata_nemochonk PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(strata_nemochonk PUBLIC strata_nemochonk_kernels strata_relu_expert_cpu strata_engine
-                        strata_paged ${_strata_gpu_runtime_target})
+                        strata_gemm strata_paged ${_strata_gpu_runtime_target})
   add_executable(strata-nemochonk src/program/nemochonk_main.cpp)
   strata_utf8_manifest(strata-nemochonk)
   target_link_libraries(strata-nemochonk PRIVATE strata_nemochonk)
@@ -1060,8 +1065,13 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   # experts without a gate matrix (Mistral 5 NemoChonk's) against the same expert made of single products
   add_executable(relu_expert_parity src/common/kernels/relu_expert_parity.cpp)
   target_include_directories(relu_expert_parity PRIVATE ${_strata_gpu_include_directories})
-  target_link_libraries(relu_expert_parity PRIVATE strata_kernels strata_relu_expert_cpu ${_strata_gpu_runtime_target})
+  target_link_libraries(relu_expert_parity PRIVATE strata_gemm strata_relu_expert_cpu ${_strata_gpu_runtime_target})
   add_test(NAME relu_expert_parity COMMAND relu_expert_parity)
+  # the entries of a routed layer sorted by expert against a stable sort
+  add_executable(expert_groups_parity src/common/kernels/expert_groups_parity.cpp)
+  target_include_directories(expert_groups_parity PRIVATE ${_strata_gpu_include_directories})
+  target_link_libraries(expert_groups_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
+  add_test(NAME expert_groups_parity COMMAND expert_groups_parity)
   # 16-bit weights converted to 8-bit as a model loads, against ggml's own conversion
   add_executable(quantize_weights_parity src/common/kernels/quantize_weights_parity.cpp)
   target_include_directories(quantize_weights_parity PRIVATE ${_strata_gpu_include_directories})

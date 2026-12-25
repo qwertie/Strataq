@@ -13,6 +13,7 @@
 // llama.cpp does not do: up to 1.3e-2 a layer (600 tokens).
 #include "../gpu_test.hpp"
 #include "strata/common/experts/expert_files.hpp"
+#include "strata/core/gpu_defaults.hpp"
 #include "strata/models/nemochonk/model.hpp"
 
 #include <algorithm>
@@ -161,7 +162,8 @@ public:
         return scores;
     }
 
-    void compare_scores(const Floats& got) {
+    /// Compares the scores that run() got with the reference's.
+    void compare_scores(const Floats& got, const char* which) {
         const Floats want = read_reference<float>(dir_ + "/logits.bin");
         const size_t vocab = (size_t) model_.geometry().n_vocab;
         if (got.size() != want.size()) {
@@ -175,8 +177,8 @@ public:
         for (size_t row = 0; row < got.size(); row += vocab)
             same += std::max_element(&got[row], &got[row] + vocab) - &got[row] ==
                     std::max_element(&want[row], &want[row] + vocab) - &want[row];
-        std::printf("on its own: scores differ by %.1e; %zu of %zu tokens have the same best next token\n", d.get(),
-                    same, got.size() / vocab);
+        std::printf("on its own, %s: scores differ by %.1e; %zu of %zu tokens have the same best next token\n", which,
+                    d.get(), same, got.size() / vocab);
     }
 
 private:
@@ -276,12 +278,13 @@ int main(int argc, char** argv) {
     for (int32_t id; f >> id;)
         tokens.push_back(id);
     const int step = argc > 4 ? std::atoi(argv[4]) : 512;
+    strata::core::apply_gpu_defaults();
     Comparison c(argv[1], tokens, argv[3], step);
     c.compare_layers();
-    const Floats scores = c.run((size_t) step, false);
-    c.compare_scores(scores);
+    c.compare_scores(c.run((size_t) step, false), "as a prompt");
     if (tokens.size() <= 1000) {
-        check(same_bits(c.run(1, false), scores), "one token at a time: the same bits");
+        const Floats scores = c.run(1, false);
+        c.compare_scores(scores, "a token at a time");
         check(same_bits(c.run(3, true), scores), "with guesses that are taken back: the same bits");
     }
     if (std::string err; c.has_host_copies()) {

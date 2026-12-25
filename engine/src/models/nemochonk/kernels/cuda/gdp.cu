@@ -1,7 +1,7 @@
 // src/models/nemochonk/kernels/cuda/gdp.cu - see include/strata/models/nemochonk/kernels/gdp.hpp.
 #include "strata/models/nemochonk/kernels/gdp.hpp"
-#include "launch_check.hpp"
 
+#include "strata/common/kernels/launch_check.hpp"
 #include "strata/models/common/kernels/gdn_out_gate.cuh"
 
 #include <cuda_runtime.h>
@@ -9,6 +9,7 @@
 namespace strata::nemochonk {
 namespace {
 
+using kernels::check_arguments, kernels::check_launch;
 constexpr int H = 24, K = 128, V = 64, U = (int) kGdpUpdates;
 constexpr int kKeys = H * K, kValues = kKeys + U * H * K, kChannels = kValues + U * H * V;   // offsets in a qkv row
 constexpr int kRowGroups = 4, kRows = K / kRowGroups;   // a column's 128 key rows, over four threads
