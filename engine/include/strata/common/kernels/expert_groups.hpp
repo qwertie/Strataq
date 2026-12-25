@@ -29,7 +29,8 @@ constexpr int64_t count_most_tiles(int64_t n, int64_t n_expert) {
 }
 
 /// Groups the `n` entries whose experts are `ids`, `k` a token.  `addresses`: where each of the layer's `n_expert`
-/// experts (at most 1024) is; an entry whose expert has none (0) is left out.
+/// experts (at most 1024) is; an entry whose expert has none (0) is left out.  The groups are in the order of the
+/// experts' numbers, the entries of a group in any order.
 void group_experts(const int32_t* ids, int n, int k, const unsigned long long* addresses, int n_expert,
                    const ExpertGroups& groups, void* stream);
 

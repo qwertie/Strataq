@@ -3,6 +3,7 @@
 
 #include "strata/base/gpu/runtime.hpp"
 #include "strata/common/kernels/elementwise.hpp"
+#include "strata/common/kernels/native_mmvq.hpp"
 #include "strata/common/kernels/prefill/moe_f16_relu.hpp"
 #include "strata/common/kernels/routing_stats.hpp"
 #include "strata/models/common/kernels/gdn_conv.hpp"
@@ -12,6 +13,7 @@
 
 #include <algorithm>
 #include <numeric>
+#include <utility>
 
 namespace strata::nemochonk {
 namespace {
@@ -19,8 +21,8 @@ namespace {
 constexpr float kConvEps = 1e-6f;   // of the L2 norm after the convolution (llama.cpp fixes it too)
 constexpr size_t kQ81Block = 36;    // bytes of 32 activations
 constexpr int kGroupedTokens = 128; // whose experts native_expert_grouped computes in one launch
-constexpr int kPromptGroupedTokens = 1024;   // run_relu_experts: more of them share an expert's weights
-constexpr int64_t kPromptScratch = 32 << 20; // weights that a prompt's product unpacks at once
+constexpr int kPromptGroupedTokens = 4096;   // run_relu_experts: more of them share an expert's weights
+constexpr int kPadding = 64;   // weights after each row that the prompt's product unpacks (Gemm::native)
 
 }  // namespace
 
@@ -97,7 +99,11 @@ bool Model::load(const std::string& path, const std::string& drafter, int max_to
     window_inputs_.resize(g.layers.size());
     for (size_t l = 0; ok && l < g.layers.size(); ++l)
         ok = g.layers[l].mixer != Mixer::Gdp || add_inputs(window_inputs_[l], kWindowTokens);
-    if (ok && !prompt_products_.init(stream_, kPromptScratch, err))
+    int64_t largest = 0;   // matrix that a prompt's product unpacks
+    for (const LayerWeights& l : weights_.layers())
+        for (const Matrix& m : {l.gdp.qkv, l.gdp.out, l.mqa.q, l.mqa.out, l.ff_up, l.ff_down, l.moe.latent_up})
+            largest = std::max(largest, (int64_t) m.n_out * (m.n_in + kPadding));
+    if (ok && !prompt_products_.init(stream_, largest, err))
         return false;
     std::vector<int32_t> ids(T);
     std::iota(ids.begin(), ids.end(), 0);
@@ -107,6 +113,7 @@ bool Model::load(const std::string& path, const std::string& drafter, int max_to
         err = "the GPU has no room for the working buffers of " + std::to_string(T) + " tokens";
         return false;
     }
+    prepare_prompt_products();
     return true;
 }
 
@@ -117,6 +124,24 @@ template <class T> bool Model::add_buffer(T*& p, size_t count) {
     buffers_.push_back(p);
     buffer_bytes_ += count * sizeof(T);
     return true;
+}
+
+void Model::prepare_prompt_products() {
+    const Geometry& g = geometry();
+    bool has_gdp = false, has_mqa = false, has_moe = false;
+    for (size_t l = 0; l < g.layers.size(); ++l) {
+        const LayerWeights& w = weights_.layers()[l];
+        if (g.layers[l].mixer == Mixer::Gdp && !std::exchange(has_gdp, true)) {
+            multiply(w.gdp.alpha, x_, wide_, max_tokens_);
+            multiply(w.gdp.beta, x_, wide_, max_tokens_);
+        }
+        if (g.layers[l].mixer == Mixer::Mqa && !std::exchange(has_mqa, true)) {
+            multiply(w.mqa.k, x_, wide_, max_tokens_);
+            multiply(w.mqa.index_k, x_, wide_, max_tokens_);
+        }
+        if (g.layers[l].ff == FeedForward::Moe && !std::exchange(has_moe, true))
+            prompt_products_.f32(x_, w.moe.router, wide_, max_tokens_, g.n_expert, g.n_embd);
+    }
 }
 
 bool Model::set_expert_addresses(const std::vector<const uint8_t*>& at, std::string& err) {
@@ -340,7 +365,9 @@ void Model::multiply(const Matrix& m, const float* x, float* y, int n) {
     }
     if (x)
         kernels::quantize_q8_1_rows(x, n, m.n_in, x_q8_, stream_);
-    kernels::iq_mmvq(m.type, m.rows, x_q8_, y, m.n_in, m.n_out, n, stream_);
+    // (native_mmvq reads a row once for all tokens; it lacks a few of iq_mmvq's types)
+    const auto product = kernels::native_mmvq_supported(m.type) ? kernels::native_mmvq : kernels::iq_mmvq;
+    product(m.type, m.rows, x_q8_, y, m.n_in, m.n_out, n, stream_);
 }
 
 bool Model::wait() const { return core::gpu_stream_synchronize(stream_); }

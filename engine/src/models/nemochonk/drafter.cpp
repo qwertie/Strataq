@@ -8,6 +8,8 @@
 #include "strata/common/kernels/sampler.hpp"
 #include "strata/common/kernels/top_prob.hpp"
 
+#include <algorithm>
+
 namespace strata::nemochonk {
 
 void Model::note_tokens(const ConversationState& c, const int32_t* tokens, int n, int64_t first, int row) {
@@ -23,13 +25,15 @@ void Model::note_tokens(const ConversationState& c, const int32_t* tokens, int n
     copy_rows(c.last_hidden, hidden_ + (size_t) n * N, 1);
 }
 
-int Model::draft(const ConversationState& c, int32_t token, int64_t first, int n, int32_t* out,
+int Model::draft(const ConversationState& c, int32_t token, int64_t first, int n, int vocabulary, int32_t* out,
                  const std::function<bool(int, float)>& keep, std::vector<int32_t>& experts) {
     const DrafterWeights& w = *weights_.drafter();
     const Geometry& g = geometry();
     const size_t K = (size_t) g.n_expert_used;
     kernels::SamplerParams best;
     best.greedy = true;
+    Matrix head = weights_.head();
+    head.n_out = std::min(head.n_out, vocabulary);
     copy_rows(hidden_, c.last_hidden, 1);
     int count = 0, ran = 0;
     while (count < n) {
@@ -47,9 +51,9 @@ int Model::draft(const ConversationState& c, int32_t token, int64_t first, int n
         kernels::add_inplace(joined_, update_, g.n_embd, stream_);
         normalize(joined_, w.out_norm, 1);
         copy_rows(hidden_, joined_, 1);     // which the next guess follows
-        multiply(weights_.head(), joined_, logits_, 1);
-        kernels::sample_tokens(logits_, 1, (int) g.n_vocab, nullptr, 0, best, &guess_->token, stream_);
-        kernels::row_top_prob(logits_, 1, (int) g.n_vocab, &guess_->token, &guess_->probability, stream_);
+        multiply(head, joined_, logits_, 1);
+        kernels::sample_tokens(logits_, 1, head.n_out, nullptr, 0, best, &guess_->token, stream_);
+        kernels::row_top_prob(logits_, 1, head.n_out, &guess_->token, &guess_->probability, stream_);
         Guess guess;
         if (!wait() || !core::gpu_copy(&guess, guess_, sizeof guess))
             return -1;

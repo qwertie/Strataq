@@ -73,10 +73,10 @@ public:
     /// Lets the drafter read `tokens`, the conversation's tokens `first` .. `first + n - 1`: those of the last run,
     /// when it had `keep` and more than kWindowTokens or when they are the first of the windows' places from `row` on.
     void note_tokens(const ConversationState& c, const int32_t* tokens, int n, int64_t first, int row = 0);
-    /// Guesses up to `n` tokens after `token`, which follows the last one noted and is at `first`, into `out`.  Stops
-    /// after guess i when `keep(i, its probability)` is false, leaving that one out.  Gets how many, or -1 when the GPU
-    /// failed.  `experts` gets the experts of the drafter that the guesses used.
-    int draft(const ConversationState& c, int32_t token, int64_t first, int n, int32_t* out,
+    /// Guesses up to `n` tokens after `token`, which follows the last one noted and is at `first`, into `out`: the best
+    /// of the tokens below `vocabulary`.  Stops after guess i when `keep(i, its probability)` is false, leaving that
+    /// one out.  Gets how many, or -1 when the GPU failed.  `experts` gets the drafter's experts that the guesses used.
+    int draft(const ConversationState& c, int32_t token, int64_t first, int n, int vocabulary, int32_t* out,
               const std::function<bool(int, float)>& keep, std::vector<int32_t>& experts);
 
     /// Waits for the queued work.
@@ -123,6 +123,9 @@ private:
     void write_next(const ResidualWeights& w) { pending_ = {w.mix, w.write, update_}; }
 
     template <class T> bool add_buffer(T*& p, size_t count);
+    /// Makes the GPU maker's library load its kernels for a prompt's small products, which takes it 0.2 s at the first
+    /// ones on Strix Halo.
+    void prepare_prompt_products();
 
     Weights weights_;
     prefill::Gemm prompt_products_;

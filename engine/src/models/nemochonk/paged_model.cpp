@@ -1,6 +1,7 @@
 // src/models/nemochonk/paged_model.cpp - see include/strata/models/nemochonk/paged_model.hpp.
 #include "strata/models/nemochonk/paged_model.hpp"
 
+#include "strata/base/gpu/device.hpp"
 #include "strata/base/gpu/on_device.hpp"
 #include "strata/base/gpu/runtime.hpp"
 #include "strata/base/platform/os.hpp"
@@ -18,6 +19,7 @@
 #include "strata/models/nemochonk/model.hpp"
 
 #include <algorithm>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -43,7 +45,7 @@ struct ProgramOptions {
     std::string model;
     std::string drafter;           ///< --mtp: the drafter's GGUF file; empty: none
     int64_t context = 32768;       ///< --max-context
-    int prompt_tokens = 512;       ///< --prefill-chunk: the tokens of a prompt that the GPU reads at a time
+    int prompt_tokens = 0;         ///< --prefill-chunk: the tokens of a prompt that the GPU reads at a time; 0: auto
     std::vector<int64_t> end_tokens{2};   ///< --eos-ids
     int batch = 0;                 ///< --batch
     int64_t gpu_experts = -1;      ///< --expert-cache: the most experts in the GPU's pool; -1: as many as fit
@@ -97,6 +99,26 @@ struct RestorePoint {
     std::vector<uint8_t> state;
 };
 
+/// Which part of the vocabulary a conversation uses, so that the drafter scores no more than that: scoring all of it
+/// takes more than half of a guess's time.  The first 65536 tokens are the common ones: 92 to 94% of the tokens of this
+/// repository's documents and code, 86 to 89% of German, Spanish and French texts, 79% of Russian and Chinese ones and
+/// 64% of Japanese ones.
+class TokenCensus {
+public:
+    void count(const std::vector<int32_t>& tokens) {
+        for (int32_t token : tokens)
+            rare_share_ += ((float) (token >= kCommonTokens) - rare_share_) / kMemory;
+    }
+    /// Gets below which token the drafter should look for its guess.
+    int get_vocabulary() const { return rare_share_ < kMostRare ? kCommonTokens : INT_MAX; }
+
+private:
+    static constexpr int kCommonTokens = 65536;
+    static constexpr float kMemory = 100.0f;    ///< tokens that count for about two thirds of the share
+    static constexpr float kMostRare = 0.15f;
+    float rare_share_ = 0;
+};
+
 /// A conversation's state: its regions in the GPU's pool and its restore points.
 struct Part final : serve::PagedPart {
     const Model& model;
@@ -109,6 +131,7 @@ struct Part final : serve::PagedPart {
     std::vector<RestorePoint> points;
     uint64_t clock = 0;                  ///< of the points' uses
     kernels::SamplerParams sampling;     ///< of its request
+    TokenCensus census;
 
     Part(const Model& m, const ConversationRegions& r, int dev, int64_t max_tokens)
         : model(m), regions(r), device(dev), context(max_tokens) {}
@@ -226,6 +249,9 @@ public:
         facts.end_tokens = o.end_tokens;
         facts.kv_quantization = "fp16";
         facts.draft_rule = {kernels::DraftRule::Exact};
+        // Checking a guess takes a sixth of a step's time and making it a tenth.  Strix Halo wrote 36.5 tokens a second
+        // with this limit and up to three guesses, 34.1 without a limit and 29.2 without guesses.
+        facts.draft_limits.confidence = facts.draft_limits.cumulative = 0.2f;
         facts.restore_points = core::get_restore_point_cap(regions_.recurrent_bytes, kMaxRestorePoints);
         for (const LayerWeights& w : m_.weights().layers())
             facts.expert_bytes.push_back(w.moe.expert.bytes);
@@ -439,8 +465,10 @@ bool PagedNemoChonk::read_prompt(const PagedParts& parts, const std::vector<int6
         const int64_t at = from + took, now = std::min<int64_t>(n - took, o_.prompt_tokens);
         const std::vector<int32_t> tokens(ids.begin() + at, ids.begin() + at + now);
         m_.run(p.state, tokens.data(), (int) now, at, true);
-        if (facts.has_drafter)   // (also while it is off, so that it can guess once it is on)
+        if (facts.has_drafter) {   // (also while it is off, so that it can guess once it is on)
             m_.note_tokens(p.state, tokens.data(), (int) now, at);
+            p.census.count(tokens);
+        }
         if (!m_.wait()) {
             err = "the GPU failed while it read the prompt";
             return false;
@@ -537,6 +565,7 @@ bool PagedNemoChonk::keep_rows(const std::vector<spec::StepRow>& rows, const std
             for (size_t r = first; r < first + (size_t) n; ++r)
                 tokens.push_back(rows[r].token);
             m_.note_tokens(p.state, tokens.data(), n, rows[first].pos, (int) first);
+            p.census.count(tokens);
         }
         if (end == first + 1)   // (run_rows kept it)
             return true;
@@ -551,7 +580,8 @@ int PagedNemoChonk::propose(serve::PagedPart& last, int, int32_t token, int64_t 
     if (n <= 0)
         return 0;
     std::vector<int32_t> experts;
-    const int got = m_.draft(static_cast<Part&>(last).state, token, pos, std::min(n, kWindowTokens - 1), out,
+    const Part& p = static_cast<Part&>(last);
+    const int got = m_.draft(p.state, token, pos, std::min(n, kWindowTokens - 1), p.census.get_vocabulary(), out,
                              [&](int i, float probability) {
                                  if (draft && draft->probs)
                                      draft->probs[i] = probability;
@@ -660,7 +690,7 @@ int read_options(int argc, char** argv, ProgramOptions& o) {
         else if (a == "--max-context")
             o.context = std::atoll(v.c_str());
         else if (a == "--prefill-chunk")
-            o.prompt_tokens = std::clamp(std::atoi(v.c_str()), kWindowTokens, 4096);
+            o.prompt_tokens = v == "auto" ? 0 : std::clamp(std::atoi(v.c_str()), kWindowTokens, 4096);
         else if (a == "--batch")
             o.batch = std::max(0, std::atoi(v.c_str()));
         else if (a == "--expert-cache")
@@ -688,6 +718,12 @@ int read_options(int argc, char** argv, ProgramOptions& o) {
         return -1;
     std::fprintf(stderr, "error: %s: --model FILE.gguf is needed, and a --max-context above 0\n", kProgram.c_str());
     return 2;
+}
+
+/// Gets how many tokens of a prompt to read at a time.  Each takes half a megabyte of working buffers.
+int choose_prompt_tokens() {
+    constexpr uint64_t kLargeGpu = 15ull << 30;
+    return core::device_info(0).total_bytes >= kLargeGpu ? 2048 : 512;
 }
 
 /// Opens the GPU's page pool for the conversations and the experts of `model`'s ranking.
@@ -742,6 +778,8 @@ int run_paged_engine(int argc, char** argv) {
         return fail(why, 2);
     serve::set_paged_runtime_env(settings, false);
     core::apply_gpu_defaults();
+    if (o.prompt_tokens == 0)
+        o.prompt_tokens = choose_prompt_tokens();
 
     std::string err;
     serve::get_protocol().start_status("Reading the model's weights");
