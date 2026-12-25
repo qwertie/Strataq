@@ -14,6 +14,7 @@
 #include <cuda_runtime.h>
 
 #include "strata/models/common/cpu_lane.hpp"
+#include "strata/models/common/kernels/index_search.hpp"
 #include "strata/models/deepseekv41/kv_rows.hpp"
 
 namespace strata::ds4 {
@@ -116,19 +117,8 @@ void swiglu(const float* g, const float* u, int n, float lim, float* h, cudaStre
 void compress_win(const float* kv, const float* score, float* kv_state, float* score_state, int ratio, int p0, int T,
                   int d, const float* w, float eps, float* latent, cudaStream_t s, const int64_t* p0_ptr = nullptr);
 
-/// Per-query sizes, by value - or (gen > 0, a chunk of any length) made on the device from the query's position: query
-/// t at position p0 + t has nn = (p0 + t + 1) / R compressed positions and cb = min(ccap, ceil(nn / blk)) candidate
-/// blocks;  gen 1: n = nn, k = min(kcap, nn)  (the indexer's scores and their top-k)
-///          gen 2: n = nn, k = cb             (index_score over the candidates)
-///          gen 3: n = cb * blk, k = min(kcap, nn)   (the top-k of the candidates' scores)
-///          gen 4: n = ceil(nn / blk), k = kcap      (the candidate blocks' top-k)
-struct Rows {
-    int n[kWin];
-    int k[kWin];
-    int gen = 0, R = 1, kcap = 0, ccap = 0, blk = 1;
-    long long p0 = 0;
-    const int64_t* p0_ptr = nullptr;   // non-null: read p0 from device (*p0_ptr) when gen > 0
-};
+using Rows = models::QuerySizes;
+static_assert(kWin <= Rows::kMaxQueries);
 
 /// The indexer's scores, row t: out[t][i] = sum_h relu(q[t][h] . k[p]) w[t][h] for i < n (the widest query's), p = i, or
 /// with candidates p = cand[t][i / blk] * blk + i % blk for i < lim.k[t] * blk; positions >= lim.n[t] (or past the
