@@ -265,7 +265,7 @@ describe('chatWithTools', () => {
         expect(model.seen[1].messages.slice(2)).toEqual([
             { role: 'assistant', content: '',
                 tool_calls: [{ function: { name: 'fake__echo', arguments: { text: 'hi' } } }] },
-            { role: 'tool', content: 'hi' }]);
+            { role: 'tool', tool_name: 'fake__echo', content: 'hi' }]);
     });
 
     it('puts a tool\'s pictures before its text', async () => {

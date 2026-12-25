@@ -55,6 +55,15 @@ describe('findUnsupportedTypes', () => {
         expect(findUnsupportedTypes('nemochonk', experts(0, 'NVFP4', 'Q4_0'))).toEqual(['NVFP4']);
     });
 
+    it("knows the types of Muse Glimmer's engine", () => {
+        const model = (type: string) =>
+            ['attn_gate', 'ffn_gate', 'ffn_down'].map(name => tensor(`blk.0.${name}.weight`, type));
+        expect(findUnsupportedTypes('muse-glimmer', [...model('Q4_K'), tensor('output.weight', 'BF16'),
+            tensor('blk.0.post_ffw_norm.weight', 'F32')])).toEqual([]);
+        for (const type of ['MXFP4', 'F16'])
+            expect(findUnsupportedTypes('muse-glimmer', model(type))).toEqual([type]);
+    });
+
     it('limits no type of an engine without a table (DeepSeek)', () => {
         expect(findUnsupportedTypes('deepseek41', experts(0, 'IQ1_S', 'Q2_K'))).toEqual([]);
     });

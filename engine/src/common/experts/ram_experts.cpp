@@ -46,7 +46,8 @@ bool RamExperts::open(ExpertSource& files, uint64_t bytes, int ring, const State
     d2h_pending_.assign(first_page_.size(), 0);
     d2h_pending_list_.clear();
     gpu_staging_busy_ = false;
-    slot_bytes_ = (*std::max_element(blob_bytes.begin(), blob_bytes.end()) + 4095) / 4096 * 4096;
+    // (a model without experts keeps one page for the ring, and only conversations in the pool)
+    slot_bytes_ = (std::max<uint64_t>(*std::max_element(blob_bytes.begin(), blob_bytes.end()), 1) + 4095) / 4096 * 4096;
     ring_slots_ = (size_t) std::max(ring, 1);
     ring_owner_.assign(ring_slots_, -1);
     const uint64_t pool = bytes > ring_bytes() ? (bytes - ring_bytes()) / config.page_bytes * config.page_bytes : 0;
@@ -260,6 +261,8 @@ bool RamExperts::use_if_held(ExpertKey key) {
 }
 
 double RamExperts::time_ssd_reads(int round) {
+    if (n_expert_ == 0)
+        return 0.0;
     std::fill(ring_owner_.begin(), ring_owner_.end(), -1);
     Reads reads;
     uint64_t bytes = 0;

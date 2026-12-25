@@ -2,23 +2,17 @@
 // buffer, and where the files hold the routed experts, which the paged engine's pools read themselves.
 #pragma once
 
-#include "strata/common/artifact/gguf_reader.hpp"
 #include "strata/common/experts/expert_files.hpp"
 #include "strata/common/kernels/iq_kernels.hpp"
+#include "strata/models/common/dense_weights.hpp"
 #include "strata/models/nemochonk/geometry.hpp"
 
-#include <cstdint>
-#include <memory>
 #include <string>
 #include <vector>
 
 namespace strata::nemochonk {
 
-/// A matrix on the GPU: `n_out` rows of `n_in` weights of ggml type `type`.
-struct Matrix {
-    const uint8_t* rows = nullptr;
-    int type = 0, n_in = 0, n_out = 0;
-};
+using models::Matrix;
 
 /// How one half of a layer (its mixer or its feed-forward) reads the residual's streams and writes to them
 /// (kernels/residual.hpp).
@@ -62,13 +56,8 @@ struct DrafterWeights {
     LayerWeights layer;          ///< its norms and matrices; it has one stream, so nothing to read or write there
 };
 
-class Weights {
+class Weights : public models::DenseWeights {
 public:
-    Weights() = default;
-    ~Weights();
-    Weights(const Weights&) = delete;
-    Weights& operator=(const Weights&) = delete;
-
     /// Opens the model of GGUF file `path` (any of its parts) and copies its dense weights to the current GPU, BF16
     /// matrices as Q8_0 unless the setting keep-bf16 is on; those of the drafter in GGUF file `drafter` too, unless it
     /// is empty.  False (and `err`) when a weight is missing or no kernel takes it.
@@ -81,40 +70,29 @@ public:
     const float* head_read() const { return head_read_; }
     const float* head_norm() const { return head_norm_; }
     const Matrix& head() const { return head_; }
-    /// Copies the embedding rows of `tokens` to `out` as the file holds them (get_embedding_bytes each).
-    void copy_embeddings(const int32_t* tokens, int n, uint8_t* out) const;
-    size_t get_embedding_bytes() const;
-    int get_embedding_type() const { return (int) embedding_->type; }
-
-    uint64_t get_gpu_bytes() const { return gpu_bytes_; }
-    /// Tells whether matrices were converted from BF16 to Q8_0.
-    bool has_converted() const { return has_converted_; }
-    std::vector<std::string> get_file_paths() const;
     /// Gets where the routed experts of each layer are in get_file_paths, those of the drafter's layer last; a layer
     /// without experts has 0 of them.
-    std::vector<core::ExpertFileLayout> get_expert_files() const;
+    const std::vector<core::ExpertFileLayout>& get_expert_files() const { return experts_; }
 
 private:
-    struct Tensor {
-        const TensorInfo* info = nullptr;
-        const GgufFile* file = nullptr;
-        size_t file_index = 0;
-        const uint8_t* data() const { return file->tensor_data(*info); }
-    };
-    class Loader;
+    // Each gives a place to the tensors whose names start with `p`.
 
-    std::vector<std::unique_ptr<GgufFile>> files_;
+    void place_layer(size_t layer, const std::string& p);
+    void place_residual(ResidualWeights& w, const std::string& p, const std::string& half, const std::string& norm);
+    void place_gdp(GdpWeights& w, const std::string& p);
+    void place_mqa(MqaWeights& w, const std::string& p);
+    /// Places a layer's shared expert and what its routed experts need beside their own weights, whose places in the
+    /// files go to `e`.
+    void place_experts(LayerWeights& w, const std::string& p, core::ExpertFileLayout& e);
+    void place_drafter(DrafterWeights& w, const std::string& p, core::ExpertFileLayout& experts);
+
     Geometry geometry_;
     std::vector<LayerWeights> layers_;
     DrafterWeights drafter_;
-    bool has_drafter_ = false, has_converted_ = false;
+    bool has_drafter_ = false;
     const float *head_read_ = nullptr, *head_norm_ = nullptr;
     Matrix head_;
-    const TensorInfo* embedding_ = nullptr;
-    const uint8_t* embedding_rows_ = nullptr;
     std::vector<core::ExpertFileLayout> experts_;
-    void* memory_ = nullptr;
-    uint64_t gpu_bytes_ = 0;
 };
 
 }  // namespace strata::nemochonk

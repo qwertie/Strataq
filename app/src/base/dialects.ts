@@ -34,6 +34,7 @@ export interface OpenAIMessage {
     reasoning_content?: string;
     tool_calls?: { id?: string; type?: string; function: { name: string; arguments?: unknown } }[];
     tool_call_id?: string;
+    name?: string;
 }
 
 /** Sampling settings shared by the dialects (OpenAI names). */

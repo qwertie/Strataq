@@ -387,6 +387,11 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   strata_utf8_manifest(strata-qwen4)
   target_link_libraries(strata-qwen4 PRIVATE strata_qwen38 ${_strata_gpu_runtime_target})
 
+  # what the engines for one GPU share (models/common): the weights that every token uses, and drawing tokens
+  add_library(strata_one_gpu STATIC src/models/common/dense_weights.cpp src/models/common/row_sampler.cpp)
+  target_include_directories(strata_one_gpu PRIVATE ${_strata_gpu_include_directories})
+  target_link_libraries(strata_one_gpu PUBLIC strata_engine strata_paged ${_strata_gpu_runtime_target})
+
   # routed experts without a gate matrix on the CPU
   add_library(strata_relu_expert_cpu STATIC src/common/kernels/cpu/relu_expert.cpp)
   target_link_libraries(strata_relu_expert_cpu PUBLIC strata_kernels_cpu strata_mxfp4_rows)
@@ -409,8 +414,8 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   add_library(strata_nemochonk STATIC src/models/nemochonk/cpu_experts.cpp src/models/nemochonk/drafter.cpp
               src/models/nemochonk/model.cpp src/models/nemochonk/paged_model.cpp src/models/nemochonk/weights.cpp)
   target_include_directories(strata_nemochonk PRIVATE ${_strata_gpu_include_directories})
-  target_link_libraries(strata_nemochonk PUBLIC strata_nemochonk_kernels strata_relu_expert_cpu strata_engine
-                        strata_gemm strata_paged ${_strata_gpu_runtime_target})
+  target_link_libraries(strata_nemochonk PUBLIC strata_nemochonk_kernels strata_relu_expert_cpu strata_one_gpu
+                        strata_gemm)
   add_executable(strata-nemochonk src/program/nemochonk_main.cpp)
   strata_utf8_manifest(strata-nemochonk)
   target_link_libraries(strata-nemochonk PRIVATE strata_nemochonk)
@@ -419,6 +424,28 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     add_executable(nemochonk_layer_compare tests/nemochonk/layer_compare.cpp)
     target_include_directories(nemochonk_layer_compare PRIVATE ${_strata_gpu_include_directories})
     target_link_libraries(nemochonk_layer_compare PRIVATE strata_nemochonk ${_strata_gpu_runtime_target})
+  endif()
+
+  # Muse Glimmer (src/models/glimmer), whose engine is strata-glimmer: its own kernels
+  add_library(strata_glimmer_kernels STATIC src/models/glimmer/kernels/cuda/layer.cu)
+  target_include_directories(strata_glimmer_kernels PRIVATE ${_strata_gpu_include_directories})
+  target_link_libraries(strata_glimmer_kernels PUBLIC strata_core strata_artifact)
+  add_library(strata_glimmer STATIC src/models/glimmer/model.cpp src/models/glimmer/paged_model.cpp)
+  target_include_directories(strata_glimmer PRIVATE ${_strata_gpu_include_directories})
+  target_link_libraries(strata_glimmer PUBLIC strata_glimmer_kernels strata_one_gpu strata_gemm)
+  add_executable(strata-glimmer src/program/glimmer_main.cpp)
+  strata_utf8_manifest(strata-glimmer)
+  target_link_libraries(strata-glimmer PRIVATE strata_glimmer)
+  if(STRATA_BUILD_TESTS)
+    # each kernel against its formula in double precision; needs a GPU, no model
+    add_executable(glimmer_layer_parity src/models/glimmer/kernels/layer_parity.cpp)
+    target_include_directories(glimmer_layer_parity PRIVATE ${_strata_gpu_include_directories})
+    target_link_libraries(glimmer_layer_parity PRIVATE strata_glimmer_kernels ${_strata_gpu_runtime_target})
+    add_test(NAME glimmer_layer_parity COMMAND glimmer_layer_parity)
+    # each layer against llama.cpp's values; needs a model and a reference, so no ctest
+    add_executable(glimmer_layer_compare tests/glimmer/layer_compare.cpp)
+    target_include_directories(glimmer_layer_compare PRIVATE ${_strata_gpu_include_directories})
+    target_link_libraries(glimmer_layer_compare PRIVATE strata_glimmer ${_strata_gpu_runtime_target})
   endif()
 
   # DeepSeek-V4.1-Flash (src/models/deepseekv41, from Project Maya's maya-ds4, MIT, third_party/project-maya), whose

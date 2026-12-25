@@ -68,7 +68,7 @@ export async function* chatWithTools(model: Pick<LoadedModel, 'chat'>, conversat
                 + (outcome.truncated ? ' (cut for the model)' : ''));
             yield { kind: 'tool', activity: { event: 'result', id: call.id, ...outcome } };
             // Pictures first, as the Chat page sends them back in later turns, so that the engine's cache holds
-            results.push({ role: 'tool', content: outcome.pictures
+            results.push({ role: 'tool', tool_name: call.name, content: outcome.pictures
                 ? [...outcome.pictures.map(source => ({ type: 'image' as const, source })),
                     { type: 'text', text: outcome.text }]
                 : outcome.text });

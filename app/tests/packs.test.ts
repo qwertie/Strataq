@@ -229,6 +229,14 @@ describe('writeTokenizer', () => {
         expect((await Tokenizer.load(folder)).encode('ab<|im_end|>', true)).toEqual([2, 3]);
         await expect(writeTokenizer({ ...mistral, 'tokenizer.ggml.pre': 'tekken' }, folder)).rejects.toThrow(/tekken/);
     });
+
+    it("writes Glimmer's settings", async () => {
+        const folder = path.join(scratch, 'glimmer-tokenizer');
+        const glimmer = { ...metadata, 'general.architecture': 'muse-glimmer', 'tokenizer.ggml.pre': 'inkling2' };
+        await writeTokenizer(glimmer, folder);
+        expect(JSON.parse(await readFile(path.join(folder, 'tokenizer.json'), 'utf8')).pre).toBe('inkling2');
+        await expect(writeTokenizer({ ...glimmer, 'tokenizer.ggml.pre': 'llama4' }, folder)).rejects.toThrow(/llama4/);
+    });
 });
 
 describe('model configurations', () => {
@@ -261,6 +269,8 @@ describe('model configurations', () => {
             .toEqual(['--model', 'M.gguf']);
         expect(getModelArgs('M.gguf', { arch: 'nemochonk', pack: 'P', drafter: 'mtp.gguf' }, [], 'strata-nemochonk'))
             .toEqual(['--model', 'M.gguf', '--mtp', 'mtp.gguf']);
+        expect(getModelArgs('M.gguf', { arch: 'muse-glimmer', pack: 'P' }, [], 'strata-glimmer'))
+            .toEqual(['--model', 'M.gguf']);
     });
 
     it("find Mistral's drafter beside the model, but not another model's", async () => {

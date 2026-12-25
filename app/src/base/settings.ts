@@ -80,8 +80,12 @@ const EXPERT_SKIP_HELP = t('How skipping experts works:\n'
 /** Tokens of the example in the help of the SSD's room for paused conversations. */
 const EXAMPLE_TOKENS = 500_000;
 
-/** The families whose engines take the settings that strata-nemochonk does not have (yet). */
-const NOT_MISTRAL: ModelFamily[] = ['qwen', 'deepseek41'];
+/** The families whose engines take the settings that strata-nemochonk and strata-glimmer do not have (yet). */
+const QWEN_AND_DEEPSEEK: ModelFamily[] = ['qwen', 'deepseek41'];
+/** The families whose models have experts. */
+const WITH_EXPERTS: ModelFamily[] = ['qwen', 'deepseek41', 'nemochonk'];
+/** The families whose engines have a drafter. */
+const WITH_DRAFTER = WITH_EXPERTS;
 
 /** Every setting Strataq shows, in the order the model configuration editor (`basic` ones at the top, the rest under
  *  "More settings") and the Tuning page show them. */
@@ -243,12 +247,14 @@ export const SETTINGS: readonly SettingInfo[] = [
     },
     {
         flag: '--lookahead', live: true, label: t('Max lookahead'), kind: 'int', min: 0,
+        families: WITH_DRAFTER,
         max: s => (getNumber(s.rows) ?? 1) - 1,
         help: t('The most tokens the drafter guesses ahead for each conversation, within the rows that are free.',
             'setting.lookahead'),
     },
     {
         flag: '--drafter', live: true, label: t('Drafter'), kind: 'words',
+        families: WITH_DRAFTER,
         words: [['off', t('Off')], ['on', t('On')], ['auto', t('Automatic')]],
         help: t('Multi-token prediction: guesses tokens ahead using rows that conversations are not using, which can '
             + 'speed up answers. Automatic (the default) loads the drafter while a row is free for guesses and the '
@@ -257,18 +263,21 @@ export const SETTINGS: readonly SettingInfo[] = [
     },
     {
         flag: '--draft-rule', live: true, label: t('Draft acceptance'), kind: 'words', help: DRAFT_RULE_HELP,
+        families: WITH_DRAFTER,
         words: [['exact', t('Exact')], ['speculative', t('Speculative sampling')],
             ['typical', t('Typical acceptance *')], ['lower-temperature', t('Lower temperature *')],
             ['top-90', t('Top 90% *')]],
     },
     {
         flag: '--draft-confidence-pct', live: true, label: t('Min draft confidence per token'),
+        families: WITH_DRAFTER,
         kind: 'int', unit: '%', min: 0, max: 100,
         help: t('The drafter stops guessing before a guess it is less sure of than this. 0 turns the limit off.',
             'setting.draft-confidence-pct'),
     },
     {
         flag: '--draft-cumulative-pct', live: true, label: t('Min draft confidence (all)'), kind: 'int',
+        families: WITH_DRAFTER,
         unit: '%', min: 0, max: 100,
         help: t('The drafter stops before the guess that brings its confidence in all guesses together below this.',
             'setting.draft-cumulative-pct'),
@@ -305,18 +314,21 @@ export const SETTINGS: readonly SettingInfo[] = [
     },
     {
         flag: '--copy-back', live: true, label: t('Experts the GPU evicts'), kind: 'words',
+        families: WITH_EXPERTS,
         words: [['off', t('Dropped (read from the SSD again)')], ['on', t('Copied back to RAM')],
             ['auto', t('Copied back to RAM if faster')]],
         help: t('What becomes of an expert the GPU gives up to make room.', 'setting.copy-back'),
     },
     {
         flag: '--expert-half-life', live: true, label: t('Expert popularity half-life'), kind: 'int',
+        families: WITH_EXPERTS,
         unit: t('steps'), min: 0,
         help: t('How quickly the GPU forgets which experts were used: after this many steps a use counts half. 0 never '
             + 'forgets.', 'setting.expert-half-life'),
     },
     {
         flag: '--adapt-overlap', live: true, label: t('Move experts while decoding'), kind: 'switch',
+        families: WITH_EXPERTS,
         help: t('The GPU\'s memory keeps the experts used most and swaps in others as use changes. When this is on, '
             + 'those swaps are copied while the next words are worked out, instead of the work waiting for them. '
             + 'Answers stay the same.', 'setting.adapt-overlap'),
@@ -328,7 +340,7 @@ export const SETTINGS: readonly SettingInfo[] = [
     },
     {
         flag: '--expert-skip-hack', live: true, label: t('Experts a token may skip'), kind: 'int',
-        families: NOT_MISTRAL,
+        families: QWEN_AND_DEEPSEEK,
         min: s => -(getNumber(s.expert_skip_hack_max) ?? 9) - 1, max: s => getNumber(s.expert_skip_hack_max) ?? 9,
         risky: true,
         help: getExpertSkipHelp(t('How many of each token\'s lowest-ranked experts may be left out. 0: off.\n'
@@ -341,14 +353,14 @@ export const SETTINGS: readonly SettingInfo[] = [
     },
     {
         flag: '--expert-drop-pct-hack', live: true, label: t('Skip experts under (% of weight)'),
-        families: NOT_MISTRAL,
+        families: QWEN_AND_DEEPSEEK,
         kind: 'int', unit: '%', min: 0, max: 100, risky: true,
         help: getExpertSkipHelp(t('An expert may be left out when its share of the token\'s weight is below this '
             + 'percent. 0: off.', 'setting.expert-drop-pct-hack')),
     },
     {
         flag: '--disk-skip-hack', live: true, label: t('Experts a token may skip from the SSD'),
-        families: NOT_MISTRAL,
+        families: QWEN_AND_DEEPSEEK,
         kind: 'int', min: 0, max: s => getNumber(s.expert_skip_hack_max) ?? 9, risky: true,
         help: getExpertSkipHelp(t('Like "Experts a token may skip", for the experts that would be read from the SSD '
             + 'because neither the GPU nor the RAM holds them: those reads are the slowest. 0: off.',
@@ -356,7 +368,7 @@ export const SETTINGS: readonly SettingInfo[] = [
     },
     {
         flag: '--route-prior-pct', live: true, label: t('Bias toward loaded experts'), kind: 'int',
-        families: NOT_MISTRAL,
+        families: QWEN_AND_DEEPSEEK,
         unit: '%',
         min: 0, max: 10000, risky: true,
         help: t('Experts already in the GPU count as this many percent more likely when experts are chosen. It can '
@@ -381,7 +393,7 @@ export const SETTINGS: readonly SettingInfo[] = [
     },
     {
         flag: '--expert-profile', label: t('Expert profile file'), kind: 'file', placeholder: t('chosen by Strataq'),
-        families: NOT_MISTRAL,
+        families: QWEN_AND_DEEPSEEK,
         help: t('Fills the GPU with the experts this profile lists at start, instead of learning them from use. '
             + 'Default: for a Qwen model, the profile its engine learned from your use and saved in the model\'s '
             + 'pack (strataq-packs/<model>/expert-profile.bin), or before the first save, the profile for Qwen3.8 '
@@ -390,7 +402,7 @@ export const SETTINGS: readonly SettingInfo[] = [
     },
     {
         flag: '--vision', label: t('Read pictures'), kind: 'switch', default: 'on',
-        families: NOT_MISTRAL,
+        families: QWEN_AND_DEEPSEEK,
         help: t('Lets the model read pictures in messages; on unless set to off. A Qwen model needs the file of its '
             + 'picture reader (mmproj-....gguf) beside the model or in the folder above, and the picture reader '
             + 'program (strata-vision) built. DeepSeek reads pictures itself, with the same file beside it.',

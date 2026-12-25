@@ -41,7 +41,7 @@ export interface PreparedModel {
 /** Pack format version of each model architecture Strataq runs. Raising one makes every pack of that architecture
  *  made before be made again. */
 const PACK_VERSIONS: Readonly<Record<string, number>> = { qwen4exp: 2, deepseek41: 1, qwen35moe: 2,
-    nemochonk: 1 };
+    'nemochonk': 1, 'muse-glimmer': 1 };
 
 /** The file in a pack that records what it was made from. */
 const SOURCE_FILE = 'strataq-source.json';
@@ -137,13 +137,13 @@ export function getPackFolder(file: string): string {
 }
 
 /** Gets the engine arguments that name a prepared model's files for the engine program `engine`, which go before a
- *  model configuration's own arguments: its pack (strata-nemochonk needs only the tokenizer in it, and takes the
- *  file instead), its file and its drafter, and for strata-qwen4, its expert ranking and where to save what it learns
+ *  model configuration's own arguments: its pack (strata-nemochonk and strata-glimmer need only the tokenizer
+ *  in it, and take the file instead), its file and its drafter, and for strata-qwen4, its expert ranking and where to save what it learns
  *  of its experts' use, unless the model configuration's `args` choose others. */
 export function getModelArgs(file: string, { pack, drafter, expertProfile }: PreparedModel, args: readonly string[],
     engine: string): string[] {
     const mtp = drafter && getArg(args, '--mtp') === undefined ? ['--mtp', drafter] : [];
-    if (engine === 'strata-nemochonk')
+    if (engine === 'strata-nemochonk' || engine === 'strata-glimmer')
         return ['--model', file, ...mtp];
     if (engine !== 'strata-qwen4')
         return ['--pack', pack];
@@ -198,7 +198,7 @@ export async function preparePack(file: string, log: (line: string) => void): Pr
             // The engine starts its RAM store with the experts this ranking puts first
             await copyFile(path.join(STRATAQ_FOLDER, 'data', 'dsv41', getDeepSeekProfile(file)),
                 path.join(out, 'expert-profile.bin'));
-        } else if (arch === 'nemochonk') {
+        } else if (arch === 'nemochonk' || arch === 'muse-glimmer') {
             await writeTokenizer(metadata, path.join(out, 'tokenizer'));
         } else {
             await buildQwen38Pack(file, out, log);

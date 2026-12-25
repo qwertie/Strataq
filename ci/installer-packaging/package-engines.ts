@@ -25,7 +25,7 @@ import { findCudaVersion, findRocmBuild, getImportedLibraries, makeCudaLibraries
     from './gpu-library-manifests.ts';
 
 /** The programs an engine package holds, without `.exe`. */
-const PROGRAMS = ['strata-qwen4', 'strata-ds41', 'strata-nemochonk', 'strata-vision', 'strata-vision-hip',
+const PROGRAMS = ['strata-qwen4', 'strata-ds41', 'strata-nemochonk', 'strata-glimmer', 'strata-vision', 'strata-vision-hip',
     'strataq-util'];
 
 /** Microsoft's C++ runtime libraries that AMD's ROCm libraries for Windows import, which Microsoft lets programs

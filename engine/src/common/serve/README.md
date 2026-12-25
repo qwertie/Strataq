@@ -8,7 +8,7 @@ The app's side is `app/src/engine/engine.ts`. Headers: `engine/include/strata/co
   between two steps. A second thread writes the `status` line every 500 ms, and answers the queries that the model
   thread cannot get to in time from what it published last. The engine says how far it is through `set_doing`,
   `set_reading` and `set_generating`, and asks `should_stop` whether a request was cancelled.
-- `paged_engine.hpp`: the paged engine that `strata-qwen4`, `strata-ds41` and `strata-nemochonk` run
+- `paged_engine.hpp`: the paged engine that `strata-qwen4`, `strata-ds41`, `strata-nemochonk` and `strata-glimmer` run
   ([MEMORY_MANAGER_PLAN.md](../../../../docs/MEMORY_MANAGER_PLAN.md#one-shared-paged-engine)). A family plugs in
   through `PagedModel` (`paged_model.hpp`), which also adds the family's facts to the `ready` line's `info`.
   `paged_start.cpp` does the start that comes before it. The pools open empty: the engine says `ready` and fills them

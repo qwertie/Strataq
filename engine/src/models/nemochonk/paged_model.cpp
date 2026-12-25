@@ -7,15 +7,13 @@
 #include "strata/base/platform/os.hpp"
 #include "strata/base/settings.hpp"
 #include "strata/common/kernels/routing_stats.hpp"
-#include "strata/common/sample/row_runs.hpp"
-#include "strata/common/sample/sampler_params.hpp"
 #include "strata/common/serve/paged_engine.hpp"
-#include "strata/common/serve/penalty_history.hpp"
 #include "strata/common/settings_list.hpp"
 #include "strata/common/state/conversation_block_tables.hpp"
 #include "strata/common/state/restore_points.hpp"
 #include "strata/core/gpu_defaults.hpp"
 #include "strata/models/common/adapt_decay.hpp"
+#include "strata/models/common/one_gpu_model.hpp"
 #include "strata/models/nemochonk/model.hpp"
 
 #include <algorithm>
@@ -130,7 +128,6 @@ struct Part final : serve::PagedPart {
     int64_t pos = 0;                     ///< the tokens its recurrent state holds
     std::vector<RestorePoint> points;
     uint64_t clock = 0;                  ///< of the points' uses
-    kernels::SamplerParams sampling;     ///< of its request
     TokenCensus census;
 
     Part(const Model& m, const ConversationRegions& r, int dev, int64_t max_tokens)
@@ -234,10 +231,10 @@ Part& get_part(const PagedParts& parts) { return static_cast<Part&>(*parts[0]); 
 
 /// The model for the paged engine, on one GPU.  The GPU computes the experts of its pool and reads those of the RAM's
 /// pool in place; the CPU computes the ones that neither holds (CpuExperts).
-class PagedNemoChonk final : public serve::PagedModel {
+class PagedNemoChonk final : public models::OneGpuModel {
 public:
     PagedNemoChonk(Model& model, CpuExperts& cpu, PagedCards& cards, const ProgramOptions& o, bool drafting)
-        : m_(model), cpu_(cpu), cards_(cards), o_(o),
+        : OneGpuModel(model.geometry().n_vocab, kWindowTokens), m_(model), cpu_(cpu), cards_(cards), o_(o),
           regions_(describe_conversation(model.geometry(), model.weights().drafter() != nullptr)), drafting_(drafting) {
         const Geometry& g = m_.geometry();
         facts.name = kProgram;
@@ -331,7 +328,6 @@ public:
     bool reads_ram_experts() const override { return true; }
     std::vector<float>& get_usage() override { return usage_; }
     int64_t get_cpu_experts() const override { return cpu_.get_computed(); }
-    bool set_card_layers(const PagedCard&, std::string& err) override { return refuse_split(err); }
     core::LayerSizes get_layer_sizes(uint64_t page) const override {
         core::LayerSizes sizes;
         const Geometry& g = m_.geometry();
@@ -344,26 +340,9 @@ public:
         }
         return sizes;
     }
-    bool can_run_layers(int64_t lb, int64_t le) const override { return lb == 0 && le == facts.n_layers; }
-    core::RegionSpan get_gpu_span(const PagedCard&) const override { return {}; }
-    core::RegionSpan get_ram_span(int64_t, int64_t) const override { return {}; }
-    bool attach_hop(PagedCard&, std::string& err) override { return refuse_split(err); }
-    void set_hop_holders(const int32_t*) override {}
-    void report_hops() const override {}
 
     // ---- per conversation
 
-    bool prepare_images(const serve::Command& request, const std::vector<int64_t>&,
-                        std::vector<core::ConversationImageKey>&, std::string& err) override {
-        if (!request.find("pictures"))
-            return true;
-        err = "this engine cannot read pictures yet";
-        return false;
-    }
-    void attach_images(const PagedParts&) override {}
-    void start_request(int session, const serve::RequestStart& r) override {
-        sessions_[(size_t) session]->sampling = sample::get_sampler_params(r.sampling);
-    }
     bool save_state(const PagedParts& parts, std::vector<uint8_t>& state, std::string& err) const override;
     bool restore_state(const std::vector<uint8_t>& state, const PagedParts& parts, const std::vector<int32_t>& live,
                        int64_t kept, std::string& err) const override;
@@ -407,16 +386,12 @@ public:
     int64_t get_prompt_chunk(int64_t, bool) const override { return o_.prompt_tokens; }
     bool read_prompt(const PagedParts& parts, const std::vector<int64_t>& ids, int64_t from, int64_t n, bool,
                      const PromptControl& control, int64_t& took, std::string& err) override;
-    void set_step_histories(const std::vector<const std::vector<int32_t>*>& histories) override {
-        histories_ = histories;
-    }
     bool run_rows(const std::vector<spec::StepRow>& rows, std::vector<int32_t>& picks, std::string& err) override;
     bool keep_rows(const std::vector<spec::StepRow>& rows, const std::vector<int>& kept, bool,
                    std::string& err) override;
     int propose(serve::PagedPart& last, int session, int32_t token, int64_t pos, int n, int32_t* out,
                 std::string& err, spec::DraftContext* draft) override;
     bool switch_drafter(bool on, std::string& err) override;
-    void set_draft_rule(kernels::DraftRule) override {}   // (a guess stays when the sampler picks the same token)
     int get_experts_per_token() const override { return (int) m_.geometry().n_expert_used; }
     void describe(Json& info) const override {
         info.add("engine", STRATA_VERSION).add("kv", facts.kv_quantization)
@@ -424,14 +399,6 @@ public:
     }
 
 private:
-    static bool refuse_split(std::string& err) {
-        err = "this engine runs on one GPU";
-        return false;
-    }
-    /// Draws the token after each of `rows`, which the last run had as `windows`.
-    bool pick_tokens(const std::vector<spec::StepRow>& rows, const std::vector<Window>& windows,
-                     std::vector<int32_t>& picks, std::string& err);
-    bool make_pick_room(size_t history);
     void count_uses(size_t n_rows);
 
     Model& m_;
@@ -443,16 +410,7 @@ private:
     std::vector<Part*> sessions_;
     std::vector<int32_t> residency_;
     std::vector<float> usage_;
-    std::vector<const std::vector<int32_t>*> histories_;   ///< per row of the next step
-    std::vector<int32_t> routes_;                          ///< copy_window_routes' of the last step
-    struct Buffers {
-        int32_t *picks = nullptr, *history = nullptr;
-        ~Buffers() {
-            core::gpu_free(picks);
-            core::gpu_free(history);
-        }
-    } gpu_;
-    size_t history_room_ = 0;
+    std::vector<int32_t> routes_;   ///< copy_window_routes' of the last step
 };
 
 bool PagedNemoChonk::read_prompt(const PagedParts& parts, const std::vector<int64_t>& ids, int64_t from, int64_t n,
@@ -511,70 +469,9 @@ bool PagedNemoChonk::run_rows(const std::vector<spec::StepRow>& rows, std::vecto
     m_.run(windows, tokens.data());
     for (const Window& w : windows)
         sessions_[(size_t) rows[(size_t) w.row].session]->pos += w.keep;
-    const bool has_picks = pick_tokens(rows, windows, picks, err);
+    const bool has_picks = pick_tokens(rows, m_.compute_logits(0, (int) rows.size()), picks, m_.stream(), err);
     count_uses(rows.size());
     return has_picks;
-}
-
-bool PagedNemoChonk::pick_tokens(const std::vector<spec::StepRow>& rows, const std::vector<Window>& windows,
-                                 std::vector<int32_t>& picks, std::string& err) {
-    const size_t vocab = (size_t) m_.geometry().n_vocab;
-    const auto get_sampling = [&](const Window& w) -> const kernels::SamplerParams& {
-        return sessions_[(size_t) rows[(size_t) w.row].session]->sampling;
-    };
-    const auto get_history_length = [&](const Window& w) {   // of the tokens before each row that are penalized
-        const size_t row = (size_t) w.row;
-        return row < histories_.size() && histories_[row] ? (size_t) get_sampling(w).penalty_last_n : 0;
-    };
-    size_t longest = 0;
-    for (const Window& w : windows)
-        longest = std::max(longest, get_history_length(w));
-    if (!make_pick_room(longest)) {
-        err = "the GPU has no room to draw tokens";
-        return false;
-    }
-    const float* const logits = m_.compute_logits(0, (int) rows.size());
-    for (const Window& w : windows) {
-        const size_t row = (size_t) w.row, n = (size_t) w.n, length = get_history_length(w);
-        int32_t* const on_gpu = length > 0 ? gpu_.history + row * longest : nullptr;
-        if (length > 0) {
-            std::vector<int32_t> tokens, history(n * length);
-            for (size_t r = row; r < row + n; ++r)
-                tokens.push_back(rows[r].token);
-            kernels::penalty_rows(histories_[row]->data(), (int64_t) histories_[row]->size(), tokens.data(), w.n,
-                                  (int) length, history.data());
-            if (!core::gpu_copy(on_gpu, history.data(), history.size() * sizeof(int32_t))) {
-                err = "the GPU did not take the tokens to penalize";
-                return false;
-            }
-        }
-        kernels::SamplerParams sampling = get_sampling(w);
-        sampling.counter = sample::get_row_counter(rows[row].pos);
-        kernels::sample_tokens(logits + row * vocab, w.n, (int) vocab, on_gpu, (int) length, sampling,
-                               gpu_.picks + row, m_.stream());
-    }
-    if (!m_.wait() || !core::gpu_copy(picks.data(), gpu_.picks, rows.size() * sizeof(int32_t))) {
-        err = "the GPU failed in a decode step";
-        return false;
-    }
-    for (size_t r = 0; r < rows.size(); ++r)
-        note_logprobs(rows[r].session, rows[r].pos, picks[r], (int64_t) vocab, [&](float* out) {
-            return core::gpu_copy(out, logits + r * vocab, vocab * sizeof(float));
-        });
-    return true;
-}
-
-/// Makes the buffers to draw a step's tokens, with `history` penalized tokens for each.
-bool PagedNemoChonk::make_pick_room(size_t history) {
-    if (!gpu_.picks)
-        gpu_.picks = (int32_t*) core::gpu_alloc((size_t) kWindowTokens * sizeof(int32_t));
-    if (history * (size_t) kWindowTokens > history_room_) {
-        m_.wait();
-        core::gpu_free(gpu_.history);
-        history_room_ = history * (size_t) kWindowTokens;
-        gpu_.history = (int32_t*) core::gpu_alloc(history_room_ * sizeof(int32_t));
-    }
-    return gpu_.picks && (history == 0 || gpu_.history);
 }
 
 bool PagedNemoChonk::keep_rows(const std::vector<spec::StepRow>& rows, const std::vector<int>& kept, bool,

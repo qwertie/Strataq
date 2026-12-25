@@ -1,8 +1,8 @@
 // src/models/nemochonk/kernels/cuda/residual.cu - see include/strata/models/nemochonk/kernels/residual.hpp.
 #include "strata/models/nemochonk/kernels/residual.hpp"
-#include "block_sum.cuh"
 
 #include "strata/common/kernels/launch_check.hpp"
+#include "strata/models/common/kernels/block_sum.cuh"
 #include "strata/models/nemochonk/geometry.hpp"
 
 #include <cuda_runtime.h>
@@ -11,6 +11,7 @@ namespace strata::nemochonk {
 namespace {
 
 using kernels::check_arguments, kernels::check_launch;
+using models::add_up_block;
 constexpr int S = 3, N = 3072;
 constexpr int kThreads = 256, kEach = N / 4 / kThreads;   // each thread takes kEach groups of four values
 static_assert(Geometry{}.streams == S && Geometry{}.n_embd == N);

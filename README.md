@@ -319,6 +319,13 @@ RAM for the model, wrote 5 to 8 tokens/s without the drafter; with the whole mod
 with it. The other packs on the Get models page are untested, and so are NVIDIA cards. It runs on one graphics card, and
 cannot read pictures yet.
 
+### Muse Glimmer 1.5 (preview)
+
+Tested with Unsloth `UD-Q4_K_XL` (15.7 GB file) on a Strix Halo PC; other quantizations and NVIDIA cards are untested.
+The whole model must fit in the memory of one graphics card: this file takes 15.2 GB, and conversations 53 MB for each 1000
+tokens, so a 16 GB card has little room for them. That PC wrote 12.4 tokens/s in one conversation and 35 in total in four,
+and read a prompt at 240 tokens/s. It cannot read pictures yet, and has no drafter yet.
+
 ### DeepSeek V4.1-Flash 1017
 
 Use an ISTA-DAS model: `IST-DAS-1.75bpw` (239 GB download), `IST-DAS-2.00bpw` (257 GB), `IST-DAS-2.25bpw` (274 GB) or `ISTA-DAS-Coder` (191 GB). Graphics card(s) with at least 36 GB VRAM are recommended (it'll be very slow on a 12 GB card; 32 GB is fine for the 1.75bpw quant). You also need at least 46 GB of RAM (64 GB is comfortable) and an NVMe SSD.

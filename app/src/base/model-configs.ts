@@ -94,7 +94,7 @@ export function isRemotelyEditable(fieldPath: string): boolean {
 }
 
 /** The model families Strataq serves; each has its own chat template, tool-call syntax and effort words. */
-export type ModelFamily = 'qwen' | 'deepseek41' | 'nemochonk';
+export type ModelFamily = 'qwen' | 'deepseek41' | 'nemochonk' | 'glimmer';
 
 /** A model configuration file as the server lists it. */
 export interface ModelConfigEntry {
@@ -250,6 +250,8 @@ export function getFamily(config: ModelConfig): ModelFamily {
         return 'deepseek41';
     if (config.arch === 'nemochonk' || !config.arch && /nemochonk/i.test(config.exe ?? ''))
         return 'nemochonk';
+    if (config.arch === 'muse-glimmer' || !config.arch && /glimmer/i.test(config.exe ?? ''))
+        return 'glimmer';
     return 'qwen';
 }
 

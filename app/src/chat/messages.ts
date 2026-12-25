@@ -15,6 +15,8 @@ export interface ChatMessage {
     content: string | ContentPart[];
     reasoning_content?: string;
     tool_calls?: { function: { name: string; arguments: Record<string, unknown> } }[];
+    /** The tool whose result a `tool` message holds, if the request told. */
+    tool_name?: string;
 }
 
 /** A tool the model may call, in the form the templates list it. */
@@ -38,15 +40,20 @@ type EffortWords = Record<string, string | number | null>;
 
 /** Converts an OpenAI Chat Completions request body into a `Conversation`. */
 export function fromOpenAI(req: OpenAIChatRequest, family: ModelFamily): Conversation {
+    const calledTools = new CalledTools();
     const messages: ChatMessage[] = getObjectList(req.messages, 'messages').map(m => {
         const role = (m.role === 'developer' ? 'system' : m.role) as ChatMessage['role'];
         const out: ChatMessage = { role, content: role === 'system' ? getText(m.content) : getParts(m.content) };
         if (m.reasoning_content)
             out.reasoning_content = m.reasoning_content;
         if (m.tool_calls?.length) {
-            out.tool_calls = getObjectList(m.tool_calls, 'tool_calls').map(c =>
-                ({ function: { name: c.function.name, arguments: parseToolArguments(c.function.arguments) } }));
+            out.tool_calls = getObjectList(m.tool_calls, 'tool_calls').map(c => {
+                calledTools.add(c.id, c.function.name);
+                return { function: { name: c.function.name, arguments: parseToolArguments(c.function.arguments) } };
+            });
         }
+        if (role === 'tool')
+            out.tool_name = calledTools.findName(m.tool_call_id) ?? m.name;
         return out;
     });
     const tools = (req.tools ?? []).flatMap(t => (t.function ? [t.function as ToolDefinition] : []));
@@ -63,6 +70,7 @@ export function fromOpenAI(req: OpenAIChatRequest, family: ModelFamily): Convers
 /** Converts an Anthropic Messages request body into a `Conversation`. */
 export function fromAnthropic(req: AnthropicRequest, family: ModelFamily): Conversation {
     const messages: ChatMessage[] = [];
+    const calledTools = new CalledTools();
     if (req.system)
         messages.push({ role: 'system', content: getText(req.system) });
     for (const m of getObjectList(req.messages, 'messages')) {
@@ -79,10 +87,12 @@ export function fromAnthropic(req: AnthropicRequest, family: ModelFamily): Conve
                 parts.push({ type: 'image', source: getImageSource(block) });
             else if (block.type === 'thinking')
                 reasoning.push(block.thinking ?? '');
-            else if (block.type === 'tool_use')
+            else if (block.type === 'tool_use') {
+                calledTools.add(block.id, block.name ?? '');
                 calls.push({ function: { name: block.name ?? '', arguments: parseToolArguments(block.input) } });
-            else if (block.type === 'tool_result')
-                messages.push({ role: 'tool', content: getParts(block.content) });
+            } else if (block.type === 'tool_result')
+                messages.push({ role: 'tool', content: getParts(block.content),
+                    tool_name: calledTools.findName(block.tool_use_id) });
         }
         if (parts.length || calls.length || reasoning.length) {
             const hasImage = parts.some(p => p.type === 'image');
@@ -128,6 +138,7 @@ export function fromResponses(req: ResponsesRequest, family: ModelFamily)
     const messages: ChatMessage[] = req.instructions ? [{ role: 'system', content: getText(req.instructions) }] : [];
     // The call_id of each tool call and tool result, which put the results in the order of their calls
     const callIds = new Map<object, string | undefined>();
+    const calledTools = new CalledTools();
     let turn: ChatMessage | undefined;  // the assistant message the next tool call joins
     let thinking = '';                  // reasoning waiting for the assistant message it belongs to
     for (const item of input) {
@@ -151,11 +162,13 @@ export function fromResponses(req: ResponsesRequest, family: ModelFamily)
                 arguments: type === 'function_call' ? parseToolArguments(item.arguments)
                     : { input: typeof item.input === 'string' ? item.input : '' } } };
             callIds.set(call, item.call_id);
+            calledTools.add(item.call_id, call.function.name);
             ((turn && !thinking ? turn : openTurn('')).tool_calls ??= []).push(call);
         } else if (type === 'function_call_output' || type === 'custom_tool_call_output') {
             const output = item.output;
             const result: ChatMessage = { role: 'tool', content: output && typeof output === 'object'
-                && !Array.isArray(output) ? JSON.stringify(output) : getParts(output) };
+                && !Array.isArray(output) ? JSON.stringify(output) : getParts(output),
+                tool_name: calledTools.findName(item.call_id) };
             callIds.set(result, item.call_id);
             messages.push(result);
             endTurn();
@@ -289,8 +302,13 @@ const EFFORT_MISTRAL: EffortWords = {
     none: 'low', off: 'low', minimal: 'low', disabled: 'low', false: 'low',
     low: 'low', medium: 'high', high: 'high', xhigh: 'max', max: 'max', maximum: 'max',
 };
+/** Muse Glimmer's template knows low, medium, high and xhigh, and has no way to turn thinking off. */
+const EFFORT_GLIMMER: EffortWords = {
+    none: 'low', off: 'low', minimal: 'low', disabled: 'low', false: 'low',
+    low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'xhigh', maximum: 'xhigh',
+};
 const EFFORT_WORDS: Readonly<Record<ModelFamily, EffortWords>> = {
-    qwen: EFFORT_QWEN, deepseek41: EFFORT_DEEPSEEK, nemochonk: EFFORT_MISTRAL,
+    qwen: EFFORT_QWEN, deepseek41: EFFORT_DEEPSEEK, nemochonk: EFFORT_MISTRAL, glimmer: EFFORT_GLIMMER,
 };
 
 /** Marks the `encrypted_content` strings encodeReasoning makes; other servers' are ignored. */
@@ -385,4 +403,18 @@ function getObjectList<T extends object>(value: T[] | string | undefined, name: 
     if (!Array.isArray(list) || !list.every(m => m && typeof m === 'object'))
         throw new TypeError(`${name} must be a list of objects`);
     return list;
+}
+
+/** The names of the tools that a conversation called, by the ids of the calls. A call without an id is not found. */
+class CalledTools {
+    private readonly names = new Map<string, string>();
+
+    add(callId: string | undefined, name: string) {
+        if (callId)
+            this.names.set(callId, name);
+    }
+
+    findName(callId: string | undefined): string | undefined {
+        return callId ? this.names.get(callId) : undefined;
+    }
 }

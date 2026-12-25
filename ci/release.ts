@@ -491,7 +491,8 @@ async function buildAndUploadWindowsHip(repo: string, tag: string, config: CiCon
         STRATAQ_SKIP_VISION: '',
     };
     console.log(`Building engines and picture readers for ${config.hipArchs}...`);
-    runInherit('cmd', ['/c', 'Build-engine.cmd', 'strata-qwen4', 'strata-ds41', 'strata-nemochonk'], { env });
+    runInherit('cmd', ['/c', 'Build-engine.cmd', 'strata-qwen4', 'strata-ds41', 'strata-nemochonk',
+        'strata-glimmer'], { env });
 
     console.log('Packaging Windows AMD engines...');
     runInherit(process.execPath, [

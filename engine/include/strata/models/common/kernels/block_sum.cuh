@@ -1,11 +1,11 @@
-// src/models/nemochonk/kernels/cuda/block_sum.cuh - a sum over all threads of a block.
+// include/strata/models/common/kernels/block_sum.cuh - a sum over all threads of a block.
 #pragma once
 
 #include "strata/common/kernels/s26_tsum.cuh"
 
 #include <cuda_runtime.h>
 
-namespace strata::nemochonk {
+namespace strata::models {
 
 /// Gets the sum of `v` over the block's 32 * WARPS threads; every thread gets it.  `parts` is shared memory that no
 /// other sum uses at the same time.
@@ -21,4 +21,4 @@ template <int WARPS> __device__ __forceinline__ float add_up_block(float v, floa
     return sum;
 }
 
-}  // namespace strata::nemochonk
+}  // namespace strata::models

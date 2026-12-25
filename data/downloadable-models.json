@@ -1033,6 +1033,29 @@
       ]
     },
     {
+      "id": "Muse-Glimmer-1.5-30B",
+      "title": "Muse Glimmer 1.5 30B",
+      "arch": "muse-glimmer",
+      "about": "Meta's model for agent work and code. It reads all of its weights for every token, so it writes more slowly than a mixture-of-experts model of its size, and it must fit in the graphics card's memory. Strataq cannot read pictures with it yet.",
+      "packs": [
+        {
+          "id": "UD-Q4_K_XL",
+          "maker": "Unsloth",
+          "about": "4-bit weights; tested with Strataq",
+          "memoryGB": 15.7,
+          "files": [
+            {
+              "repo": "unsloth/Muse-Glimmer-1.5-30B-GGUF",
+              "revision": "3fd47b689ebdc2e160b537717cae869a85e1811a",
+              "path": "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf",
+              "size": 15686273120,
+              "sha256": "638bff03d01a73b9a6efb869f8044e629f42664e947d1fc41956cdc192d584fa"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "id": "DeepSeek-V4.1-Flash",
       "title": "DeepSeek V4.1-Flash 1017",
       "arch": "deepseek41",

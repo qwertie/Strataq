@@ -1,7 +1,8 @@
 @echo off
 rem Builds Strataq's engine programs and its picture reader for this PC's graphics card into engine\build\cuda-release
 rem (NVIDIA) or engine\build\hip-release (AMD), where the app finds them. "Build-engine.cmd strata-qwen4" builds one
-rem engine (strata-qwen4, strata-ds41 or strata-nemochonk) and the picture reader; "Build-engine.cmd strata-vision"
+rem engine (strata-qwen4, strata-ds41, strata-nemochonk or strata-glimmer) and the picture reader; "Build-engine.cmd
+rem strata-vision"
 rem builds only the picture reader; without a name it builds all engines and the reader. Engines come with
 rem strataq-util, which reads the GPUs for the app's Activity page. strata-q38 and strata-q36 are old names of
 rem strata-qwen4 (Qwen3.6 runs there).
@@ -35,16 +36,16 @@ for %%a in (%*) do (
         set "targets=!targets! %%a"
     )
 )
-if not defined targets set "targets=strata-qwen4 strata-ds41 strata-nemochonk"
+if not defined targets set "targets=strata-qwen4 strata-ds41 strata-nemochonk strata-glimmer"
 rem The engines among the targets; the picture reader is built in any case
 set "engines="
 for %%t in (%targets%) do (
     if not "%%t"=="strata-vision" set "engines=!engines! %%t"
     set "known="
-    for %%e in (strata-qwen4 strata-ds41 strata-nemochonk strata-vision) do if "%%t"=="%%e" set "known=1"
+    for %%e in (strata-qwen4 strata-ds41 strata-nemochonk strata-glimmer strata-vision) do if "%%t"=="%%e" set "known=1"
     if not defined known (
-        echo There is nothing called "%%t" to build. The engines are strata-qwen4, strata-ds41 and strata-nemochonk,
-        echo and the picture reader is strata-vision.
+        echo There is nothing called "%%t" to build. The engines are strata-qwen4, strata-ds41, strata-nemochonk
+        echo and strata-glimmer, and the picture reader is strata-vision.
         goto :failed
     )
 )

@@ -32,6 +32,7 @@ export const ENGINES: readonly EngineProgram[] = [
     { name: 'strata-ds41', arch: 'deepseek41', model: 'DeepSeek V4.1', packFiles: ['ds4.txt'] },
     // Mistral 5 Nano, whose open weights are called NemoChonk
     { name: 'strata-nemochonk', arch: 'nemochonk', model: 'Mistral 5 Nano', packFiles: [] },
+    { name: 'strata-glimmer', arch: 'muse-glimmer', model: 'Muse Glimmer', packFiles: [] },
 ];
 
 /** A built engine program that the server found on its computer. */

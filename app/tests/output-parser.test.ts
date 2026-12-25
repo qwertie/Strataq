@@ -38,6 +38,29 @@ describe('OutputParser', () => {
             ['reasoning', 'I could write [TOOL_CALLS] here.', null, null], ['content', 'Sure.', null, null]]);
     });
 
+    it.each([1000000, 3, 1])("reads Glimmer's messages (fed %i characters at a time)", chunk => {
+        const call = (args: string) => ' to=get_weather<|message|><atem:function_calls>\n'
+            + `<atem:invoke name="get_weather">\n${args}</atem:invoke>\n</atem:function_calls>`;
+        const next = '<|eom|><|start|>assistant';
+        const raw = ` to=self<|message|>Two <atem:function_calls> cities.${next}`
+            + ` to=commentary<|message|>Let me look.${next}`
+            + call('<atem:parameter name="city">Zagreb</atem:parameter>\n'
+                + '<atem:parameter name="days">3</atem:parameter>\n')
+            + next + call('<atem:parameter name="city">a &lt; b\n</atem:parameter>\n');
+        expect(parse(raw, false, 'atem', chunk)).toEqual([
+            ['reasoning', 'Two <atem:function_calls> cities.', null, null], ['content', 'Let me look.', null, null],
+            ['tool_call', '', 'get_weather', { city: 'Zagreb', days: 3 }],
+            ['tool_call', '', 'get_weather', { city: 'a &lt; b\n' }]]);
+        expect(parse(` to=commentary<|message|>Wait.${next} to=user<|message|>Done.`, false, 'atem', chunk)).toEqual([
+            ['content', 'Wait.\n\nDone.', null, null]]);
+        expect(parse('<|message|>To nobody', false, 'atem', chunk)).toEqual([['content', 'To nobody', null, null]]);
+        // A call that the message ends before its end mark is text, and the next message is read as usual
+        expect(parse(` to=user<|message|>Write <atem:function_calls> first.${next} to=user<|message|>Done.`, false, 'atem',
+            chunk)).toEqual([['content', 'Write <atem:function_calls> first.\n\nDone.', null, null]]);
+        expect(parse(` to=self<|message|>Hm.${next} to=us`, false, 'atem', chunk)).toEqual([
+            ['reasoning', 'Hm.', null, null]]);
+    });
+
     it('passes a call cut off by the end of the output through as text', () => {
         expect(parse('Hi <tool_call>\n<function=get_weather>', false, 'xml', 4)).toEqual([
             ['content', 'Hi <tool_call>\n<function=get_weather>', null, null]]);

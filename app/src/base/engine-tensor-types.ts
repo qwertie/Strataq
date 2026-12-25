@@ -17,7 +17,8 @@ import { t } from './translation.ts';
  *    (engine/src/common/kernels/cuda/native_mmvq.cu), as its native head (engine/src/models/qwen38/native_head.cpp)
  *    does; it reads float ones from the pack the app makes.
  *  - strata-nemochonk takes the same expert types but NVFP4, and in its other matrices those but MXFP4, or BF16, which
- *    it converts as it loads (place_matrix in engine/src/models/nemochonk/weights.cpp).
+ *    it converts as it loads (place_matrix in engine/src/models/common/dense_weights.cpp).
+ *  - strata-glimmer has no experts, and takes the same types in its matrices (with the same place_matrix).
  *  - strata-ds41 has no entry yet. It reads GGUF experts of the types gg_type_of() lists
  *    (engine/src/models/deepseekv41/ds4_model_impl.hpp), and runs a layer whose types have no GPU kernels on its CPU
  *    lane (ds4_load.cu); its catalog packs are all of those types. (A DeepSeek model's files are not one split model
@@ -50,9 +51,18 @@ const NEMOCHONK_ENGINE_TYPES: EngineTypes = {
     dense: new Set([...Object.keys(NEMOCHONK_EXPERT_TYPES).filter(type => type !== 'MXFP4'), 'BF16']),
 };
 
+/** strata-glimmer's types. */
+const GLIMMER_ENGINE_TYPES: EngineTypes = {
+    expertGateUp: {},
+    expertDown: {},
+    denseName: /^(blk\.\d+\.(attn_(q|k|v|gate|output)|ffn_(gate|up|down))|output)\.weight$/,
+    dense: NEMOCHONK_ENGINE_TYPES.dense,
+};
+
 /** The types each model family's engine runs, by the `arch` of its model configurations. */
 const ENGINE_TYPES: Readonly<Record<string, EngineTypes>> = {
     qwen4exp: QWEN4_ENGINE_TYPES, qwen35moe: QWEN4_ENGINE_TYPES, nemochonk: NEMOCHONK_ENGINE_TYPES,
+    'muse-glimmer': GLIMMER_ENGINE_TYPES,
 };
 
 /** The types an engine runs a model's weights in. */
