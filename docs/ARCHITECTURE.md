@@ -34,7 +34,7 @@ folders listed [at the end](#old-folders).
 | 1 | `engine/src/common/spec/` | Speculative decoding: drafting, accept/reject, rollback | |
 | 1 | `engine/src/common/state/` | Per-conversation state: the state descriptor, page pool, snapshots, swap, conversation files | |
 | 2 | `engine/src/models/common/` | Code shared by several model families: model geometry, tensor layout tables, GDN / gated attention / MoE-routing layers and their kernels | layers 0–1 |
-| 3 | `engine/src/models/<family>/` | One model family's engine: `deepseekv41`, `qwen38` | layers 0–2; never another family |
+| 3 | `engine/src/models/<family>/` | One model family's engine: `deepseekv41`, `nemochonk` (in progress), `qwen38` | layers 0–2; never another family |
 | 4 | `engine/src/program/` | One thin `main()` per program | layers 0–3 |
 
 Inside `engine/src/common/`, the subfolders may use each other as long as they do not form a cycle.
