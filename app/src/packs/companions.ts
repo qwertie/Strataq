@@ -30,6 +30,17 @@ export async function findDrafterFile(modelFile: string): Promise<string | undef
         g => g.metadata['general.architecture'] === DRAFTER_ARCH);
 }
 
+/** Finds the drafter of the Mistral 5 Nano model whose (first) file is `modelFile`, in the same folders: a GGUF file
+ *  that holds the draft layer (nextn) of a model as wide and with as many experts. Returns undefined if there is
+ *  none. */
+export async function findMistralDrafterFile(modelFile: string): Promise<string | undefined> {
+    const model = (await readGguf(modelFile)).metadata;
+    return findCompanion(await getDrafterFolders(path.dirname(modelFile)), n => /^mtp.*\.gguf$/i.test(n),
+        g => ['general.architecture', 'nemochonk.embedding_length', 'nemochonk.expert_count']
+            .every(key => g.metadata[key] === model[key])
+            && g.tensors.some(t => t.name.endsWith('.nextn.eh_proj.weight')));
+}
+
 /** Gets the folders a model's companion files may be in: the model's own, the one above it, and the `*-shared`
  *  folders beside the model's (where Strata's setup put the files that a model's sets share, and Strataq's downloads
  *  put a model's add-ons). */
@@ -37,7 +48,7 @@ export async function getCompanionFolders(folder: string) {
     return [folder, path.dirname(folder), ...await getSharedFolders(folder)];
 }
 
-/** Gets the folders a Qwen3.8 model's drafter may be in: the model's own and the `*-shared` folders beside it. The
+/** Gets the folders a Qwen3.8 or Mistral model's drafter may be in: the model's own and the `*-shared` folders beside it. The
  *  folder above it is left out: it may hold other models' folders and drafters. */
 export async function getDrafterFolders(folder: string) {
     return [folder, ...await getSharedFolders(folder)];

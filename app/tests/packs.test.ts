@@ -10,7 +10,7 @@ import { ProblemError } from '../src/base/problems.ts';
 import { Tokenizer } from '../src/chat/tokenizer.ts';
 import { findPackGguf, findPictureSetup, getEngineCommand, prepareModel } from '../src/engine/launch.ts';
 import { findAddon } from '../src/packs/addons.ts';
-import { findDrafterFile, findPictureReaderWeights } from '../src/packs/companions.ts';
+import { findDrafterFile, findMistralDrafterFile, findPictureReaderWeights } from '../src/packs/companions.ts';
 import { buildDeepSeekPack, findDeepSeekFiles } from '../src/packs/deepseek-pack.ts';
 import { findDrafterTensors, makeDrafterGguf } from '../src/packs/drafter-gguf.ts';
 import { buildDrafter, buildInFileDrafter, hasInFileDrafter } from '../src/packs/drafter-pack.ts';
@@ -251,6 +251,21 @@ describe('model configurations', () => {
         expect(getModelArgs('M.gguf', { arch: 'deepseek41', pack: 'P' }, [], 'strata-ds41')).toEqual(['--pack', 'P']);
         expect(getModelArgs('M.gguf', { arch: 'nemochonk', pack: 'P' }, [], 'strata-nemochonk'))
             .toEqual(['--model', 'M.gguf']);
+        expect(getModelArgs('M.gguf', { arch: 'nemochonk', pack: 'P', drafter: 'mtp.gguf' }, [], 'strata-nemochonk'))
+            .toEqual(['--model', 'M.gguf', '--mtp', 'mtp.gguf']);
+    });
+
+    it("find Mistral's drafter beside the model, but not another model's", async () => {
+        const folder = path.join(scratch, 'mistral-drafter'), model = path.join(folder, 'M.gguf');
+        await mkdir(folder);
+        const header = (experts: number): GgufKv => [['general.architecture', 'nemochonk'],
+            ['nemochonk.embedding_length', 32], ['nemochonk.expert_count', experts]];
+        const layer = [f32Tensor('blk.4.nextn.eh_proj.weight', [32], () => 0)];
+        await writeFile(model, makeGguf(header(8), [f32Tensor('blk.0.attn_norm.weight', [32], () => 0)]));
+        await writeFile(path.join(folder, 'mtp-Other.gguf'), makeGguf(header(4), layer));
+        expect(await findMistralDrafterFile(model)).toBeUndefined();
+        await writeFile(path.join(folder, 'mtp-Z.gguf'), makeGguf(header(8), layer));
+        expect(await findMistralDrafterFile(model)).toBe(path.join(folder, 'mtp-Z.gguf'));
     });
 
     it("find a Qwen3.8 drafter beside the model by its header, whatever its name", async () => {
