@@ -62,4 +62,13 @@ describe('ChatTemplate', () => {
             expect(ds.render(conv.messages, conv.tools, true, conv.kwargs), `${c.id} ${c.mode}`).toBe(c.text);
         }
     });
+
+    it("renders Mistral 5 Nano's golden prompts as Python jinja2 did", () => {
+        const template = new ChatTemplate(readFileSync(
+            new URL('./fixtures/nemochonk/chat_template.jinja', import.meta.url), 'utf8'), 'nemochonk');
+        for (const c of fixture('nemochonk/golden.json')) {
+            const conv = fromOpenAI(c.request, 'nemochonk');
+            expect(template.render(conv.messages, conv.tools, true, conv.kwargs), c.name).toBe(c.rendered);
+        }
+    });
 });

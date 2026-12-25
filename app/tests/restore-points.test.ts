@@ -43,11 +43,13 @@ describe('getRestorePointKeys', () => {
 });
 
 describe('findTurnOpeners', () => {
-    it("finds Qwen's and DeepSeek's openers, and none in a vocabulary without them", () => {
+    it("finds each family's openers, and none in a vocabulary without them", () => {
         const tokens = ['<|im_start|>', 'user', 'system', '<｜User｜>', '<｜System｜>'];
         const tok = new Tokenizer(tokens, [], [3, 1, 1, 3, 3], 'qwen4');
         expect(findTurnOpeners(tok, 'qwen')).toEqual({ user: [0, 1], system: [0, 2] });
         expect(findTurnOpeners(tok, 'deepseek41')).toEqual({ user: [3], system: [4] });
+        const mistral = new Tokenizer(['[INST]', '[SYSTEM_PROMPT]'], [], [3, 3], 'tekken-num3');
+        expect(findTurnOpeners(mistral, 'nemochonk')).toEqual({ user: [0], system: [1] });
         const plain = new Tokenizer(['user', 'system'], [], [], 'qwen4');
         expect(findTurnOpeners(plain, 'qwen')).toEqual({ user: [], system: [] });
     });

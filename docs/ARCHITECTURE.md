@@ -34,7 +34,7 @@ folders listed [at the end](#old-folders).
 | 1 | `engine/src/common/spec/` | Speculative decoding: drafting, accept/reject, rollback | |
 | 1 | `engine/src/common/state/` | Per-conversation state: the state descriptor, page pool, snapshots, swap, conversation files | |
 | 2 | `engine/src/models/common/` | Code shared by several model families: model geometry, tensor layout tables, GDN / gated attention / MoE-routing layers and their kernels | layers 0–1 |
-| 3 | `engine/src/models/<family>/` | One model family's engine: `deepseekv41`, `nemochonk` (in progress), `qwen38` | layers 0–2; never another family |
+| 3 | `engine/src/models/<family>/` | One model family's engine: `deepseekv41`, `nemochonk` (Mistral 5 Nano), `qwen38` | layers 0–2; never another family |
 | 4 | `engine/src/program/` | One thin `main()` per program | layers 0–3 |
 
 Inside `engine/src/common/`, the subfolders may use each other as long as they do not form a cycle.
@@ -47,7 +47,8 @@ An engine program is a command loop plus a model. The loop speaks the server's l
 - **The paged engine** — `engine/src/common/serve/paged_engine.cpp`, with its start in `paged_start.cpp`. Conversations live
   in page pools (GPU, RAM, SSD): several decode in one step, and one that is not decoding is paused down a tier
   instead of dropped. `strata-qwen4` (`engine/src/program/qwen4_main.cpp`) runs it for Qwen3.8, Qwen4-35B and
-  Qwen3.6, and `strata-ds41` (`engine/src/program/ds41_main.cpp`) for DeepSeek V4.1. Their `PagedModel` adapters
+  Qwen3.6, `strata-ds41` (`engine/src/program/ds41_main.cpp`) for DeepSeek V4.1, and `strata-nemochonk`
+  (`engine/src/program/nemochonk_main.cpp`) for Mistral 5 Nano on one GPU. The `PagedModel` adapters of the first two
   share the layer-2 `CardPipelineModel` base (`engine/include/strata/models/common/card_stage.hpp`): each card
   supplies a `CardStage` for launch, poll and state-write waits. Preparing, finishing and committing a group stay in
   the family adapter. **New engine work goes here.**
@@ -80,7 +81,8 @@ Quick map for jumping straight to the main engine subsystems (in layer order):
 | Shared multi-family runtime (Layer 2) | `engine/include/strata/models/common/card_stage.hpp`, `engine/src/models/common/cpu_lane.cpp`, `engine/src/models/common/kernels/cuda/native_moe.cu` |
 | Qwen3.8 / Qwen4 / Qwen3.6 (Layer 3) | `engine/src/models/qwen38/paged_model.cpp`, `engine/src/models/qwen38/layer.cpp`, `engine/src/models/qwen38/prefill/prefill_run.cpp`, `prefill_layer_major.cpp`, `prefill_stages.cpp`, `gdn_kernels.cu`, `kernels.cu` |
 | DeepSeek V4.1 (Layer 3) | `engine/src/models/deepseekv41/paged_model.cpp`, `ds4_model.cu`, `ds4_prefill.cu`, `ds4_verify.cu`, `ds4_kernels.cu`, `ds4_iq.cu`, `ds4_gguf.cu` |
-| Entry points (Layer 4) | `engine/src/program/qwen4_main.cpp` (`strata-qwen4`), `engine/src/program/ds41_main.cpp` (`strata-ds41`) |
+| Mistral 5 Nano (Layer 3) | `engine/src/models/nemochonk/paged_model.cpp`, `model.cpp`, `weights.cpp`, `cpu_experts.cpp`, `kernels/cuda/` |
+| Entry points (Layer 4) | `engine/src/program/qwen4_main.cpp` (`strata-qwen4`), `ds41_main.cpp` (`strata-ds41`), `nemochonk_main.cpp` (`strata-nemochonk`) |
 
 ## The app's layers
 

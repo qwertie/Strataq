@@ -59,6 +59,8 @@ describe('getEngine', () => {
         expect(getEngine({ exe: './engine-dsv41/strata-dsv41.exe' }).name).toBe('strata-ds41');
         expect(getEngine({ exe: './build/strata-q36.exe' }).name).toBe('strata-qwen4');
         expect(getEngine({ exe: './build/strata-q36.exe', arch: 'qwen4exp' }).name).toBe('strata-qwen4');
+        expect(getEngine({ arch: 'nemochonk' }).name).toBe('strata-nemochonk');
+        expect(getEngine({ exe: './build/strata-nemochonk.exe' }).name).toBe('strata-nemochonk');
         expect(getEngine({}).name).toBe('strata-qwen4');
         expect(getEngine({ exe: './build/strata-q38.exe' }).name).toBe('strata-qwen4');
     });

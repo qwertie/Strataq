@@ -16,6 +16,8 @@ import { t } from './translation.ts';
  *  - Its dense projections and output head are read from the GGUF by native_mmvq_supported()'s types
  *    (engine/src/common/kernels/cuda/native_mmvq.cu), as its native head (engine/src/models/qwen38/native_head.cpp)
  *    does; it reads float ones from the pack the app makes.
+ *  - strata-nemochonk takes the same expert types but NVFP4, and in its other matrices those but MXFP4, or BF16, which
+ *    it converts as it loads (place_matrix in engine/src/models/nemochonk/weights.cpp).
  *  - strata-ds41 has no entry yet. It reads GGUF experts of the types gg_type_of() lists
  *    (engine/src/models/deepseekv41/ds4_model_impl.hpp), and runs a layer whose types have no GPU kernels on its CPU
  *    lane (ds4_load.cu); its catalog packs are all of those types. (A DeepSeek model's files are not one split model
@@ -31,14 +33,26 @@ const EXPERT_TYPES: Readonly<Record<string, number>> = {
 const QWEN4_ENGINE_TYPES: EngineTypes = {
     expertGateUp: EXPERT_TYPES, // *_GU_FMTS
     expertDown: EXPERT_TYPES, // *_D_FMTS
-    // native_mmvq_supported(), and float projections from the pack
+    // native_dense.cpp's eligible() and the output head: native_mmvq_supported()'s types, and float ones from the pack
+    denseName: new RegExp(String.raw`^(blk\.\d+\.(attn_(qkv|gate|q|k|v|output)|ssm_out|ffn_(gate|up|down)_shexp`
+        + String.raw`|nextn\.eh_proj)|output)\.weight$`),
     dense: new Set(['Q4_0', 'Q5_0', 'Q5_1', 'Q8_0', 'Q3_K', 'Q4_K', 'Q5_K', 'Q6_K', 'IQ4_NL', 'IQ4_XS', 'Q2_0',
         'IQ2_XXS', 'IQ2_XS', 'IQ3_XXS', 'IQ3_S', 'IQ2_S', 'IQ1_M', 'F32', 'F16', 'BF16']),
 };
 
+/** strata-nemochonk's types. */
+const { NVFP4: _, ...NEMOCHONK_EXPERT_TYPES } = EXPERT_TYPES;
+const NEMOCHONK_ENGINE_TYPES: EngineTypes = {
+    expertGateUp: NEMOCHONK_EXPERT_TYPES,
+    expertDown: NEMOCHONK_EXPERT_TYPES,
+    denseName: new RegExp(String.raw`^(blk\.\d+\.(attn_(q|k|v|gate|output)|ssm_(alpha|beta)|indexer\.attn_(q_b|k)`
+        + String.raw`|ffn_(up|down)(_shexp)?|ffn_latent_(up|down))|output)\.weight$`),
+    dense: new Set([...Object.keys(NEMOCHONK_EXPERT_TYPES).filter(type => type !== 'MXFP4'), 'BF16']),
+};
+
 /** The types each model family's engine runs, by the `arch` of its model configurations. */
 const ENGINE_TYPES: Readonly<Record<string, EngineTypes>> = {
-    qwen4exp: QWEN4_ENGINE_TYPES, qwen35moe: QWEN4_ENGINE_TYPES,
+    qwen4exp: QWEN4_ENGINE_TYPES, qwen35moe: QWEN4_ENGINE_TYPES, nemochonk: NEMOCHONK_ENGINE_TYPES,
 };
 
 /** The types an engine runs a model's weights in. */
@@ -47,7 +61,9 @@ interface EngineTypes {
     expertGateUp: Readonly<Record<string, number>>;
     /** The types of the routed experts' down matrices, with the values in one block of each. */
     expertDown: Readonly<Record<string, number>>;
-    /** The types of the projections the engine reads from the GGUF (DENSE_NAME). */
+    /** Matches the names of the matrices besides the experts that the engine reads from the GGUF. */
+    denseName: RegExp;
+    /** The types of those matrices. */
     dense: ReadonlySet<string>;
 }
 
@@ -62,11 +78,6 @@ export interface TensorHeader {
     typeName: string;
     shape: readonly number[];
 }
-
-/** The names of the projections the engine reads from the GGUF besides the experts: native_dense.cpp's
- *  eligible(), and the output head. */
-const DENSE_NAME =
-    /^(blk\.\d+\.(attn_(qkv|gate|q|k|v|output)|ssm_out|ffn_(gate|up|down)_shexp|nextn\.eh_proj)|output)\.weight$/;
 
 /** Gets the types of the tensors of a model of `arch` that its engine cannot run, by name and in the order found;
  *  none if it can run them all, or its engine has no entry here. `tensors` are the model's; those of blocks
@@ -83,7 +94,7 @@ export function findUnsupportedTypes(arch: string, tensors: Iterable<TensorHeade
         const role = /^blk\.\d+\.ffn_(gate|up|down)_exps\.weight$/.exec(name)?.[1];
         const block = role === 'down' ? types.expertDown[typeName] : role ? types.expertGateUp[typeName] : undefined;
         if (role ? block === undefined || shape[0] % block !== 0
-            : DENSE_NAME.test(name) && !types.dense.has(typeName))
+            : types.denseName.test(name) && !types.dense.has(typeName))
             found.add(typeName);
     }
     return [...found];

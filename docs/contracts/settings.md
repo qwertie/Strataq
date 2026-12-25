@@ -1,6 +1,6 @@
 # Listing an engine's settings
 
-`strata-qwen4 --list-settings` (and the same for `strata-ds41`) prints the settings that engine
+`strata-qwen4 --list-settings` (and the same for `strata-ds41` and `strata-nemochonk`) prints the settings that engine
 reads and ends, before it touches a GPU or a model. The list is
 [`engine/src/common/settings_list.cpp`](../../engine/src/common/settings_list.cpp): the engine's own settings and the
 shared ones, without retired ones. The app's model configuration editor shows them under "Advanced settings".
@@ -22,6 +22,6 @@ ds4-async-t	int	default	0	Sets the largest decode window, in rows, that runs on 
 5. What it does and its default, in one or two sentences.
 6. The default as short text, for the app's model configuration editor: a value such as `8`, or a few words where
    the engine works it out, such as `per card`. Empty for a setting whose default only the description gives. Where
-   engines differ, each lists its own (`draft-rule`: `exact` in strata-qwen4, `speculative` in strata-ds41).
+   engines differ, each lists its own (`draft-rule`: `speculative` in strata-ds41, `exact` in the others).
 
 An engine older than this option prints nothing on stdout for it.

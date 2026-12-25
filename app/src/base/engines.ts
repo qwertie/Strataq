@@ -30,6 +30,8 @@ export const ENGINES: readonly EngineProgram[] = [
         otherArchs: ['qwen35moe'], model: 'Qwen3.8, Qwen4 and Qwen3.6',
         packFiles: ['native_experts.txt', 'index.txt'] },
     { name: 'strata-ds41', arch: 'deepseek41', model: 'DeepSeek V4.1', packFiles: ['ds4.txt'] },
+    // Mistral 5 Nano, whose open weights are called NemoChonk
+    { name: 'strata-nemochonk', arch: 'nemochonk', model: 'Mistral 5 Nano', packFiles: [] },
 ];
 
 /** A built engine program that the server found on its computer. */

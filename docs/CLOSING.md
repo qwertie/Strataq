@@ -26,8 +26,8 @@ layers. After the queued commands, `Protocol::next` ends the loop without waitin
 (`app/tests/engine.test.ts` checks this with the protocol driver). Closing input also cancels work when commands come
 from a file or pipe; keep input open to receive the answers.
 
-- The paged engines (`strata-qwen4`, `strata-ds41`) then save conversations when `save-on-shutdown` is on
-  (`PagedEngine::serve`), as after `quit`.
+- The paged engines (`strata-qwen4`, `strata-ds41`, `strata-nemochonk`) then save conversations when `save-on-shutdown`
+  is on (`PagedEngine::serve`), as after `quit`.
 - The picture reader (`strata-vision`) ends at `QUIT` or at the end of its input.
 
 On Linux, a program that writes to a pipe no one reads gets SIGPIPE, which ends it at once. The engine writes a

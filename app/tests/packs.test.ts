@@ -211,6 +211,16 @@ describe('writeTokenizer', () => {
         await expect(writeTokenizer({ ...metadata, 'general.architecture': 'deepseek41',
             'tokenizer.chat_template': '' }, folder)).rejects.toThrow(/chat template/);
     });
+
+    it("writes Mistral's settings, and refuses another rule for splitting text", async () => {
+        const folder = path.join(scratch, 'mistral-tokenizer');
+        const mistral = { ...metadata, 'general.architecture': 'nemochonk', 'tokenizer.ggml.pre': 'tekken-num3' };
+        await writeTokenizer(mistral, folder);
+        expect(JSON.parse(await readFile(path.join(folder, 'tokenizer.json'), 'utf8')))
+            .toEqual({ pre: 'tekken-num3', special_ids: { bos: 0, eos: 3, pad: 2 } });
+        expect((await Tokenizer.load(folder)).encode('ab<|im_end|>', true)).toEqual([2, 3]);
+        await expect(writeTokenizer({ ...mistral, 'tokenizer.ggml.pre': 'tekken' }, folder)).rejects.toThrow(/tekken/);
+    });
 });
 
 describe('model configurations', () => {
@@ -239,6 +249,8 @@ describe('model configurations', () => {
         expect(getModelArgs('M.gguf', { arch: 'qwen4exp', pack: 'P' }, [], q)).toEqual(['--pack', 'P', '--model',
             'M.gguf', '--expert-profile-save', save, '--expert-cache', 'auto']);
         expect(getModelArgs('M.gguf', { arch: 'deepseek41', pack: 'P' }, [], 'strata-ds41')).toEqual(['--pack', 'P']);
+        expect(getModelArgs('M.gguf', { arch: 'nemochonk', pack: 'P' }, [], 'strata-nemochonk'))
+            .toEqual(['--model', 'M.gguf']);
     });
 
     it("find a Qwen3.8 drafter beside the model by its header, whatever its name", async () => {

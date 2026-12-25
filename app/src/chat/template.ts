@@ -15,6 +15,8 @@ export class ChatTemplate {
     constructor(
         /** Gets the template's Jinja text. */
         readonly source: string,
+        /** The family's own way to render, where it differs from Qwen's. */
+        private readonly family: ModelFamily = 'qwen',
     ) {
         this.template = new Template(source);
     }
@@ -24,9 +26,11 @@ export class ChatTemplate {
      *  what the parser reads. */
     static load(tokenizerFolder: string, family: ModelFamily): ChatTemplate {
         const own = path.join(tokenizerFolder, 'chat_template.jinja');
-        const file = family === 'qwen' && existsSync(own) ? own
+        if (family === 'nemochonk' && !existsSync(own))
+            throw new Error('The model has no chat template (tokenizer.chat_template).');
+        const file = family !== 'deepseek41' && existsSync(own) ? own
             : new URL(`./templates/${family === 'qwen' ? 'qwen' : 'deepseek41'}.jinja`, import.meta.url);
-        return new ChatTemplate(readFileSync(file, 'utf8'));
+        return new ChatTemplate(readFileSync(file, 'utf8'), family);
     }
 
     /** Renders `messages`. A finished assistant turn with no text, images or tool calls is left out (except as
@@ -34,9 +38,13 @@ export class ChatTemplate {
     render(messages: readonly ChatMessage[], tools?: readonly ToolDefinition[], addGenerationPrompt = true,
         kwargs: TemplateKwargs = {}): string {
         const kept = messages.filter((m, i) => i === messages.length - 1 || !isEmptyAssistantTurn(m));
+        const isMistral = this.family === 'nemochonk';
         return this.template.render({
-            messages: kept, tools: tools?.length ? tools : undefined, add_generation_prompt: addGenerationPrompt,
-            dict: makeDict, ...kwargs, ...this.getNamedEffort(kwargs.reasoning_effort),
+            messages: kept, add_generation_prompt: addGenerationPrompt, dict: makeDict,
+            // Mistral's template reads OpenAI's wrapped tools and does not spell its start and end tokens itself
+            tools: !tools?.length ? undefined : isMistral ? tools.map(t => ({ type: 'function', function: t })) : tools,
+            ...isMistral && { bos_token: '<s>', eos_token: '</s>' },
+            ...kwargs, ...this.getNamedEffort(kwargs.reasoning_effort),
         });
     }
 

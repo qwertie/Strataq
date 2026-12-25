@@ -28,7 +28,7 @@ export class Tokenizer {
     private readonly pieceCache = new Map<string, number[]>();
     private readonly bytesCache = new Map<number, Uint8Array>();
 
-    /** @param pre the pre-tokenizer: `qwen35` (or empty), `qwen4` or a name starting with `deepseek`. */
+    /** @param pre the pre-tokenizer: `qwen35` (or empty), `qwen4`, `tekken-num3` or a name starting with `deepseek`. */
     constructor(
         /** Gets each token's text, by id. */
         readonly tokens: string[],
@@ -46,12 +46,12 @@ export class Tokenizer {
                 this.ranks.set(m, i);
         });
         const kind = getPreTokenizerKind(pre);
-        this.ignoreMerges = pre === 'qwen4';
+        this.ignoreMerges = pre === 'qwen4' || kind === 'tekken-num3';
         if (kind === 'deepseek3') {
             const patterns = DEEPSEEK3_PATTERNS.map(p => new RegExp(p, 'gu'));
             this.split = text => splitInSequence(patterns, text);
-        } else if (kind === 'qwen35') {
-            const re = new RegExp(QWEN35_PATTERN, 'gu');
+        } else if (kind) {
+            const re = new RegExp(kind === 'qwen35' ? QWEN35_PATTERN : TEKKEN_NUM3_PATTERN, 'gu');
             this.split = text => text.match(re) ?? [];
         } else {
             // Not a fallback: another pre-tokenizer splits text differently, which would silently change prompts
@@ -218,6 +218,16 @@ const QWEN35_PATTERN = String.raw`(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL]
     + String.raw`|\p{White_Space}+(?!\P{White_Space})`
     + String.raw`|\p{White_Space}+`;
 
+/** The `tekken-num3` pre-tokenizer pattern of Mistral 5 (llama.cpp LLAMA_VOCAB_PRE_TYPE_TEKKEN_NUM3): words are split
+ *  where lower case turns to upper case, and numbers into groups of three digits from the right. */
+const TEKKEN_NUM3_PATTERN = (() => {
+    const upper = String.raw`[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]`, lower = String.raw`[\p{Ll}\p{Lm}\p{Lo}\p{M}]`;
+    return String.raw`[^\r\n\p{L}\p{N}]?${upper}*${lower}+|[^\r\n\p{L}\p{N}]?${upper}+${lower}*`
+        + String.raw`|\p{N}{1,3}(?=(?:\p{N}{3})*(?!\p{N}))|\p{N}{1,2}`
+        + String.raw`| ?[^\p{White_Space}\p{L}\p{N}]+[\r\n/]*`
+        + String.raw`|\p{White_Space}*[\r\n]+|\p{White_Space}+(?!\P{White_Space})|\p{White_Space}+`;
+})();
+
 /** The `deepseek3` pre-tokenizer (llama.cpp LLAMA_VOCAB_PRE_TYPE_DEEPSEEK3_LLM): a sequence of patterns, each
  *  splitting the pieces the previous one left, so that digit runs and CJK runs are cut out first. */
 const DEEPSEEK3_PATTERNS = [
@@ -250,9 +260,11 @@ const UNICODE_TO_BYTE = new Map(BYTE_TO_UNICODE.map((ch, b) => [ch, b]));
 
 /** Gets which splitting rule a pack's `pre` names, or undefined for one this file does not know. llama.cpp splits
  *  `qwen4` (Qwen4-35B-A3B's) by the `qwen35` rule, with `ignore_merges`. */
-function getPreTokenizerKind(pre: string): 'qwen35' | 'deepseek3' | undefined {
+function getPreTokenizerKind(pre: string): 'qwen35' | 'deepseek3' | 'tekken-num3' | undefined {
     if (pre === '' || pre === 'qwen35' || pre === 'qwen4')
         return 'qwen35';
+    if (pre === 'tekken-num3')
+        return pre;
     return pre.startsWith('deepseek') ? 'deepseek3' : undefined;
 }
 

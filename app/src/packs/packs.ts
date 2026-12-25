@@ -20,6 +20,7 @@ import { findDrafterTensors, makeDrafterGguf } from './drafter-gguf.ts';
 import { buildDrafter, buildInFileDrafter, DRAFTER_ARCH, hasInFileDrafter } from './drafter-pack.ts';
 import { getShardPaths, readFileRange, readGguf, readGgufModel, type GgufModel, type GgufValue } from './gguf.ts';
 import { buildQwen38Pack, getTrunkLayerCount } from './qwen38-pack.ts';
+import { writeTokenizer } from './tokenizer-export.ts';
 
 /** A model whose pack is ready. */
 export interface PreparedModel {
@@ -39,7 +40,8 @@ export interface PreparedModel {
 
 /** Pack format version of each model architecture Strataq runs. Raising one makes every pack of that architecture
  *  made before be made again. */
-const PACK_VERSIONS: Readonly<Record<string, number>> = { qwen4exp: 2, deepseek41: 1, qwen35moe: 2 };
+const PACK_VERSIONS: Readonly<Record<string, number>> = { qwen4exp: 2, deepseek41: 1, qwen35moe: 2,
+    nemochonk: 1 };
 
 /** The file in a pack that records what it was made from. */
 const SOURCE_FILE = 'strataq-source.json';
@@ -135,10 +137,13 @@ export function getPackFolder(file: string): string {
 }
 
 /** Gets the engine arguments that name a prepared model's files for the engine program `engine`, which go before a
- *  model configuration's own arguments: its pack and its file, and for strata-qwen4, its expert ranking, where to
- *  save what it learns of its experts' use and its drafter, unless the model configuration's `args` choose others. */
+ *  model configuration's own arguments: its pack (strata-nemochonk needs only the tokenizer in it, and takes the
+ *  file instead) and its file, and for strata-qwen4, its expert ranking, where to save what it learns of its
+ *  experts' use and its drafter, unless the model configuration's `args` choose others. */
 export function getModelArgs(file: string, { pack, drafter, expertProfile }: PreparedModel, args: readonly string[],
     engine: string): string[] {
+    if (engine === 'strata-nemochonk')
+        return ['--model', file];
     if (engine !== 'strata-qwen4')
         return ['--pack', pack];
     return ['--pack', pack, '--model', file,
@@ -190,6 +195,8 @@ export async function preparePack(file: string, log: (line: string) => void): Pr
             // The engine starts its RAM store with the experts this ranking puts first
             await copyFile(path.join(STRATAQ_FOLDER, 'data', 'dsv41', getDeepSeekProfile(file)),
                 path.join(out, 'expert-profile.bin'));
+        } else if (arch === 'nemochonk') {
+            await writeTokenizer(metadata, path.join(out, 'tokenizer'));
         } else {
             await buildQwen38Pack(file, out, log);
             await drafter?.build(path.join(out, 'mtp'), log);

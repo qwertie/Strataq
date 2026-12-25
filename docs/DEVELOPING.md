@@ -7,8 +7,8 @@ contributors; the README covers everyday use. The app's tests are in the
 ## Building by hand
 
 `Build-engine.cmd` (Windows) and `Build-engine.sh` (Linux) in the checkout build an engine for the card they find
-(`Build-engine.cmd strata-qwen4`; without a name, both engines `strata-qwen4` and `strata-ds41` plus the picture
-reader) into `engine/build/cuda-release` or
+(`Build-engine.cmd strata-qwen4`; without a name, the engines `strata-qwen4`, `strata-ds41` and
+`strata-nemochonk` plus the picture reader) into `engine/build/cuda-release` or
 `engine/build/hip-release`. The Models page's **Build it** button runs them. For an AMD card they detect the chip
 (`STRATAQ_HIP_ARCH=gfx1100` sets it) and take ROCm from `ROCM_PATH`, else on Windows from `HIP_PATH`, the checkout's
 `.rocm-win` or the `rocm-sdk` command, and on Linux from `/opt/rocm`. They copy the tuning tables of
@@ -20,7 +20,8 @@ per package. The checkout's launchers and `npm start` pass `--checkout`; running
 option to use local builds. For a HIP build it adds the ROCm folder of the build's HIP compiler to the engine's `PATH`
 (Windows) or `LD_LIBRARY_PATH` (Linux).
 
-Build the engine of your model (`strata-qwen4` for Qwen, `strata-ds41` for DeepSeek) with CMake. On
+Build the engine of your model (`strata-qwen4` for Qwen, `strata-ds41` for DeepSeek, `strata-nemochonk` for
+Mistral 5 Nano) with CMake. On
 Windows with an AMD card, use the HIP SDK or a TheRock ROCm folder: set `ROCM_PATH` to it (`rocm-sdk path --root`).
 The engine's vendored ggml and the picture reader share the llama.cpp pin in `engine/third_party/llama.cpp.commit`.
 The MMQ prompt kernels (`ggml-cuda`) are the exception: the vendored tree keeps them at an older commit
@@ -31,7 +32,7 @@ With CMake on Linux, for AMD (HIP):
 ```sh
 cmake -S engine -B build-hip -DCMAKE_BUILD_TYPE=Release -DSTRATA_ENABLE_HIP=ON -DSTRATA_ENABLE_CUDA=OFF \
   -DSTRATA_BUILD_DSV41=ON -DCMAKE_HIP_ARCHITECTURES=gfx1100
-cmake --build build-hip --target strata-qwen4 strata-ds41 -j 8
+cmake --build build-hip --target strata-qwen4 strata-ds41 strata-nemochonk -j 8
 ```
 
 - `CMAKE_HIP_ARCHITECTURES` is one architecture or a list (`"gfx1100;gfx1201"`). At start the engine and

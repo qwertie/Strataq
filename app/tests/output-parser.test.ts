@@ -24,6 +24,17 @@ describe('OutputParser', () => {
             ['content', 'Sure.', null, null], ['tool_call', '', 'get_weather', { city: 'Zagreb', days: 3 }]]);
     });
 
+    it.each([1000000, 3, 1])("reads Mistral's thinking and calls (fed %i characters at a time)", chunk => {
+        const call = (args: string) => `[TOOL_CALLS]get_weather[ARGS]${args}`;
+        const raw = '[THINK]Two cities.[/THINK]Sure.' + call('{"city": "Zagreb", "days": 3}') + call('{"city": "[x]"}');
+        const start = [['reasoning', 'Two cities.', null, null], ['content', 'Sure.', null, null]];
+        expect(parse(raw, false, 'mistral', chunk)).toEqual([...start,
+            ['tool_call', '', 'get_weather', { city: 'Zagreb', days: 3 }],
+            ['tool_call', '', 'get_weather', { city: '[x]' }]]);
+        expect(parse(call('{"city": "Zag'), false, 'mistral', chunk)).toEqual([
+            ['content', call('{"city": "Zag'), null, null]]);
+    });
+
     it('passes a call cut off by the end of the output through as text', () => {
         expect(parse('Hi <tool_call>\n<function=get_weather>', false, 'xml', 4)).toEqual([
             ['content', 'Hi <tool_call>\n<function=get_weather>', null, null]]);

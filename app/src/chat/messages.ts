@@ -54,7 +54,7 @@ export function fromOpenAI(req: OpenAIChatRequest, family: ModelFamily): Convers
     // The vLLM / llama.cpp convention: {"chat_template_kwargs": {"enable_thinking": false}}
     const ctk = req.chat_template_kwargs ?? {};
     if ('enable_thinking' in ctk && !ctk.enable_thinking)
-        kwargs = { enable_thinking: false };
+        kwargs = getEffortKwargs(false, family);
     else if (ctk.reasoning_effort != null)
         kwargs = getEffortKwargs(ctk.reasoning_effort, family);
     return { messages: moveLateSystemToUser(messages), tools: tools.length ? tools : undefined, kwargs };
@@ -99,7 +99,7 @@ export function fromAnthropic(req: AnthropicRequest, family: ModelFamily): Conve
     const tools: ToolDefinition[] = (req.tools ?? []).filter(t => t.name)
         .map(t => ({ name: t.name, description: t.description ?? '', parameters: t.input_schema ?? {} }));
     const thinking = req.thinking, effort = req.output_config?.effort;
-    const kwargs = thinking?.type === 'disabled' ? { enable_thinking: false }
+    const kwargs = thinking?.type === 'disabled' ? getEffortKwargs(false, family)
         : effort ? getEffortKwargs(effort, family)
         : thinking?.budget_tokens ? getEffortKwargs(getBudgetEffort(thinking.budget_tokens), family)
         : {};
@@ -234,14 +234,12 @@ export function encodeReasoning(text: string): string {
 export function getEffortKwargs(value: unknown, family: ModelFamily): Record<string, unknown> {
     if (value == null || value === '')
         return {};
-    if (value === false)
-        return { enable_thinking: false };
     if (family === 'deepseek41' && typeof value === 'number') {
         if (!(value >= 1 && value <= 100))
             throw new RangeError(`unknown reasoning effort ${value}: use none, low, medium, high, max or 1..100`);
         return { reasoning_effort: value };
     }
-    const words = family === 'deepseek41' ? EFFORT_DEEPSEEK : EFFORT_QWEN;
+    const words = EFFORT_WORDS[family];
     const key = String(value).trim().toLowerCase();
     if (!(key in words))
         throw new RangeError(`unknown reasoning effort ${JSON.stringify(value)}: use none, low, medium or high`
@@ -284,6 +282,15 @@ const EFFORT_QWEN: EffortWords = {
 const EFFORT_DEEPSEEK: EffortWords = {
     none: null, off: null, minimal: null, disabled: null, false: null,
     low: 'low', medium: 62, high: 'high', xhigh: 'max', max: 'max', maximum: 'max',
+};
+
+/** Mistral 5's template knows low, high and max, and has no way to turn thinking off. */
+const EFFORT_MISTRAL: EffortWords = {
+    none: 'low', off: 'low', minimal: 'low', disabled: 'low', false: 'low',
+    low: 'low', medium: 'high', high: 'high', xhigh: 'max', max: 'max', maximum: 'max',
+};
+const EFFORT_WORDS: Readonly<Record<ModelFamily, EffortWords>> = {
+    qwen: EFFORT_QWEN, deepseek41: EFFORT_DEEPSEEK, nemochonk: EFFORT_MISTRAL,
 };
 
 /** Marks the `encrypted_content` strings encodeReasoning makes; other servers' are ignored. */
