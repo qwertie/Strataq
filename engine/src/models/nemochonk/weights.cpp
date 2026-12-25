@@ -14,7 +14,7 @@
 namespace strata::nemochonk {
 namespace {
 
-constexpr uint32_t kF32 = 0, kQ8_0 = 8, kBf16 = 30, kMxfp4 = 39;
+constexpr uint32_t kF32 = 0, kQ8_0 = 8, kBf16 = 30, kMxfp4 = 39, kNvfp4 = 40;
 constexpr uint64_t kAlign = 256;
 constexpr uint64_t kStagingBytes = 32ull << 20;   ///< the piece of BF16 weights that is converted at a time
 
@@ -69,7 +69,8 @@ public:
         }
         const uint32_t type = parts[0]->info->type;
         m.type = (int) (type == kBf16 ? kQ8_0 : type);
-        if (!kernels::iq_supported(m.type) || type == kMxfp4)   // (MXFP4: only experts have kernels)
+        // (only experts have kernels for MXFP4; NVFP4 matrices have a scale of their own, which nothing here reads)
+        if (!kernels::iq_supported(m.type) || type == kMxfp4 || type == kNvfp4)
             throw std::runtime_error(names[0].first + " is " + parts[0]->info->type_name() +
                                      ", which no kernel of this engine takes");
         m.n_in = (int) n_in;
@@ -206,7 +207,8 @@ bool Weights::load(const std::string& path, std::string& err) {
             loader.place_matrix(w.moe.latent_up, {{p + "ffn_latent_up.weight", N}}, g.latent_dim);
             const Tensor& up = loader.find(p + "ffn_up_exps.weight", {g.latent_dim, g.n_ff_exp, g.n_expert});
             const Tensor& down = loader.find(p + "ffn_down_exps.weight", {g.n_ff_exp, g.latent_dim, g.n_expert});
-            if (!kernels::native_expert_supported((int) up.info->type, (int) down.info->type, g.latent_dim, g.n_ff_exp))
+            if (up.info->type == kNvfp4 || down.info->type == kNvfp4 ||
+                !kernels::native_expert_supported((int) up.info->type, (int) down.info->type, g.latent_dim, g.n_ff_exp))
                 throw std::runtime_error(p + "ffn_*_exps are " + up.info->type_name() + " and " +
                                          down.info->type_name() + ", which no kernel of this engine takes together");
             w.moe.expert = kernels::native_relu_expert_layout((int) up.info->type, (int) down.info->type, g.latent_dim,

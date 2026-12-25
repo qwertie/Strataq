@@ -208,6 +208,7 @@ public:
         facts.max_rows = kWindowTokens;
         facts.end_tokens = o.end_tokens;
         facts.kv_quantization = "BF16";
+        facts.draft_rule = {kernels::DraftRule::Exact};
         facts.restore_points = core::get_restore_point_cap(regions_.recurrent_bytes, kMaxRestorePoints);
         for (const LayerWeights& w : m_.weights().layers())
             facts.expert_bytes.push_back(w.moe.expert.bytes);
