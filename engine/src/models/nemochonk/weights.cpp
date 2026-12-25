@@ -2,6 +2,7 @@
 #include "strata/models/nemochonk/weights.hpp"
 
 #include "strata/base/gpu/runtime.hpp"
+#include "strata/base/settings.hpp"
 #include "strata/common/artifact/gguf_split.hpp"
 #include "strata/common/kernels/quantize_weights.hpp"
 #include "strata/models/nemochonk/read_geometry.hpp"
@@ -84,9 +85,11 @@ public:
                 throw std::runtime_error(name + " and " + names[0].first + " have different formats");
         }
         const uint32_t type = parts[0]->info->type;
-        m.type = (int) (type == kBf16 ? kQ8_0 : type);
+        const bool converts = type == kBf16 && !keeps_bf16_;
+        w_.has_converted_ = w_.has_converted_ || converts;
+        m.type = (int) (converts ? kQ8_0 : type);
         // (only experts have kernels for MXFP4; NVFP4 matrices have a scale of their own, which nothing here reads)
-        if (!kernels::iq_supported(m.type) || type == kMxfp4 || type == kNvfp4)
+        if (type != kBf16 && (!kernels::iq_supported(m.type) || type == kMxfp4 || type == kNvfp4))
             throw std::runtime_error(names[0].first + " is " + parts[0]->info->type_name() +
                                      ", which no kernel of this engine takes");
         m.n_in = (int) n_in;
@@ -95,7 +98,7 @@ public:
         pointers_.push_back({(const void**) &m.rows, to});
         for (const Tensor* t : parts) {
             copies_.push_back({t->data(), t->info->elements() / (uint64_t) n_in * get_row_bytes(type, n_in), to,
-                               type == kBf16});
+                               converts});
             to += t->info->elements() / (uint64_t) n_in * get_row_bytes((uint32_t) m.type, n_in);
         }
     }
@@ -174,7 +177,7 @@ public:
             uint8_t* to = (uint8_t*) w_.memory_ + c.to;
             for (uint64_t at = 0; ok && at < c.bytes; at += kStagingBytes) {
                 const uint64_t n = std::min(kStagingBytes, c.bytes - at);
-                if (c.is_bf16) {
+                if (c.converts) {
                     ok = core::gpu_copy(staging, c.from + at, (size_t) n);
                     kernels::quantize_weights_q8_0((const uint16_t*) staging, to + at / 64 * 34, (int64_t) (n / 64),
                                                    nullptr);
@@ -198,7 +201,7 @@ private:
     struct Copy {
         const uint8_t* from;
         uint64_t bytes, to;
-        bool is_bf16;   ///< becomes Q8_0
+        bool converts;   ///< from BF16 to Q8_0
     };
     struct Pointer {
         const void** at;
@@ -211,6 +214,7 @@ private:
     }
 
     Weights& w_;
+    const bool keeps_bf16_ = settings().is_on("keep-bf16", false);
     std::map<std::string, Tensor> tensors_;
     std::vector<Copy> copies_;
     std::vector<Pointer> pointers_;

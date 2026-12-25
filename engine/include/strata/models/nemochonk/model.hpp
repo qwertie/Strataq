@@ -116,7 +116,7 @@ private:
     void run_dense(const LayerWeights& w, int n);
     /// Adds the routed experts' output for routed_x_ to update_.
     void run_experts(const MoeWeights& w, size_t layer, int n, int32_t* ids);
-    /// y = m * x for `n` rows; `x` null: for the x of the last call.
+    /// y = m * x for `n` rows; `x` null: for the x of the last call, which has not changed since.
     void multiply(const Matrix& m, const float* x, float* y, int n);
     /// Applies the pending write to the streams and makes the reads.
     void step_residual(const ResidualRead& read, const ResidualRead& read2, int n);
@@ -146,6 +146,8 @@ private:
     float *small_ = nullptr;                     ///< the attention's K, V and index key; the routed layers' logits
     uint8_t* x_q8_ = nullptr;                    ///< the last product's input as q8_1 blocks, or
     uint16_t* x_f16_ = nullptr;                  ///< as FP16, for a prompt's piece
+    const float* last_x_ = nullptr;              ///< that input
+    bool is_x_q8_ = false;                       ///< whether x_q8_ has it already
     GdpInputs prompt_inputs_;                    ///< of the layer that runs, with `keep`
     std::vector<GdpInputs> window_inputs_;       ///< per layer, [kWindowTokens][..]
     int32_t *cells_ = nullptr, *expert_ids_ = nullptr;

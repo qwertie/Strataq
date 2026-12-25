@@ -69,9 +69,9 @@ public:
     Weights(const Weights&) = delete;
     Weights& operator=(const Weights&) = delete;
 
-    /// Opens the model of GGUF file `path` (any of its parts) and copies its dense weights to the current GPU, those
-    /// kept as BF16 converted to Q8_0; those of the drafter in GGUF file `drafter` too, unless it is empty.  False (and
-    /// `err`) when a weight is missing or no kernel takes it.
+    /// Opens the model of GGUF file `path` (any of its parts) and copies its dense weights to the current GPU, BF16
+    /// matrices as Q8_0 unless the setting keep-bf16 is on; those of the drafter in GGUF file `drafter` too, unless it
+    /// is empty.  False (and `err`) when a weight is missing or no kernel takes it.
     bool load(const std::string& path, const std::string& drafter, std::string& err);
 
     const Geometry& geometry() const { return geometry_; }
@@ -87,6 +87,8 @@ public:
     int get_embedding_type() const { return (int) embedding_->type; }
 
     uint64_t get_gpu_bytes() const { return gpu_bytes_; }
+    /// Tells whether matrices were converted from BF16 to Q8_0.
+    bool has_converted() const { return has_converted_; }
     std::vector<std::string> get_file_paths() const;
     /// Gets where the routed experts of each layer are in get_file_paths, those of the drafter's layer last; a layer
     /// without experts has 0 of them.
@@ -105,7 +107,7 @@ private:
     Geometry geometry_;
     std::vector<LayerWeights> layers_;
     DrafterWeights drafter_;
-    bool has_drafter_ = false;
+    bool has_drafter_ = false, has_converted_ = false;
     const float *head_read_ = nullptr, *head_norm_ = nullptr;
     Matrix head_;
     const TensorInfo* embedding_ = nullptr;

@@ -178,6 +178,14 @@ describe('getBitsPerWeight', () => {
         expect(getBitsPerWeight(await Promise.all([first, second].map(readGguf)))).toBe(32);
         expect(getBitsPerWeight([await readGguf(second)].map(f => ({ ...f, tensors: [] })))).toBeUndefined();
     });
+    it('counts 16-bit matrices as the 8-bit ones the engine makes of them, when asked to', async () => {
+        const file = path.join(scratch, 'bits-3.gguf');
+        await writeGguf(file, {}, ['token_embd.weight', 'output.weight'].map(name => ({ name, typeName: 'BF16',
+            shape: [32], getData: async () => Buffer.alloc(64) })));
+        const files = [await readGguf(file)];
+        expect(getBitsPerWeight(files)).toBe(16);
+        expect(getBitsPerWeight(files, true)).toBe((16 + 8.5) / 2);   // (the embedding stays as it is)
+    });
 });
 
 describe('writeTokenizer', () => {

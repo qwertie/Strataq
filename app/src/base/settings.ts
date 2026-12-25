@@ -126,6 +126,12 @@ export const SETTINGS: readonly SettingInfo[] = [
             + 'recommended).', 'setting.kv'),
     },
     {
+        flag: '--keep-bf16', label: t('Keep 16-bit weights'), kind: 'switch', families: ['nemochonk'], default: 'off',
+        help: t('Some model files store part of the weights in 16 bits (such as UD-Q8_K_XL). Normally Strataq turns '
+            + 'those into 8 bits as the model loads, the way Unsloth\'s 8-bit files are made, which halves their memory '
+            + 'and makes answers faster. Turn this on to use them as they are in the file.', 'setting.keep-bf16'),
+    },
+    {
         flag: '--max-context-live', live: true, label: t('Per-conversation token limit (live)'), kind: 'int',
         unit: t('tokens'), min: 1, max: s => getNumber(s.context_capacity), defaultFrom: '--max-context',
         help: s => (s.context_capacity

@@ -418,7 +418,10 @@ public:
     bool switch_drafter(bool on, std::string& err) override;
     void set_draft_rule(kernels::DraftRule) override {}   // (a guess stays when the sampler picks the same token)
     int get_experts_per_token() const override { return (int) m_.geometry().n_expert_used; }
-    void describe(Json& info) const override { info.add("engine", STRATA_VERSION).add("kv", facts.kv_quantization); }
+    void describe(Json& info) const override {
+        info.add("engine", STRATA_VERSION).add("kv", facts.kv_quantization)
+            .add("converted_to_8_bit", m_.weights().has_converted());
+    }
 
 private:
     static bool refuse_split(std::string& err) {

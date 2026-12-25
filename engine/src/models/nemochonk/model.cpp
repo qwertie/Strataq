@@ -2,6 +2,7 @@
 #include "strata/models/nemochonk/model.hpp"
 
 #include "strata/base/gpu/runtime.hpp"
+#include "strata/common/kernels/bf16_gemv.hpp"
 #include "strata/common/kernels/elementwise.hpp"
 #include "strata/common/kernels/native_mmvq.hpp"
 #include "strata/common/kernels/prefill/moe_f16_relu.hpp"
@@ -20,6 +21,7 @@ namespace {
 
 constexpr float kConvEps = 1e-6f;   // of the L2 norm after the convolution (llama.cpp fixes it too)
 constexpr size_t kQ81Block = 36;    // bytes of 32 activations
+constexpr int kBf16 = 30;           // ggml's type id
 constexpr int kGroupedTokens = 128; // whose experts native_expert_grouped computes in one launch
 constexpr int kPromptGroupedTokens = 4096;   // run_relu_experts: more of them share an expert's weights
 constexpr int kPadding = 64;   // weights after each row that the prompt's product unpacks (Gemm::native)
@@ -363,8 +365,17 @@ void Model::multiply(const Matrix& m, const float* x, float* y, int n) {
         prompt_products_.native(x_f16_, m.type, m.rows, y, n, m.n_out, m.n_in);
         return;
     }
-    if (x)
-        kernels::quantize_q8_1_rows(x, n, m.n_in, x_q8_, stream_);
+    if (x) {
+        last_x_ = x;
+        is_x_q8_ = false;
+    }
+    if (m.type == kBf16) {
+        kernels::bf16_gemv_fp32_mmvf_multi(last_x_, m.n_in, (const uint16_t*) m.rows, y, m.n_out, m.n_in, m.n_out, n,
+                                           stream_);
+        return;
+    }
+    if (!std::exchange(is_x_q8_, true))
+        kernels::quantize_q8_1_rows(last_x_, n, m.n_in, x_q8_, stream_);
     // (native_mmvq reads a row once for all tokens; it lacks a few of iq_mmvq's types)
     const auto product = kernels::native_mmvq_supported(m.type) ? kernels::native_mmvq : kernels::iq_mmvq;
     product(m.type, m.rows, x_q8_, y, m.n_in, m.n_out, n, stream_);
