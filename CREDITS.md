@@ -17,6 +17,11 @@ Strataq is a fork of [Strata](https://github.com/Niko1221/Strata) by Niko1221 an
   [Unsloth's GGUFs with the MTP layer](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF).
 - DeepSeek-V4.1-Flash by DeepSeek: the 2-bit GGUFs by ISTA-DASLab and
   [UD-Q8_K_XL](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1017-GGUF) by Unsloth, under DeepSeek's model license.
+- Mistral 5 Nano ([NemoChonk Nano](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview)) by Mistral with
+  NVIDIA, in [Unsloth's GGUFs](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF), under the Mistral 5
+  Ecosystem Open-Weight License, which limits some commercial use by large companies and model hosts (see its card).
+- [Muse Glimmer 1.5](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B) by Meta, in
+  [Unsloth's GGUF](https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF), under Apache-2.0 and Meta's usage policy.
 
 ## Code and data
 
