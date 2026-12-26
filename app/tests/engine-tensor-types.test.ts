@@ -10,6 +10,8 @@ describe('findUnsupportedTypes', () => {
         { name: `blk.${layer}.ffn_down_exps.weight`, typeName: down, shape: [512, 2048, 256] },
     ];
 
+    const tensor = (name: string, typeName: string) => ({ name, typeName, shape: [2048, 2048] });
+
     it("runs the expert types of Unsloth's Qwen4 UD packs, and names those the Qwen engines cannot run", () => {
         const model = [...experts(0, 'IQ2_XXS', 'IQ2_XS'), ...experts(1, 'IQ1_S', 'IQ3_S'),
             ...experts(2, 'Q2_K', 'Q3_K'), ...experts(3, 'MXFP4', 'Q4_K')];
@@ -35,13 +37,31 @@ describe('findUnsupportedTypes', () => {
     });
 
     it('checks the projections the engines read from the GGUF, but not other tensors', () => {
-        const tensor = (name: string, typeName: string) => ({ name, typeName, shape: [2048, 2048] });
         const model = [tensor('blk.0.attn_qkv.weight', 'Q4_1'), tensor('output.weight', 'TQ1_0'),
             tensor('blk.0.ffn_up_shexp.weight', 'BF16'), tensor('blk.0.nextn.eh_proj.weight', 'F16'),
             tensor('blk.0.ssm_alpha.weight', 'Q4_1'), tensor('token_embd.weight', 'Q2_K')];
         // strata-qwen4 reads float projections from the pack
         expect(findUnsupportedTypes('qwen4exp', model)).toEqual(['Q4_1', 'TQ1_0']);
         expect(findUnsupportedTypes('qwen35moe', model)).toEqual(['Q4_1', 'TQ1_0']);
+    });
+
+    it("knows the types of Mistral 5 Nano's engine", () => {
+        const dense = ['attn_q', 'ssm_alpha', 'indexer.attn_q_b', 'ffn_up', 'ffn_down_shexp', 'ffn_latent_up'];
+        const model = (type: string) => dense.map(name => tensor(`blk.0.${name}.weight`, type));
+        expect(findUnsupportedTypes('nemochonk', [...model('BF16'), ...model('Q8_0'), ...experts(0, 'MXFP4', 'MXFP4'),
+            tensor('blk.0.ffn_gate_inp.weight', 'F32')])).toEqual([]);
+        for (const type of ['MXFP4', 'NVFP4', 'F16'])
+            expect(findUnsupportedTypes('nemochonk', model(type))).toEqual([type]);
+        expect(findUnsupportedTypes('nemochonk', experts(0, 'NVFP4', 'Q4_0'))).toEqual(['NVFP4']);
+    });
+
+    it("knows the types of Muse Glimmer's engine", () => {
+        const model = (type: string) =>
+            ['attn_gate', 'ffn_gate', 'ffn_down'].map(name => tensor(`blk.0.${name}.weight`, type));
+        expect(findUnsupportedTypes('muse-glimmer', [...model('Q4_K'), tensor('output.weight', 'BF16'),
+            tensor('blk.0.post_ffw_norm.weight', 'F32')])).toEqual([]);
+        for (const type of ['MXFP4', 'F16'])
+            expect(findUnsupportedTypes('muse-glimmer', model(type))).toEqual([type]);
     });
 
     it('limits no type of an engine without a table (DeepSeek)', () => {

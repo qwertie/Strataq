@@ -14,8 +14,10 @@ export type OutputEvent =
     | { kind: 'reasoning' | 'content'; text: string }
     | { kind: 'tool_call'; call: ToolCall };
 
-/** How a model writes tool calls: Qwen's XML-like form, the Hermes/Qwen3 JSON form, or DeepSeek's DSML. */
-export type ToolSyntax = 'xml' | 'json' | 'dsml';
+/** How a model writes tool calls: Qwen's XML-like form, the Hermes/Qwen3 JSON form, DeepSeek's DSML, Mistral's
+ *  `[TOOL_CALLS]name[ARGS]{...}`, or Glimmer's ATEM, whose output is a series of messages that each start with whom
+ *  they are to. */
+export type ToolSyntax = 'xml' | 'json' | 'dsml' | 'mistral' | 'atem';
 
 /**
  *  Splits a model's streamed output into reasoning, answer text and tool calls. Feed it text deltas as they are
@@ -27,22 +29,24 @@ export type ToolSyntax = 'xml' | 'json' | 'dsml';
  */
 export class OutputParser {
     private buffer = '';
-    private mode: 'reasoning' | 'content' | 'call';
+    /** `header`: before a message's text, in a syntax with message headers. */
+    private mode: 'header' | 'reasoning' | 'content' | 'call';
     /** Whitespace held back at the end of the current section until more text follows it. */
     private pendingSpace = '';
     /** Whitespace held before the current call block, restored if the block turns out to be text. */
     private spaceBeforeCall = '';
     /** True until the current section has emitted non-whitespace text. */
     private atSectionStart = true;
-    private readonly marks: { callStart: string; callEnd: string };
+    /** Whether answer text was emitted. */
+    private hasContent = false;
+    private readonly marks: SyntaxMarks;
     private readonly tools: Map<string, ToolDefinition>;
 
-    /** @param thinking whether the prompt left the model inside a `<think>` section. */
+    /** @param thinking whether the prompt left the model inside a thinking section. */
     constructor(thinking: boolean, tools: readonly ToolDefinition[] = [],
         private readonly syntax: ToolSyntax = 'xml') {
-        this.mode = thinking ? 'reasoning' : 'content';
-        this.marks = syntax === 'dsml' ? { callStart: DSML_CALLS, callEnd: DSML_CALLS_END }
-            : { callStart: '<tool_call>', callEnd: '</tool_call>' };
+        this.marks = MARKS[syntax];
+        this.mode = this.marks.headerEnd ? 'header' : thinking ? 'reasoning' : 'content';
         this.tools = new Map(tools.map(t => [t.name, t]));
     }
 
@@ -61,7 +65,7 @@ export class OutputParser {
         while (this.step(events, true)) { /* consume */ }
         if (this.mode === 'call')
             this.emitCallAsText(events, this.buffer); // a call cut off by the end of the output
-        else
+        else if (this.mode !== 'header')
             this.emitText(events, this.mode, this.buffer);
         this.buffer = '';
         return events;
@@ -69,11 +73,11 @@ export class OutputParser {
 
     /** Consumes what it can of the buffer; returns true if a section changed, so another step may progress. */
     private step(events: OutputEvent[], final: boolean): boolean {
+        const { thinkStart, thinkEnd, callStart, callEnd, headerEnd } = this.marks;
         if (this.mode === 'call') {
-            const end = this.buffer.indexOf(this.marks.callEnd);
-            if (end < 0)
+            const block = this.findCallBlock(final);
+            if (!block)
                 return false;
-            const block = this.buffer.slice(0, end + this.marks.callEnd.length);
             this.buffer = this.buffer.slice(block.length);
             const calls = this.parseCalls(block);
             if (calls) {
@@ -84,20 +88,34 @@ export class OutputParser {
             }
             return true;
         }
-        const marks = this.mode === 'reasoning'
-            ? [THINK_END, this.marks.callStart]
-            : [THINK_START, this.marks.callStart];
+        if (this.mode === 'header') {
+            const end = this.buffer.indexOf(headerEnd!);
+            if (end < 0)
+                return false;
+            const recipient = /\bto=(\S+)/.exec(this.buffer.slice(0, end))?.[1];
+            this.buffer = this.buffer.slice(end + headerEnd!.length);
+            const kind = recipient === 'self' ? 'reasoning' : 'content';
+            this.startSection(kind);
+            if (kind === 'content' && this.hasContent)   // (after an earlier message to the reader, such as an update)
+                this.pendingSpace = '\n\n';
+            return true;
+        }
+        // (a call without an end mark, which thinking may only mention, would swallow the rest of the output; and after
+        // a header that says it is thinking, there are no calls)
+        const marks = this.mode === 'content' ? [headerEnd ? thinkEnd : thinkStart, callStart]
+            : callEnd && !headerEnd ? [thinkEnd, callStart] : [thinkEnd];
         const found = findFirst(this.buffer, marks);
         if (found) {
             this.emitText(events, this.mode, this.buffer.slice(0, found.index));
-            this.buffer = this.buffer.slice(
-                found.index + (found.mark === this.marks.callStart ? 0 : found.mark.length));
-            if (found.mark === this.marks.callStart) {
+            this.buffer = this.buffer.slice(found.index + (found.mark === callStart ? 0 : found.mark.length));
+            if (found.mark === callStart) {
                 this.mode = 'call';
                 this.spaceBeforeCall = this.pendingSpace;
                 this.pendingSpace = '';
+            } else if (headerEnd) {
+                this.mode = 'header';
             } else {
-                this.startSection(found.mark === THINK_END ? 'content' : 'reasoning');
+                this.startSection(found.mark === thinkEnd ? 'content' : 'reasoning');
             }
             return true;
         }
@@ -106,6 +124,19 @@ export class OutputParser {
         this.emitText(events, this.mode, this.buffer.slice(0, this.buffer.length - keep));
         this.buffer = this.buffer.slice(this.buffer.length - keep);
         return false;
+    }
+
+    /** Gets the call block at the start of the buffer once it is complete. A block of a syntax without an end mark
+     *  ends where the next one starts, or with the output (`final`). One that its message ends before its end mark ends
+     *  there, incomplete. */
+    private findCallBlock(final: boolean): string | undefined {
+        const { callStart, callEnd, thinkEnd, headerEnd } = this.marks;
+        if (callEnd) {
+            const end = findFirst(this.buffer, headerEnd ? [callEnd, thinkEnd] : [callEnd]);
+            return end && this.buffer.slice(0, end.index + (end.mark === callEnd ? callEnd.length : 0));
+        }
+        const next = this.buffer.indexOf(callStart, callStart.length);
+        return next >= 0 ? this.buffer.slice(0, next) : final ? this.buffer : undefined;
     }
 
     private startSection(mode: 'reasoning' | 'content') {
@@ -136,6 +167,7 @@ export class OutputParser {
                 events.push({ kind, text: out });
             this.pendingSpace = '';
             this.atSectionStart = false;
+            this.hasContent ||= kind === 'content';
         }
         this.pendingSpace += text.slice(body.length);
     }
@@ -143,8 +175,7 @@ export class OutputParser {
     /** Gets the calls in a complete call block, or undefined if it is not a valid call of declared tools. */
     private parseCalls(block: string): ToolCall[] | undefined {
         try {
-            const raw = this.syntax === 'dsml' ? parseDsml(block) : this.syntax === 'json' ? parseJson(block)
-                : parseXml(block);
+            const raw = PARSERS[this.syntax](block);
             const tools = raw.map(c => this.findTool(c.name));
             if (!raw.length || !tools.every(t => t))
                 return undefined;
@@ -170,13 +201,41 @@ export class OutputParser {
 export function getToolSyntax(templateSource: string): ToolSyntax {
     if (templateSource.includes('DSML'))
         return 'dsml';
+    if (templateSource.includes('<atem:function_calls>'))
+        return 'atem';
+    if (templateSource.includes('[TOOL_CALLS]'))
+        return 'mistral';
     return templateSource.includes('<function=') ? 'xml' : 'json';
 }
 
-const THINK_START = '<think>';
-const THINK_END = '</think>';
-const DSML_CALLS = '<｜DSML｜ calls>';
-const DSML_CALLS_END = '</｜DSML｜ calls>';
+/** The marks around the thinking and the tool calls in a model's output. */
+interface SyntaxMarks {
+    thinkStart: string;
+    thinkEnd: string;
+    callStart: string;
+    /** Absent if a call ends where the next one starts, or with the output. */
+    callEnd?: string;
+    /** Ends the header that starts each message (` to=self<|message|>`), if messages have one; `thinkEnd` then ends
+     *  every message, and the header says whether it is thinking. */
+    headerEnd?: string;
+}
+
+const THINK_TAGS = { thinkStart: '<think>', thinkEnd: '</think>' };
+const TOOL_CALL_TAGS = { ...THINK_TAGS, callStart: '<tool_call>', callEnd: '</tool_call>' };
+const MARKS: Readonly<Record<ToolSyntax, SyntaxMarks>> = {
+    xml: TOOL_CALL_TAGS,
+    json: TOOL_CALL_TAGS,
+    dsml: { ...THINK_TAGS, callStart: '<｜DSML｜ calls>', callEnd: '</｜DSML｜ calls>' },
+    mistral: { thinkStart: '[THINK]', thinkEnd: '[/THINK]', callStart: '[TOOL_CALLS]' },
+    atem: { thinkStart: '', thinkEnd: '<|eom|>', callStart: '<atem:function_calls>', callEnd: '</atem:function_calls>',
+        headerEnd: '<|message|>' },
+};
+
+/** Gets the calls in a complete call block, by syntax. */
+const PARSERS: Readonly<Record<ToolSyntax, (block: string) => RawCall[]>> = {
+    xml: parseXml, json: parseJson, dsml: parseDsml, mistral: parseMistral,
+    atem: parseAtem,
+};
 
 /** A call before its arguments are converted: values are text, except where the syntax carries JSON. */
 interface RawCall {
@@ -202,9 +261,36 @@ function parseJson(block: string): RawCall[] {
     let args = value.arguments ?? value.parameters ?? {};
     if (typeof args === 'string')
         args = JSON.parse(args);
-    if (typeof value.name !== 'string' || !args || typeof args !== 'object' || Array.isArray(args))
+    return makeRawCall(value.name, args);
+}
+
+/** Reads Mistral's `[TOOL_CALLS]NAME[ARGS]{...}`. */
+function parseMistral(block: string): RawCall[] {
+    const [, name, args] = /^\[TOOL_CALLS\]([^[]+)\[ARGS\]([\s\S]*)$/.exec(block) ?? [];
+    return makeRawCall(name?.trim(), JSON.parse(args));
+}
+
+/** Reads Glimmer's `<atem:invoke name="N"><atem:parameter name="P">V</atem:parameter>...</atem:invoke>`. */
+function parseAtem(block: string): RawCall[] {
+    return [...block.matchAll(/<atem:invoke name="([^"]*)">([\s\S]*?)<\/atem:invoke>/g)].map(([, name, body]) => ({
+        name: decodeAttribute(name),
+        arguments: Object.fromEntries(
+            [...body.matchAll(/<atem:parameter name="([^"]*)">([\s\S]*?)<\/atem:parameter>/g)]
+                .map(([, key, value]) => [decodeAttribute(key), value])),
+    }));
+}
+
+/** Undoes the escapes that Glimmer's template writes in the names of tools and parameters. */
+function decodeAttribute(text: string): string {
+    return text.replace(/&(lt|gt|quot|#39|amp);/g, (_, name: keyof typeof ESCAPES) => ESCAPES[name]);
+}
+const ESCAPES = { 'lt': '<', 'gt': '>', 'quot': '"', '#39': "'", 'amp': '&' };
+
+/** Gets the call of `name` with the JSON value `args`; none if either is not what a call needs. */
+function makeRawCall(name: unknown, args: unknown): RawCall[] {
+    if (typeof name !== 'string' || !args || typeof args !== 'object' || Array.isArray(args))
         return [];
-    return [{ name: value.name, arguments: args as Record<string, unknown> }];
+    return [{ name, arguments: args as Record<string, unknown> }];
 }
 
 /** Reads DeepSeek's DSML: `<｜DSML｜invoke name="N"><｜DSML｜parameter name="P" string="true|false">V</…>`.

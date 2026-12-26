@@ -12,10 +12,10 @@
 //     of GRP_NC), unused grid rows (cap_groups > groups), scattered destinations; bitwise, new vs old, the rows it
 //     must not write included.
 //
-// Random bytes are valid codes for every format here (all grid indices are in range); only the fp16 block scales
-// are set, small enough that the grouped path's SwiGLU output keeps a finite fp16 q8_1 scale.
+// The blocks' scales are small enough that the grouped path's SwiGLU output keeps a finite fp16 q8_1 scale.
 #include "strata/common/kernels/f16_bits.hpp"
 #include "strata/common/kernels/iq_kernels.hpp"
+#include "../../../tests/random_blocks.hpp"
 #include "strata/common/kernels/native_mmvq.hpp"
 
 #include <cuda_runtime.h>
@@ -51,50 +51,6 @@ T* dalloc(size_t n) {
     return p;
 }
 
-const char* name_of(int t) {
-    switch (t) {
-        case 16: return "IQ2_XXS";
-        case 17: return "IQ2_XS";
-        case 18: return "IQ3_XXS";
-        case 20: return "IQ4_NL";
-        case 21: return "IQ3_S";
-        case 22: return "IQ2_S";
-        case 23: return "IQ4_XS";
-        case 29: return "IQ1_M";
-        case 42: return "Q2_0";
-        case 12: return "Q4_K";
-        case 13: return "Q5_K";
-        case 7: return "Q5_1";
-        case 8: return "Q8_0";
-        default: return "?";
-    }
-}
-int block_values(int t) { return (t == 20 || t == 7 || t == 8) ? 32 : t == 42 ? 64 : 256; }
-
-// `rows` rows of `n` values of format t: random bytes, then a finite fp16 scale in every block
-std::vector<uint8_t> random_rows(int t, int64_t rows, int64_t n, std::mt19937& rng) {
-    const size_t rb = k::iq_row_bytes(t, n), bs = k::iq_row_bytes(t, block_values(t));
-    std::vector<uint8_t> w((size_t) rows * rb);
-    std::uniform_int_distribution<int> byte(0, 255), ex(2, 8), man(0, 1023), sgn(0, 3);
-    for (auto& b : w) b = (uint8_t) byte(rng);
-    for (size_t o = 0; o < w.size(); o += bs) {
-        if (t == 29) {
-            // IQ1_M: the fp16 scale is the top nibbles of the four scale words (bytes 48..55); nibble 3 carries the
-            // sign and the exponent's top bits: 0x1 / 0x2 (or 0x9 / 0xA) keeps it in 2^-11 .. 2^-3
-            const uint8_t nib = (uint8_t) ((sgn(rng) == 0 ? 0x8 : 0x0) | (1 + (byte(rng) & 1)));
-            w[o + 55] = (uint8_t) ((w[o + 55] & 0x0F) | (nib << 4));
-        } else {
-            const uint16_t h = (uint16_t) ((sgn(rng) == 0 ? 0x8000 : 0) | (ex(rng) << 10) | man(rng));   // 2^-13 .. 2^-6
-            std::memcpy(&w[o], &h, 2);
-            if (t == 12 || t == 13 || t == 7) {   // Q4_K / Q5_K (d, dmin) and Q5_1 (d, m): the second half is finite too
-                const uint16_t h2 = (uint16_t) ((sgn(rng) == 0 ? 0x8000 : 0) | (ex(rng) << 10) | man(rng));
-                std::memcpy(&w[o + 2], &h2, 2);
-            }
-        }
-    }
-    return w;
-}
-
 std::vector<float> random_x(size_t n, std::mt19937& rng) {
     std::normal_distribution<float> nd(0.f, 1.f);
     std::vector<float> x(n);
@@ -116,7 +72,7 @@ std::vector<double> dequant_q8_1(const std::vector<uint8_t>& q, size_t n) {
 
 // ------------------------------------------------------------------------------------------------ (1) iq_mmvq
 void check_mmvq(int t, int n_in, int n_out, cudaStream_t s, std::mt19937& rng) {
-    const auto w = random_rows(t, n_out, n_in, rng);
+    const auto w = random_blocks::make_rows(t, n_out, n_in, rng);
     uint8_t* dw = dalloc<uint8_t>(w.size());
     ck(cudaMemcpy(dw, w.data(), w.size(), cudaMemcpyHostToDevice), "w");
     // the double reference's weights: the GPU dequantizer (iq_parity checks it against gguf-py)
@@ -167,11 +123,11 @@ void check_mmvq(int t, int n_in, int n_out, cudaStream_t s, std::mt19937& rng) {
         worst = std::max(worst, rel);
         if (diff != 0 || !finite || !(rel < 1e-2)) {
             std::printf("  %-8s %5d x %5d  ncols %2d: %zu outputs differ from the old kernel, ref rel %.2e%s  FAIL\n",
-                        name_of(t), n_out, n_in, nc, diff, rel, finite ? "" : ", non-finite");
+                        random_blocks::get_name(t).c_str(), n_out, n_in, nc, diff, rel, finite ? "" : ", non-finite");
             ++bad;
         }
     }
-    std::printf("%-8s type %2d  %5d x %5d  iq_mmvq ncols 1..8, 11: %s (ref rel <= %.2e)\n", name_of(t), t, n_out, n_in,
+    std::printf("%-8s type %2d  %5d x %5d  iq_mmvq ncols 1..8, 11: %s (ref rel <= %.2e)\n", random_blocks::get_name(t).c_str(), t, n_out, n_in,
                 bad ? "FAIL" : "bitwise equal to the old kernel", worst);
     g_fail += bad;
     cudaFree(dw); cudaFree(dwf); cudaFree(dx); cudaFree(dxq); cudaFree(dy_old); cudaFree(dy_new);
@@ -206,8 +162,8 @@ struct Grouped {
         std::vector<unsigned long long> ptr;
         for (int g = 0; g < n_groups; ++g) {
             // one blob per group: gate rows | up rows (format gu, H values) | down rows (format dt, FF values)
-            auto b = random_rows(gu, 2 * FF, H, rng);
-            const auto d = random_rows(dt, H, FF, rng);
+            auto b = random_blocks::make_rows(gu, 2 * FF, H, rng);
+            const auto d = random_blocks::make_rows(dt, H, FF, rng);
             b.insert(b.end(), d.begin(), d.end());
             if (b.size() != L.bytes) { std::fprintf(stderr, "blob size %zu != %zu\n", b.size(), L.bytes); std::exit(2); }
             uint8_t* db = dalloc<uint8_t>(b.size());
@@ -281,8 +237,8 @@ void check_grouped(int gu, int dt, int64_t H, int64_t FF, cudaStream_t s, std::m
         if (i < (size_t) G.n_ent * H) { finite = finite && std::isfinite(b[i]) && std::isfinite(c[i]); }
     }
     const bool ok = diff == 0 && diff_ed == 0 && finite;
-    std::printf("%-8s/%-7s %5lld x %4lld  native_expert_grouped, %d groups, %d entries: %s\n", name_of(gu),
-                name_of(dt), (long long) H, (long long) FF, G.n_groups, G.n_ent,
+    std::printf("%-8s/%-7s %5lld x %4lld  native_expert_grouped, %d groups, %d entries: %s\n", random_blocks::get_name(gu).c_str(),
+                random_blocks::get_name(dt).c_str(), (long long) H, (long long) FF, G.n_groups, G.n_ent,
                 ok ? "bitwise equal to the old kernels" : "FAIL");
     if (!ok) {
         std::printf("  %zu (multi) / %zu (expdec) of %zu floats differ%s\n", diff, diff_ed, a.size(),
@@ -312,7 +268,7 @@ void bench(cudaStream_t s, std::mt19937& rng) {
     std::printf("\n--bench: microseconds per call, old (per-column decode) / new (decode once), idle GPU assumed\n");
     const int n_in = 2560, n_out = 8192, it = 200;
     for (int t : {16, 17, 18, 21, 22, 29}) {
-        const auto w = random_rows(t, n_out, n_in, rng);
+        const auto w = random_blocks::make_rows(t, n_out, n_in, rng);
         uint8_t* dw = dalloc<uint8_t>(w.size());
         ck(cudaMemcpy(dw, w.data(), w.size(), cudaMemcpyHostToDevice), "w");
         const auto x = random_x((size_t) 8 * n_in, rng);
@@ -321,7 +277,7 @@ void bench(cudaStream_t s, std::mt19937& rng) {
         uint8_t* dxq = dalloc<uint8_t>((size_t) 8 * (n_in / 32) * 36);
         k::quantize_q8_1_rows(dx, 8, n_in, dxq, s);
         float* dy = dalloc<float>((size_t) 8 * n_out);
-        std::printf("%-8s iq_mmvq %d x %d:", name_of(t), n_out, n_in);
+        std::printf("%-8s iq_mmvq %d x %d:", random_blocks::get_name(t).c_str(), n_out, n_in);
         for (int nc = 1; nc <= 8; ++nc) {
             float us[2];
             for (int old = 1; old >= 0; --old) {
@@ -336,7 +292,7 @@ void bench(cudaStream_t s, std::mt19937& rng) {
     }
     // the verify window's shape: 2560 x 640 experts, 16 groups of m entries each
     for (int gu : {16, 17, 18, 21, 22, 29}) {
-        std::printf("%-8s/Q2_0 grouped, 16 groups of m entries:", name_of(gu));
+        std::printf("%-8s/Q2_0 grouped, 16 groups of m entries:", random_blocks::get_name(gu).c_str());
         for (int m : {1, 2, 3, 4, 8}) {
             Grouped G(gu, 42, 2560, 640, std::vector<int>(16, m), 8, rng);
             float us[2];

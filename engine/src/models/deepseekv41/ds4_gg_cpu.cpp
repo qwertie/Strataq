@@ -42,7 +42,7 @@ size_t act_size(int act, int k) { return act == kActQ8F ? kc::q8f_bytes(k) : row
 bool gg_cpu_type(int type) {
     // every type ggml-cpu has a row dot for (ds4_gguf.cu's known types); the i-quants with a device kernel are usually
     // placed in VRAM, but a pack may hand any of them to this lane.  MXFP4 (39) comes here only beside a low-bit type
-    // (a layer of MXFP4 alone takes ds4_gguf_cpu.cpp's rows)
+    // (a layer of MXFP4 alone takes mxfp4_rows.cpp's rows)
     switch (type) {
         case 10: case 11: case 12: case 13: case 14: case 16: case 17: case 18: case 19: case 20: case 21: case 22:
         case 23: case 29: case 39: return true;

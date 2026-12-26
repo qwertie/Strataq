@@ -737,6 +737,27 @@ inline std::string check_architecture_qwen35moe(const GgufFile& g) {
     return {};
 }
 
+/// Reads the integer metadata key `key` into `out`: true when it is present and positive, or absent and not
+/// `required` (`out` is then kept); else false, and `err` names the key and the problem.
+inline bool read_positive_int(const GgufFile& f, const std::string& key, int64_t& out, bool required,
+                              std::string& err) {
+    const MetaValue* v = f.get(key);
+    if (!v) {
+        if (required) err = "missing " + key;
+        return !required;
+    }
+    if (!v->is_num() || v->type == MetaType::F32 || v->type == MetaType::F64 || v->type == MetaType::BOOL) {
+        err = key + " is not an integer";
+        return false;
+    }
+    if ((int64_t) v->u <= 0) {
+        err = key + " = " + std::to_string((int64_t) v->u) + ", it must be positive";
+        return false;
+    }
+    out = (int64_t) v->u;
+    return true;
+}
+
 // ---- the model's geometry from its metadata, and the architecture guard (P1.S2).  The engine runs ONE
 // architecture, qwen4exp.  Its dimensions are read from the file (llama.cpp's key names under the arch prefix)
 // and then checked against the shapes the kernels are compiled for (core/geometry.hpp), so a file of another
@@ -754,23 +775,8 @@ inline std::string read_geometry(const GgufFile& f, core::ModelGeometry& g) {
     if (arch->s != "qwen4exp") return "architecture is '" + arch->s + "', this engine requires 'qwen4exp'";
     const std::string p = "qwen4exp.";
     std::string err;
-    // an integer key into `out`: present and positive, or absent and not `required`
     auto read_int = [&](const char* key, int64_t& out, bool required) {
-        const MetaValue* v = f.get(p + key);
-        if (!v) {
-            if (required) err = "missing " + p + key;
-            return !required;
-        }
-        if (!v->is_num() || v->type == MetaType::F32 || v->type == MetaType::F64 || v->type == MetaType::BOOL) {
-            err = p + key + " is not an integer";
-            return false;
-        }
-        if ((int64_t) v->u <= 0) {
-            err = p + key + " = " + std::to_string((int64_t) v->u) + ", it must be positive";
-            return false;
-        }
-        out = (int64_t) v->u;
-        return true;
+        return read_positive_int(f, p + key, out, required, err);
     };
     struct Key {
         const char* key;

@@ -504,7 +504,8 @@ async function measureInEngine(plan: Plan, args: Record<string, string | number>
         const engineExe = getEngineCommand(entry, logs, getCheckoutEngineFolders()).exe;
         return {
             inputs: {
-                model: await findModelName(entry), ...await findQuant(entry),
+                model: await findModelName(entry),
+                ...await findQuant(entry, model.engine.info.converted_to_8_bit === true),
                 modelSpec: formatModelSpec(getModelWeights(s)),
                 commit: getCommit(),
                 engineSha256: createHash('sha256').update(await readFile(engineExe)).digest('hex'),
@@ -758,14 +759,18 @@ async function findModelName(entry: ModelConfigEntry): Promise<string> {
         await readModelName(model.file).catch(() => undefined)) : undefined;
     const config = entry.config;
     return family?.id ?? (getFamily(config) === 'deepseek41' ? 'DeepSeek-V4.1-Flash'
+        : getFamily(config) === 'nemochonk' ? 'Mistral-5-Nano'
         : config.arch === 'qwen35moe' ? 'Qwen3.6-35B-A3B'
         : findSizedModel(config) === 'qwen4' ? 'Qwen4-35B-A3B' : 'Qwen3.8-Flash-Next');
 }
 
 /** Finds the quant: its name from the model's file name (or a Strata-era model configuration's pack folder name),
  *  without the model's name, GGUF quant names in capitals; and its bits per weight from the model's files, if they
- *  can be read. A model configuration that names a folder gets its model file's name. */
-async function findQuant(entry: ModelConfigEntry): Promise<Pick<EntryInputs, 'quant' | 'bitsPerWeight'>> {
+ *  can be read. A model configuration that names a folder gets its model file's name. `convertedTo8Bit`: the engine
+ *  turned the file's 16-bit matrices into 8-bit ones, which the quant's name and bits per weight then say, so that
+ *  results with and without that stay apart. */
+async function findQuant(entry: ModelConfigEntry, convertedTo8Bit: boolean)
+    : Promise<Pick<EntryInputs, 'quant' | 'bitsPerWeight'>> {
     const pack = getArg(entry.config.args, '--pack');
     const model = await findModel(entry);
     const file = model && 'file' in model ? model.file : undefined;
@@ -774,8 +779,9 @@ async function findQuant(entry: ModelConfigEntry): Promise<Pick<EntryInputs, 'qu
     const quant = name.replace(/^(qwen3\.[68](?:-flash-next|-35b-a3b)?|deepseek-v4\.1-flash)-/i, '');
     // (only the headers: readGgufModel refuses types it has no block size for, such as Gyro's TQ1_0)
     const bitsPerWeight = file && await Promise.all(getShardPaths(file).map(readGguf))
-        .then(getBitsPerWeight, () => undefined);
-    return { quant: /^(i?q\d|bf16|f16)/i.test(quant) ? quant.toUpperCase() : quant,
+        .then(files => getBitsPerWeight(files, convertedTo8Bit), () => undefined);
+    return { quant: (/^(i?q\d|bf16|f16)/i.test(quant) ? quant.toUpperCase() : quant)
+            + (convertedTo8Bit ? ' → 8-bit' : ''),
         ...bitsPerWeight && { bitsPerWeight: Number(bitsPerWeight.toFixed(3)) } };
 }
 

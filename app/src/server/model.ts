@@ -64,10 +64,7 @@ export class LoadedModel {
             this.pictures = pictures;
         this.family = getFamily(entry.config);
         this.syntax = this.family === 'deepseek41' ? 'dsml' : getToolSyntax(template.source);
-        const endTexts = this.family === 'deepseek41'
-            ? ['<｜end▁of▁sentence｜>']
-            : ['<|im_end|>', '<|endoftext|>'];
-        this.stopIds = new Set(endTexts.map(t => tokenizer.findId(t)).filter(id => id !== undefined));
+        this.stopIds = new Set(END_TEXTS[this.family].map(t => tokenizer.findId(t)).filter(id => id !== undefined));
         this.turnOpeners = findTurnOpeners(tokenizer, this.family);
     }
 
@@ -85,9 +82,10 @@ export class LoadedModel {
         const template = ChatTemplate.load(folder, family);
         const command = getEngineCommand(prepared, logsFolder, engines);
         const setup = await findPictureSetup(prepared, command, engines);
-        // The Qwen engines' --vision is a switch, which a model configuration's "--vision off" must not reach
-        if (family === 'qwen')
-            command.args = setArg(command.args, '--vision', 'readers' in setup);
+        // The Qwen engines' --vision is a switch, which a model configuration's "--vision off" must not reach;
+        // Mistral's and Glimmer's have none
+        if (family !== 'deepseek41')
+            command.args = setArg(command.args, '--vision', family === 'qwen' && 'readers' in setup);
         log?.(STARTING_ENGINE);
 
         const engine = await Engine.start(command, { readyTimeoutS: entry.config.engine_ready_s, signal,
@@ -239,11 +237,19 @@ export class LoadedModel {
     /** Gets the sampling the model card recommends, overridden by the model configuration's `sampling`. */
     getDefaultSampling(thinking: boolean): SamplingRequest {
         const card = this.family === 'deepseek41' ? { temperature: 1.0, top_p: 1.0 }
+            : this.family === 'nemochonk' ? { temperature: 1.0, top_p: 1.0, min_p: 0.005 }
+            : this.family === 'glimmer' ? { temperature: 1.0, top_p: 0.95, top_k: 64 }
             : thinking ? { temperature: 1.0, top_p: 0.95, top_k: 20 }
             : { temperature: 0.7, top_p: 0.8, top_k: 20, presence_penalty: 1.5 };
         return { ...card, ...this.entry.config.sampling };
     }
 }
+
+/** The texts of the tokens that end an answer. */
+const END_TEXTS: Readonly<Record<ModelFamily, readonly string[]>> = {
+    qwen: ['<|im_end|>', '<|endoftext|>'], deepseek41: ['<｜end▁of▁sentence｜>'], nemochonk: ['</s>'],
+    glimmer: ['<|eot|>', '<|end_of_text|>'],
+};
 
 /** Tokens kept free at the end of the context (the engine needs a few for its own bookkeeping). */
 const CONTEXT_SLACK = 8;

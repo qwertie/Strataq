@@ -1,0 +1,308 @@
+[
+ {
+  "name": "single user",
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Hello!"
+    }
+   ]
+  },
+  "rendered": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Hello![/INST]"
+ },
+ {
+  "name": "system + user",
+  "request": {
+   "messages": [
+    {
+     "role": "system",
+     "content": "Be brief."
+    },
+    {
+     "role": "user",
+     "content": "Weather?"
+    }
+   ]
+  },
+  "rendered": "<s>[SYSTEM_PROMPT]Be brief.[/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Weather?[/INST]"
+ },
+ {
+  "name": "multi-turn",
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Hi"
+    },
+    {
+     "role": "assistant",
+     "content": "Hello.  "
+    },
+    {
+     "role": "user",
+     "content": "And\n\nyou?"
+    }
+   ]
+  },
+  "rendered": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Hi[/INST]Hello.</s>[INST]And\n\nyou?[/INST]"
+ },
+ {
+  "name": "thinking kept",
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "2+2?"
+    },
+    {
+     "role": "assistant",
+     "content": "4",
+     "reasoning_content": "Easy."
+    },
+    {
+     "role": "user",
+     "content": "3+3?"
+    }
+   ]
+  },
+  "rendered": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]2+2?[/INST][THINK]Easy.[/THINK]4</s>[INST]3+3?[/INST]"
+ },
+ {
+  "name": "low effort",
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Hi"
+    }
+   ],
+   "reasoning_effort": "low"
+  },
+  "rendered": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"low\"}[/MODEL_SETTINGS][INST]Hi[/INST]"
+ },
+ {
+  "name": "no thinking",
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Hi"
+    }
+   ],
+   "reasoning_effort": "none"
+  },
+  "rendered": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"low\"}[/MODEL_SETTINGS][INST]Hi[/INST]"
+ },
+ {
+  "name": "medium effort",
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Hi"
+    }
+   ],
+   "reasoning_effort": "medium"
+  },
+  "rendered": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Hi[/INST]"
+ },
+ {
+  "name": "strongest effort",
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Hi"
+    }
+   ],
+   "reasoning_effort": "xhigh"
+  },
+  "rendered": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"max\"}[/MODEL_SETTINGS][INST]Hi[/INST]"
+ },
+ {
+  "name": "unicode",
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "naïve 東京 😀 <b>&amp;</b>"
+    }
+   ]
+  },
+  "rendered": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]naïve 東京 😀 <b>&amp;</b>[/INST]"
+ },
+ {
+  "name": "tools",
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Weather in Oslo?"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "description": "Get the weather – \"now\"",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "city": {
+         "type": "string"
+        },
+        "days": {
+         "type": "integer",
+         "default": 1
+        }
+       },
+       "required": [
+        "city"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "get_time",
+      "parameters": {
+       "type": "object",
+       "properties": {}
+      }
+     }
+    }
+   ]
+  },
+  "rendered": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Get the weather – \\\"now\\\"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}, \"days\": {\"type\": \"integer\", \"default\": 1}}, \"required\": [\"city\"]}}}, {\"type\": \"function\", \"function\": {\"name\": \"get_time\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Weather in Oslo?[/INST]"
+ },
+ {
+  "name": "tool call and result",
+  "request": {
+   "messages": [
+    {
+     "role": "system",
+     "content": "S"
+    },
+    {
+     "role": "user",
+     "content": "Weather in Oslo?"
+    },
+    {
+     "role": "assistant",
+     "content": "Let me look.",
+     "tool_calls": [
+      {
+       "id": "a1",
+       "type": "function",
+       "function": {
+        "name": "get_weather",
+        "arguments": "{\"city\": \"Oslo\", \"days\": 2}"
+       }
+      },
+      {
+       "id": "a2",
+       "type": "function",
+       "function": {
+        "name": "get_time",
+        "arguments": "{}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "a1",
+     "content": "{\"t\": -3}"
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "a2",
+     "content": "12:00"
+    },
+    {
+     "role": "assistant",
+     "content": "-3 °C at noon."
+    },
+    {
+     "role": "user",
+     "content": "Thanks"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "description": "Get the weather – \"now\"",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "city": {
+         "type": "string"
+        },
+        "days": {
+         "type": "integer",
+         "default": 1
+        }
+       },
+       "required": [
+        "city"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "get_time",
+      "parameters": {
+       "type": "object",
+       "properties": {}
+      }
+     }
+    }
+   ]
+  },
+  "rendered": "<s>[SYSTEM_PROMPT]S[/SYSTEM_PROMPT][AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Get the weather – \\\"now\\\"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}, \"days\": {\"type\": \"integer\", \"default\": 1}}, \"required\": [\"city\"]}}}, {\"type\": \"function\", \"function\": {\"name\": \"get_time\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Weather in Oslo?[/INST]Let me look.[TOOL_CALLS]get_weather[ARGS]{\"city\": \"Oslo\", \"days\": 2}[TOOL_CALLS]get_time[ARGS]{}</s>[TOOL_RESULTS]{\"t\": -3}[/TOOL_RESULTS][TOOL_RESULTS]12:00[/TOOL_RESULTS]-3 °C at noon.</s>[INST]Thanks[/INST]"
+ },
+ {
+  "name": "text parts",
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "One"
+      },
+      {
+       "type": "text",
+       "text": "Two"
+      }
+     ]
+    }
+   ]
+  },
+  "rendered": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]OneTwo[/INST]"
+ },
+ {
+  "name": "two user turns in a row",
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "One"
+    },
+    {
+     "role": "user",
+     "content": "Two"
+    }
+   ]
+  },
+  "rendered": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]One\n\nTwo[/INST]"
+ }
+]

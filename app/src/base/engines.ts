@@ -30,6 +30,9 @@ export const ENGINES: readonly EngineProgram[] = [
         otherArchs: ['qwen35moe'], model: 'Qwen3.8, Qwen4 and Qwen3.6',
         packFiles: ['native_experts.txt', 'index.txt'] },
     { name: 'strata-ds41', arch: 'deepseek41', model: 'DeepSeek V4.1', packFiles: ['ds4.txt'] },
+    // Mistral 5 Nano, whose open weights are called NemoChonk
+    { name: 'strata-nemochonk', arch: 'nemochonk', model: 'Mistral 5 Nano', packFiles: [] },
+    { name: 'strata-glimmer', arch: 'muse-glimmer', model: 'Muse Glimmer', packFiles: [] },
 ];
 
 /** A built engine program that the server found on its computer. */
@@ -74,7 +77,7 @@ export interface EngineManifest {
  *  goes up by one whenever an older or newer engine package would not work with the app, and the app takes only engine
  *  packages whose manifest gives this number (ci/installer-packaging/README.md). Builds of a checkout have no manifest,
  *  and are taken as they are. */
-export const APP_CONTRACT = 4;
+export const APP_CONTRACT = 5;
 
 /** Tells whether the engine package of `manifest` speaks this app's contract (APP_CONTRACT). */
 export function isFittingPackage(manifest: EngineManifest | undefined): manifest is EngineManifest {

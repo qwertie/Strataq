@@ -40,13 +40,11 @@ __global__ void embedding_gather_kernel(const uint8_t* __restrict__ codes,
 __device__ __forceinline__ float softplus_dev(float x) { return x > 20.0f ? x : log1pf(expf(x)); }
 
 __global__ void gdn_gate_kernel(const float* __restrict__ alpha, const float* __restrict__ dt,
-                                const float* __restrict__ ssm_a, float* __restrict__ gate, int64_t h_v) {
+                                const float* __restrict__ ssm_a, float* __restrict__ gate, int64_t n, int64_t h_v) {
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= h_v) return;
-    const int64_t t = i / h_v;      // `n_tokens` is the leading dim; the real call has one token
-    const int64_t h = i % h_v;
+    if (i >= n) return;
+    const int64_t h = i % h_v;      // the tokens are the leading dim
     gate[i] = softplus_dev(alpha[i] + dt[h]) * ssm_a[h];
-    (void) t;
 }
 
 __global__ void scale_kernel(float* __restrict__ x, int64_t n, float s) {
@@ -69,6 +67,11 @@ __global__ void to_f16_kernel(const float* __restrict__ x, uint16_t* __restrict_
 __global__ void to_bf16_kernel(const float* __restrict__ x, uint16_t* __restrict__ y, int64_t n) {
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) y[i] = bf16_from_f32(x[i]);
+}
+
+__global__ void sigmoid_kernel(float* __restrict__ x, int64_t n) {
+    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) x[i] = 1.0f / (1.0f + expf(-x[i]));
 }
 
 __global__ void silu_kernel(float* __restrict__ x, int64_t n) {
@@ -145,7 +148,7 @@ void gdn_gate(const float* alpha, const float* dt, const float* ssm_a, float* ga
               int64_t h_v, void* stream) {
     if (n_tokens <= 0 || h_v <= 0) return;
     const int64_t n = n_tokens * h_v;
-    gdn_gate_kernel<<<grid_for(n), THREADS, 0, (cudaStream_t) stream>>>(alpha, dt, ssm_a, gate, h_v);
+    gdn_gate_kernel<<<grid_for(n), THREADS, 0, (cudaStream_t) stream>>>(alpha, dt, ssm_a, gate, n, h_v);
     check_launch("gdn_gate");
     sync_if_needed(stream, "gdn_gate");
 }
@@ -176,6 +179,13 @@ void f32_to_bf16_bulk(const float* x, uint16_t* y, int64_t n, void* stream) {
     to_bf16_kernel<<<grid_for(n), THREADS, 0, (cudaStream_t) stream>>>(x, y, n);
     check_launch("f32_to_bf16_bulk");
     sync_if_needed(stream, "f32_to_bf16_bulk");
+}
+
+void sigmoid_inplace(float* x, int64_t n, void* stream) {
+    if (n <= 0) return;
+    sigmoid_kernel<<<grid_for(n), THREADS, 0, (cudaStream_t) stream>>>(x, n);
+    check_launch("sigmoid_inplace");
+    sync_if_needed(stream, "sigmoid_inplace");
 }
 
 void silu_inplace(float* x, int64_t n, void* stream) {

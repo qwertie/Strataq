@@ -201,8 +201,8 @@ these fields, so readers must allow missing discovery and cost information.
 
 Paged engines report the draft acceptance rule as `draft-rule`: `exact`, `speculative`, `typical`,
 `lower-temperature` or `top-<N>` (N from 1 to 99). `set draft-rule=<rule>` takes the same text and
-applies from the next step. It decides which drafted tokens a sampled request keeps. `strata-qwen4` starts
-with `exact`, `strata-ds41` with `speculative`.
+applies from the next step. It decides which drafted tokens a sampled request keeps. `strata-ds41` starts
+with `speculative`, the others with `exact`.
 
 Paged engines report `has_drafter`, `suffix-draft` and `lookup-chain` alongside
 `drafter` (`off`, `on` or `auto`, as `copy-back`) and `drafter_loaded` (whether

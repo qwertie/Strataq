@@ -10,6 +10,8 @@
 namespace strata::models {
 
 namespace {
+constexpr int kBlockTokens = 64;   ///< the tokens of a request that one block of lane_publish_kernel writes
+
 void check(const char* what) {
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
@@ -33,34 +35,36 @@ __device__ void ring(const LaneSlot& s, int T, int k, int layer, int tag, uint32
     }
 }
 
+/// Writes a request, each block its own tokens; one block alone also rings.
 __global__ void lane_publish_kernel(LaneSlot s, const float* __restrict__ x, size_t ldx,
                                     const int32_t* __restrict__ ids, const int32_t* __restrict__ uids,
                                     const float* __restrict__ w, const int32_t* __restrict__ res,
                                     const int32_t* __restrict__ planned, const int32_t* __restrict__ n_planned,
                                     int n_expert, int T, int k, int dim, int layer, int tag, uint32_t seq) {
-    __shared__ int miss[64];
+    __shared__ int miss[kBlockTokens];
     __shared__ bool in_plan[kMaxPlannedEntries];
-    for (int t = threadIdx.x; t < T; t += blockDim.x) miss[t] = 0;
+    const int first = blockIdx.x * kBlockTokens, end = min(first + kBlockTokens, T);
+    for (int t = threadIdx.x; t < kBlockTokens; t += blockDim.x) miss[t] = 0;
     if (planned != nullptr) {
         for (int i = threadIdx.x; i < T * k; i += blockDim.x) in_plan[i] = false;
         __syncthreads();
         for (int j = threadIdx.x; j < *n_planned; j += blockDim.x) in_plan[planned[j]] = true;
     }
     __syncthreads();
-    for (int i = threadIdx.x; i < T * k; i += blockDim.x) {
+    for (int i = first * k + threadIdx.x; i < end * k; i += blockDim.x) {
         const int32_t e = ids[i];
         const int on_gpu = planned != nullptr ? in_plan[i] : res != nullptr && e >= 0 && e < n_expert && res[e] >= 0;
         s.ids[i] = e;
         s.uids[i] = uids != nullptr ? uids[i] : e;
         s.w[i] = w[i];
         s.gpu[i] = on_gpu;
-        if (!on_gpu) miss[i / k] = 1;
+        if (!on_gpu) miss[i / k - first] = 1;
     }
     __syncthreads();
-    for (int t = 0; t < T; ++t)
-        if (miss[t])
+    for (int t = first; t < end; ++t)
+        if (miss[t - first])
             for (int c = threadIdx.x; c < dim; c += blockDim.x) s.x[(size_t) t * dim + c] = x[(size_t) t * ldx + c];
-    ring(s, T, k, layer, tag, seq);
+    if (gridDim.x == 1) ring(s, T, k, layer, tag, seq);
 }
 
 __global__ void lane_ring_kernel(LaneSlot s, int T, int k, int layer, int tag, uint32_t seq) {
@@ -100,13 +104,17 @@ __global__ void lane_wait_add_kernel(LaneSlot s, uint32_t seq, float* out, size_
 void lane_publish(const LaneSlot& slot, const float* x, size_t ldx, const int32_t* ids, const int32_t* uids,
                   const float* w, const int32_t* res, int n_expert, int T, int k, int dim, int layer, int tag,
                   uint32_t seq, void* stream, const int32_t* planned, const int32_t* n_planned) {
-    if (T > 64 || (planned != nullptr && T * k > kMaxPlannedEntries)) {
-        std::fprintf(stderr, "error: lane_publish: at most 64 tokens and %d entries a request\n", kMaxPlannedEntries);
+    const int blocks = (T + kBlockTokens - 1) / kBlockTokens;
+    if (planned != nullptr && (blocks > 1 || T * k > kMaxPlannedEntries)) {
+        std::fprintf(stderr, "error: lane_publish: at most %d tokens and %d entries a request with a plan\n",
+                     kBlockTokens, kMaxPlannedEntries);
         std::exit(1);
     }
-    lane_publish_kernel<<<1, 1024, 0, (cudaStream_t) stream>>>(slot, x, ldx, ids, uids, w, res, planned, n_planned,
-                                                                n_expert, T, k, dim, layer, tag, seq);
+    lane_publish_kernel<<<blocks, 1024, 0, (cudaStream_t) stream>>>(slot, x, ldx, ids, uids, w, res, planned, n_planned,
+                                                                     n_expert, T, k, dim, layer, tag, seq);
     check("lane_publish");
+    if (blocks > 1)
+        lane_ring(slot, T, k, layer, tag, seq, stream);
 }
 
 void lane_ring(const LaneSlot& slot, int T, int k, int layer, int tag, uint32_t seq, void* stream) {

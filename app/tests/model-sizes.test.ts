@@ -23,6 +23,9 @@ describe('conversation sizes', () => {
         expect(findSizedModel({ exe: './strata-qwen4.exe', arch: 'deepseek41' })).toBe('deepseek41');
         expect(findSizedModel({ exe: './my-engine', arch: 'qwen35moe' })).toBe('qwen36');
         expect(findSizedModel({ exe: './strata-q36.exe', arch: 'qwen35moe' })).toBe('qwen36');
+        expect(findSizedModel({ arch: 'nemochonk' })).toBe('nemochonk');
+        expect(findSizedModel({ exe: './build/strata-nemochonk.exe' })).toBe('nemochonk');
+        expect(findSizedModel({ arch: 'muse-glimmer' })).toBe('glimmer');
         expect(findSizedModel({})).toBeUndefined();
     });
 

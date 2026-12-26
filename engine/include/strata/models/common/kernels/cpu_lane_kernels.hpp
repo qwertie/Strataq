@@ -1,6 +1,7 @@
 // include/strata/models/common/kernels/cpu_lane_kernels.hpp - the GPU's side of the CPU-expert service
 // (strata/models/common/cpu_lane.hpp): publishing a request, waiting for its answer, adding the CPU's sums.
-// Every call takes the slot's device view (LaneMailbox::device) and queues one kernel; all are graph-capturable.
+// Every call takes the slot's device view (LaneMailbox::device) and queues one kernel (lane_publish two for more than
+// 64 tokens); all are graph-capturable.
 #pragma once
 
 #include "strata/models/common/cpu_lane.hpp"
@@ -10,7 +11,8 @@
 
 namespace strata::models {
 
-/// The most entries (tokens times experts per token) of a request whose GPU decisions lane_publish takes from a plan.
+/// The most entries (tokens times experts per token) of a request whose GPU decisions lane_publish takes from a plan;
+/// such a request also has at most 64 tokens.
 constexpr int kMaxPlannedEntries = 1024;
 
 /// Publishes a request: entries' experts `ids`, the router's own choice `uids` (null: ids) and weights `w` (T * k, k

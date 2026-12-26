@@ -1,6 +1,6 @@
 #pragma once
-// What a set of GPUs has in common, which picks an engine's defaults.  Used by Qwen3.8's apply_device_defaults and
-// the DeepSeek engine.
+// What a set of GPUs has in common, which picks an engine's defaults.  Used by core::apply_gpu_defaults and the
+// DeepSeek engine.
 
 #include "strata/base/gpu/gfx_arch.hpp"
 

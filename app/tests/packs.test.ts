@@ -10,7 +10,7 @@ import { ProblemError } from '../src/base/problems.ts';
 import { Tokenizer } from '../src/chat/tokenizer.ts';
 import { findPackGguf, findPictureSetup, getEngineCommand, prepareModel } from '../src/engine/launch.ts';
 import { findAddon } from '../src/packs/addons.ts';
-import { findDrafterFile, findPictureReaderWeights } from '../src/packs/companions.ts';
+import { findDrafterFile, findMistralDrafterFile, findPictureReaderWeights } from '../src/packs/companions.ts';
 import { buildDeepSeekPack, findDeepSeekFiles } from '../src/packs/deepseek-pack.ts';
 import { findDrafterTensors, makeDrafterGguf } from '../src/packs/drafter-gguf.ts';
 import { buildDrafter, buildInFileDrafter, hasInFileDrafter } from '../src/packs/drafter-pack.ts';
@@ -178,6 +178,14 @@ describe('getBitsPerWeight', () => {
         expect(getBitsPerWeight(await Promise.all([first, second].map(readGguf)))).toBe(32);
         expect(getBitsPerWeight([await readGguf(second)].map(f => ({ ...f, tensors: [] })))).toBeUndefined();
     });
+    it('counts 16-bit matrices as the 8-bit ones the engine makes of them, when asked to', async () => {
+        const file = path.join(scratch, 'bits-3.gguf');
+        await writeGguf(file, {}, ['token_embd.weight', 'output.weight'].map(name => ({ name, typeName: 'BF16',
+            shape: [32], getData: async () => Buffer.alloc(64) })));
+        const files = [await readGguf(file)];
+        expect(getBitsPerWeight(files)).toBe(16);
+        expect(getBitsPerWeight(files, true)).toBe((16 + 8.5) / 2);   // (the embedding stays as it is)
+    });
 });
 
 describe('writeTokenizer', () => {
@@ -211,6 +219,24 @@ describe('writeTokenizer', () => {
         await expect(writeTokenizer({ ...metadata, 'general.architecture': 'deepseek41',
             'tokenizer.chat_template': '' }, folder)).rejects.toThrow(/chat template/);
     });
+
+    it("writes Mistral's settings, and refuses another rule for splitting text", async () => {
+        const folder = path.join(scratch, 'mistral-tokenizer');
+        const mistral = { ...metadata, 'general.architecture': 'nemochonk', 'tokenizer.ggml.pre': 'tekken-num3' };
+        await writeTokenizer(mistral, folder);
+        expect(JSON.parse(await readFile(path.join(folder, 'tokenizer.json'), 'utf8')))
+            .toEqual({ pre: 'tekken-num3', special_ids: { bos: 0, eos: 3, pad: 2 } });
+        expect((await Tokenizer.load(folder)).encode('ab<|im_end|>', true)).toEqual([2, 3]);
+        await expect(writeTokenizer({ ...mistral, 'tokenizer.ggml.pre': 'tekken' }, folder)).rejects.toThrow(/tekken/);
+    });
+
+    it("writes Glimmer's settings", async () => {
+        const folder = path.join(scratch, 'glimmer-tokenizer');
+        const glimmer = { ...metadata, 'general.architecture': 'muse-glimmer', 'tokenizer.ggml.pre': 'inkling2' };
+        await writeTokenizer(glimmer, folder);
+        expect(JSON.parse(await readFile(path.join(folder, 'tokenizer.json'), 'utf8')).pre).toBe('inkling2');
+        await expect(writeTokenizer({ ...glimmer, 'tokenizer.ggml.pre': 'llama4' }, folder)).rejects.toThrow(/llama4/);
+    });
 });
 
 describe('model configurations', () => {
@@ -239,6 +265,25 @@ describe('model configurations', () => {
         expect(getModelArgs('M.gguf', { arch: 'qwen4exp', pack: 'P' }, [], q)).toEqual(['--pack', 'P', '--model',
             'M.gguf', '--expert-profile-save', save, '--expert-cache', 'auto']);
         expect(getModelArgs('M.gguf', { arch: 'deepseek41', pack: 'P' }, [], 'strata-ds41')).toEqual(['--pack', 'P']);
+        expect(getModelArgs('M.gguf', { arch: 'nemochonk', pack: 'P' }, [], 'strata-nemochonk'))
+            .toEqual(['--model', 'M.gguf']);
+        expect(getModelArgs('M.gguf', { arch: 'nemochonk', pack: 'P', drafter: 'mtp.gguf' }, [], 'strata-nemochonk'))
+            .toEqual(['--model', 'M.gguf', '--mtp', 'mtp.gguf']);
+        expect(getModelArgs('M.gguf', { arch: 'muse-glimmer', pack: 'P' }, [], 'strata-glimmer'))
+            .toEqual(['--model', 'M.gguf']);
+    });
+
+    it("find Mistral's drafter beside the model, but not another model's", async () => {
+        const folder = path.join(scratch, 'mistral-drafter'), model = path.join(folder, 'M.gguf');
+        await mkdir(folder);
+        const header = (experts: number): GgufKv => [['general.architecture', 'nemochonk'],
+            ['nemochonk.embedding_length', 32], ['nemochonk.expert_count', experts]];
+        const layer = [f32Tensor('blk.4.nextn.eh_proj.weight', [32], () => 0)];
+        await writeFile(model, makeGguf(header(8), [f32Tensor('blk.0.attn_norm.weight', [32], () => 0)]));
+        await writeFile(path.join(folder, 'mtp-Other.gguf'), makeGguf(header(4), layer));
+        expect(await findMistralDrafterFile(model)).toBeUndefined();
+        await writeFile(path.join(folder, 'mtp-Z.gguf'), makeGguf(header(8), layer));
+        expect(await findMistralDrafterFile(model)).toBe(path.join(folder, 'mtp-Z.gguf'));
     });
 
     it("find a Qwen3.8 drafter beside the model by its header, whatever its name", async () => {

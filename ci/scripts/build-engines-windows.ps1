@@ -21,7 +21,7 @@ $env:CMAKE_CUDA_COMPILER_LAUNCHER = 'ccache'
 
 if ($Phase -eq 'engines') {
     $env:STRATAQ_SKIP_VISION = 'ON'
-    & cmd /c "call Build-engine.cmd strata-qwen4 strata-ds41"
+    & cmd /c "call Build-engine.cmd strata-qwen4 strata-ds41 strata-nemochonk strata-glimmer"
     if ($LASTEXITCODE -ne 0) {
         exit $LASTEXITCODE
     }

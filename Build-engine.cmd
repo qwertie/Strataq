@@ -1,9 +1,11 @@
 @echo off
 rem Builds Strataq's engine programs and its picture reader for this PC's graphics card into engine\build\cuda-release
 rem (NVIDIA) or engine\build\hip-release (AMD), where the app finds them. "Build-engine.cmd strata-qwen4" builds one
-rem engine (strata-qwen4 or strata-ds41) and the picture reader; "Build-engine.cmd strata-vision" builds only the
-rem picture reader; without a name it builds both engines and the reader. Engines come with strataq-util, which reads
-rem the GPUs for the app's Activity page. strata-q38 and strata-q36 are old names of strata-qwen4 (Qwen3.6 runs there).
+rem engine (strata-qwen4, strata-ds41, strata-nemochonk or strata-glimmer) and the picture reader; "Build-engine.cmd
+rem strata-vision"
+rem builds only the picture reader; without a name it builds all engines and the reader. Engines come with
+rem strataq-util, which reads the GPUs for the app's Activity page. strata-q38 and strata-q36 are old names of
+rem strata-qwen4 (Qwen3.6 runs there).
 rem The Models page runs it in a new window when a model's engine is missing. It needs Visual Studio's C++
 rem tools with CMake, and NVIDIA's CUDA Toolkit or AMD's HIP SDK (Install-build-tools.cmd installs them); it downloads
 rem the picture reader's llama.cpp source with Windows' own curl and tar. STRATAQ_HIP_ARCH (e.g. gfx1100) sets the AMD
@@ -34,14 +36,16 @@ for %%a in (%*) do (
         set "targets=!targets! %%a"
     )
 )
-if not defined targets set "targets=strata-qwen4 strata-ds41"
+if not defined targets set "targets=strata-qwen4 strata-ds41 strata-nemochonk strata-glimmer"
 rem The engines among the targets; the picture reader is built in any case
 set "engines="
 for %%t in (%targets%) do (
     if not "%%t"=="strata-vision" set "engines=!engines! %%t"
-    if not "%%t"=="strata-qwen4" if not "%%t"=="strata-ds41" if not "%%t"=="strata-vision" (
-        echo There is nothing called "%%t" to build. The engines are strata-qwen4 and strata-ds41, and the picture
-        echo reader is strata-vision.
+    set "known="
+    for %%e in (strata-qwen4 strata-ds41 strata-nemochonk strata-glimmer strata-vision) do if "%%t"=="%%e" set "known=1"
+    if not defined known (
+        echo There is nothing called "%%t" to build. The engines are strata-qwen4, strata-ds41, strata-nemochonk
+        echo and strata-glimmer, and the picture reader is strata-vision.
         goto :failed
     )
 )

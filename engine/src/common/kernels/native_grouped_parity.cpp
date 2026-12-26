@@ -9,11 +9,9 @@
 // verify window's PCIe call usually is), entries from 0 and from past 0 (the PCIe call's follow the VRAM call's),
 // scattered destinations, stale scratch, grid_groups 0 (= cap), 1, 2, 3, 4 and above cap: the output must be BITWISE
 // equal to v1's, the rows the call must not write included (both start from the same NaN pattern).
-//
-// Random bytes are valid codes for every format here (every grid index is in range); only the fp16 block scales are
-// set, small enough that the SwiGLU outputs keep a finite fp16 q8_1 scale.
 #include "strata/base/settings.hpp"
 #include "strata/common/kernels/iq_kernels.hpp"
+#include "../../../tests/random_blocks.hpp"
 
 #include <cuda_runtime.h>
 
@@ -48,55 +46,6 @@ T* dalloc(size_t n) {
     return p;
 }
 
-const char* name_of(int t) {
-    switch (t) {
-        case 16: return "IQ2_XXS";
-        case 17: return "IQ2_XS";
-        case 18: return "IQ3_XXS";
-        case 20: return "IQ4_NL";
-        case 21: return "IQ3_S";
-        case 22: return "IQ2_S";
-        case 23: return "IQ4_XS";
-        case 29: return "IQ1_M";
-        case 42: return "Q2_0";
-        case 12: return "Q4_K";
-        case 13: return "Q5_K";
-        case 14: return "Q6_K";
-        case 7: return "Q5_1";
-        case 8: return "Q8_0";
-        case 6: return "Q5_0";
-        default: return "?";
-    }
-}
-int block_values(int t) { return t == 20 || t == 7 || t == 8 || t == 6 || t == 2 || t == 3 ? 32 : t == 42 ? 64 : 256; }   // (6 = Q5_0: 32-value blocks, each needs its own finite scale)
-
-// `rows` rows of `n` values of format t: random bytes, then a finite fp16 scale in every block
-std::vector<uint8_t> random_rows(int t, int64_t rows, int64_t n, std::mt19937& rng) {
-    const size_t rb = k::iq_row_bytes(t, n), bs = k::iq_row_bytes(t, block_values(t));
-    std::vector<uint8_t> w((size_t) rows * rb);
-    std::uniform_int_distribution<int> byte(0, 255), ex(2, 8), man(0, 1023), sgn(0, 1);
-    for (auto& b : w) b = (uint8_t) byte(rng);
-    for (size_t o = 0; o < w.size(); o += bs) {
-        if (t == 29) {
-            // IQ1_M: the fp16 scale is the top nibbles of its four scale words (bytes 48..55), the sign and the
-            // exponent's top bits in the last: 0x1 / 0x2 there (0x9 / 0xA negative) keeps it in 2^-11 .. 2^-3
-            const uint8_t nib = (uint8_t) ((sgn(rng) ? 0x8 : 0x0) | (1 + (byte(rng) & 1)));
-            w[o + 55] = (uint8_t) ((w[o + 55] & 0x0F) | (nib << 4));
-        } else {   // the other formats start their block with the fp16 scale (Q6_K ends with it): 2^-13 .. 2^-6
-            // (Q4_K / Q5_K / Q6_K: 2^-14 .. 2^-11, their sub-scales multiply it by up to 63 or 127)
-            const int e = (t == 12 || t == 13 || t == 14) ? 1 + ex(rng) % 4 : ex(rng);
-            const uint16_t h = (uint16_t) ((sgn(rng) ? 0x8000 : 0) | (e << 10) | man(rng));
-            std::memcpy(&w[o + (t == 14 ? bs - 2 : 0)], &h, 2);
-            if (t == 12 || t == 13 || t == 7) {   // Q4_K / Q5_K: dmin, Q5_1: m - the second fp16, as small
-                const int em = (t == 7) ? ex(rng) : 1 + ex(rng) % 4;
-                const uint16_t m = (uint16_t) ((sgn(rng) ? 0x8000 : 0) | (em << 10) | man(rng));
-                std::memcpy(&w[o + 2], &m, 2);
-            }
-        }
-    }
-    return w;
-}
-
 // one window's worth of expert calls on one format pair: blobs, T tokens' q8_1 activations, cap = T * K entries
 struct Setup {
     k::NativeExpertLayout L;
@@ -120,8 +69,8 @@ struct Setup {
         blobs = dalloc<uint8_t>(slot * (size_t) n_blobs);
         for (int b = 0; b < n_blobs; ++b) {
             // gate rows | up rows (format gu, H values each) | down rows (format dt, FF values each)
-            auto blob = random_rows(gu, 2 * FF, H, rng);
-            const auto down = random_rows(dt, H, FF, rng);
+            auto blob = random_blocks::make_rows(gu, 2 * FF, H, rng);
+            const auto down = random_blocks::make_rows(dt, H, FF, rng);
             blob.insert(blob.end(), down.begin(), down.end());
             if (blob.size() != L.bytes) { std::fprintf(stderr, "blob %zu != %zu bytes\n", blob.size(), L.bytes); std::exit(2); }
             ck(cudaMemcpy(blobs + slot * (size_t) b, blob.data(), blob.size(), cudaMemcpyHostToDevice), "blob");
@@ -258,7 +207,7 @@ void check(int gu, int dt, int64_t H, int64_t FF, cudaStream_t s, std::mt19937& 
                 for (size_t i = 0; i < ref.size(); ++i) diff += ref[i] != got[i];
                 if (diff) {
                     std::printf("  %-8s/%-7s base %d, %d groups, grid_groups %lld: %zu of %zu output/Q8 words differ  FAIL\n",
-                                name_of(gu), name_of(dt), base, ng, (long long) gy, diff, ref.size());
+                                random_blocks::get_name(gu).c_str(), random_blocks::get_name(dt).c_str(), base, ng, (long long) gy, diff, ref.size());
                     if (!bad) {
                         diff_list(ref, got, H, S.out_floats, "first failure");
                     }
@@ -267,7 +216,7 @@ void check(int gu, int dt, int64_t H, int64_t FF, cudaStream_t s, std::mt19937& 
             }
         }
     }
-    std::printf("%-8s/%-7s %5lld x %4lld  %d calls: %s (%zu output floats written in all)\n", name_of(gu), name_of(dt),
+    std::printf("%-8s/%-7s %5lld x %4lld  %d calls: %s (%zu output floats written in all)\n", random_blocks::get_name(gu).c_str(), random_blocks::get_name(dt).c_str(),
                 (long long) H, (long long) FF, calls, bad ? "FAIL" : "bitwise equal to v1", written);
     if (written == 0) { std::printf("  nothing was written: the check checked nothing  FAIL\n"); ++bad; }
     g_fail += bad;

@@ -3,7 +3,8 @@
  *  (chat/tokenizer.ts) so that it never opens the model's weight files for it. A port of the deleted Python tools:
  *  terminal/tools/strata_tokenizer.py's `extract` for the Qwen models and the `write_tokenizer` of
  *  terminal/tools/dsv41/pack_gguf.py for DeepSeek; the files are byte for byte theirs, except that lines end in LF
- *  on every system (Python wrote CRLF on Windows).
+ *  on every system (Python wrote CRLF on Windows).  Mistral's and Glimmer's files are like
+ *  DeepSeek's.
  */
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -15,20 +16,21 @@ import { formatPythonJson } from './python-format.ts';
  *  merges.txt, token_type.json, tokenizer.json (the pre-tokenizer and the special ids) and chat_template.jinja.
  *  Throws if the metadata holds no byte-level BPE tokenizer the server can run. */
 export async function writeTokenizer(metadata: Record<string, GgufValue>, folder: string): Promise<void> {
-    const isDeepSeek = metadata['general.architecture'] === 'deepseek41';
+    const arch = metadata['general.architecture'], isDeepSeek = arch === 'deepseek41';
+    const rule = isDeepSeek ? 'deepseek3' : PLAIN_RULES[String(arch)], isQwen = !rule;
     const tokens = getStrings(metadata, 'tokenizer.ggml.tokens');
     const ids = new Map(tokens.map((t, i) => [t, i]));
     if (ids.size !== tokens.length)
         throw new Error(`The model's vocabulary has duplicate tokens: ${tokens.length} entries, ${ids.size} unique.`);
     const template = metadata['tokenizer.chat_template'];
     // (DeepSeek's old fallback template lost the tools and later system instructions, so there is none)
-    if (isDeepSeek && !template)
+    if (!isQwen && !template)
         throw new Error('The model has no chat template (tokenizer.chat_template).');
     const merges = isDeepSeek ? getStrings(metadata, 'tokenizer.ggml.merges', [])
         : rankMerges(getStrings(metadata, 'tokenizer.ggml.merges'), ids);
     const types = metadata['tokenizer.ggml.token_type'];
-    const settings = isDeepSeek ? getDeepSeekSettings(metadata)
-        : getQwenSettings(metadata, tokens.length, merges.length);
+    const settings = isQwen ? getQwenSettings(metadata, tokens.length, merges.length)
+        : getPlainSettings(metadata, rule);
     const write = (name: string, text: string) => writeFile(path.join(folder, name), text);
     await mkdir(folder, { recursive: true });
     await Promise.all([
@@ -39,6 +41,9 @@ export async function writeTokenizer(metadata: Record<string, GgufValue>, folder
         ...(typeof template === 'string' && template ? [write('chat_template.jinja', template)] : []),
     ]);
 }
+
+/** The rule that splits the text of each architecture besides the Qwen and DeepSeek models. */
+const PLAIN_RULES: Readonly<Record<string, string>> = { 'nemochonk': 'tekken-num3', 'muse-glimmer': 'inkling2' };
 
 /** The `qwen35` pre-tokenizer's pattern as Python's `regex` module spells it. tokenizer.json carries it so that a
  *  reader need not derive it; chat/tokenizer.ts has its own JavaScript spelling. */
@@ -62,10 +67,13 @@ function getQwenSettings(metadata: Record<string, GgufValue>, vocabSize: number,
     };
 }
 
-/** Gets tokenizer.json's content for a DeepSeek model. */
-function getDeepSeekSettings(metadata: Record<string, GgufValue>) {
+/** Gets tokenizer.json's content for a DeepSeek, Mistral or Glimmer model, whose text the rule `pre` splits. */
+function getPlainSettings(metadata: Record<string, GgufValue>, pre: string) {
+    const own = String(metadata['tokenizer.ggml.pre']);
+    if (pre !== 'deepseek3' && own !== pre)
+        throw new Error(`This model splits text with a rule Strataq doesn't have yet (${own}).`);
     const id = (role: string, otherwise: number) => Number(metadata[`tokenizer.ggml.${role}_token_id`] ?? otherwise);
-    return { pre: 'deepseek3', special_ids: { bos: id('bos', 0), eos: id('eos', 1), pad: id('padding', 2) } };
+    return { pre, special_ids: { bos: id('bos', 0), eos: id('eos', 1), pad: id('padding', 2) } };
 }
 
 /** Gets the merges in rank order, checking that each is a pair of tokens in the vocabulary `ids`. A merge listed

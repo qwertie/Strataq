@@ -14,12 +14,13 @@ import { describePreparing } from '../base/load-steps.ts';
 import { getArg } from '../base/model-configs.ts';
 import { ProblemError } from '../base/problems.ts';
 import { STRATAQ_FOLDER } from '../engine/builds.ts';
-import { findCompanion, findDrafterFile, getDrafterFolders } from './companions.ts';
+import { findCompanion, findDrafterFile, findMistralDrafterFile, getDrafterFolders } from './companions.ts';
 import { buildDeepSeekPack, findDeepSeekFiles } from './deepseek-pack.ts';
 import { findDrafterTensors, makeDrafterGguf } from './drafter-gguf.ts';
 import { buildDrafter, buildInFileDrafter, DRAFTER_ARCH, hasInFileDrafter } from './drafter-pack.ts';
 import { getShardPaths, readFileRange, readGguf, readGgufModel, type GgufModel, type GgufValue } from './gguf.ts';
 import { buildQwen38Pack, getTrunkLayerCount } from './qwen38-pack.ts';
+import { writeTokenizer } from './tokenizer-export.ts';
 
 /** A model whose pack is ready. */
 export interface PreparedModel {
@@ -28,7 +29,7 @@ export interface PreparedModel {
     /** Full path of the pack folder. */
     pack: string;
     /** Full path of the drafter folder in the pack (Qwen3.8 with its drafter file beside it, or a model whose GGUF
-     *  holds its MTP block; drafter-pack.ts). */
+     *  holds its MTP block; drafter-pack.ts), or Mistral 5 Nano's drafter file. */
     drafter?: string;
     /** Full path of the ranking of a Qwen model's experts by use that its engine starts from: the one the engine
      *  learned from this computer's use (LEARNED_PROFILE in the pack), else one in Strataq's `data` folder, whichever
@@ -39,7 +40,8 @@ export interface PreparedModel {
 
 /** Pack format version of each model architecture Strataq runs. Raising one makes every pack of that architecture
  *  made before be made again. */
-const PACK_VERSIONS: Readonly<Record<string, number>> = { qwen4exp: 2, deepseek41: 1, qwen35moe: 2 };
+const PACK_VERSIONS: Readonly<Record<string, number>> = { qwen4exp: 2, deepseek41: 1, qwen35moe: 2,
+    'nemochonk': 1, 'muse-glimmer': 1 };
 
 /** The file in a pack that records what it was made from. */
 const SOURCE_FILE = 'strataq-source.json';
@@ -135,10 +137,14 @@ export function getPackFolder(file: string): string {
 }
 
 /** Gets the engine arguments that name a prepared model's files for the engine program `engine`, which go before a
- *  model configuration's own arguments: its pack and its file, and for strata-qwen4, its expert ranking, where to
- *  save what it learns of its experts' use and its drafter, unless the model configuration's `args` choose others. */
+ *  model configuration's own arguments: its pack (strata-nemochonk and strata-glimmer need only the tokenizer
+ *  in it, and take the file instead), its file and its drafter, and for strata-qwen4, its expert ranking and where to save what it learns
+ *  of its experts' use, unless the model configuration's `args` choose others. */
 export function getModelArgs(file: string, { pack, drafter, expertProfile }: PreparedModel, args: readonly string[],
     engine: string): string[] {
+    const mtp = drafter && getArg(args, '--mtp') === undefined ? ['--mtp', drafter] : [];
+    if (engine === 'strata-nemochonk' || engine === 'strata-glimmer')
+        return ['--model', file, ...mtp];
     if (engine !== 'strata-qwen4')
         return ['--pack', pack];
     return ['--pack', pack, '--model', file,
@@ -146,7 +152,7 @@ export function getModelArgs(file: string, { pack, drafter, expertProfile }: Pre
         ...getArg(args, '--expert-profile-save') === undefined
             ? ['--expert-profile-save', path.join(pack, LEARNED_PROFILE)] : [],
         ...getArg(args, '--expert-cache') === undefined ? ['--expert-cache', 'auto'] : [],
-        ...drafter && getArg(args, '--mtp') === undefined ? ['--mtp', drafter] : []];
+        ...mtp];
 }
 
 /** Gets a model's file name without the shard number and extension (`Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S`). */
@@ -181,7 +187,9 @@ export async function preparePack(file: string, log: (line: string) => void): Pr
         ...drafter && { draftVocab: await hashDraftVocab() } });
     const isQwen = arch === 'qwen4exp' || arch === 'qwen35moe';
     const expertProfile = isQwen ? await findExpertProfile(pack, metadata) : undefined;
-    const prepared = { arch, pack, ...drafter && { drafter: path.join(pack, 'mtp') },
+    const drafterPath = drafter ? path.join(pack, 'mtp')
+        : arch === 'nemochonk' ? await findMistralDrafterFile(file) : undefined;
+    const prepared = { arch, pack, ...drafterPath && { drafter: drafterPath },
         ...expertProfile && { expertProfile } };
     await updatePack(pack, source, async out => {
         log(describePreparing());
@@ -190,6 +198,8 @@ export async function preparePack(file: string, log: (line: string) => void): Pr
             // The engine starts its RAM store with the experts this ranking puts first
             await copyFile(path.join(STRATAQ_FOLDER, 'data', 'dsv41', getDeepSeekProfile(file)),
                 path.join(out, 'expert-profile.bin'));
+        } else if (arch === 'nemochonk' || arch === 'muse-glimmer') {
+            await writeTokenizer(metadata, path.join(out, 'tokenizer'));
         } else {
             await buildQwen38Pack(file, out, log);
             await drafter?.build(path.join(out, 'mtp'), log);

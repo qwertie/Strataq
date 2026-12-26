@@ -27,12 +27,16 @@ const LEAST_POSITION = 1024;
 /** How far before the prompt's end the tail point goes. */
 const TAIL_TOKENS = 512;
 
-/** Finds the tokens that open a user turn and a system turn: DeepSeek's `<｜User｜>` and `<｜System｜>`, Qwen's
- *  `<|im_start|>` and the role's name. Used by LoadedModel to place hints in the rendered prompt. */
+/** Finds the tokens that open a user turn and a system turn: DeepSeek's `<｜User｜>` and `<｜System｜>`, Mistral's
+ *  `[INST]` and `[SYSTEM_PROMPT]`, Qwen's `<|im_start|>` and Glimmer's `<|start|>` with the role's name. Used by
+ *  LoadedModel to place hints in the rendered prompt. */
 export function findTurnOpeners(tokenizer: Tokenizer, family: ModelFamily): TurnOpeners {
-    return family === 'deepseek41'
-        ? { user: findOpener('<｜User｜>'), system: findOpener('<｜System｜>') }
-        : { user: findOpener('<|im_start|>', 'user'), system: findOpener('<|im_start|>', 'system') };
+    switch (family) {
+        case 'deepseek41': return { user: findOpener('<｜User｜>'), system: findOpener('<｜System｜>') };
+        case 'nemochonk': return { user: findOpener('[INST]'), system: findOpener('[SYSTEM_PROMPT]') };
+        case 'glimmer': return { user: findOpener('<|start|>', 'user'), system: findOpener('<|start|>', 'system') };
+        case 'qwen': return { user: findOpener('<|im_start|>', 'user'), system: findOpener('<|im_start|>', 'system') };
+    }
 
     function findOpener(control: string, role = ''): number[] {
         return tokenizer.specialIds.has(control) ? tokenizer.encode(control + role, true) : [];

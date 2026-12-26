@@ -32,8 +32,8 @@ describe('fromResponses', () => {
             { role: 'assistant', content: '', reasoning_content: 'I should run ls.', tool_calls: [
                 { function: { name: 'shell', arguments: { cmd: 'ls' } } },
                 { function: { name: 'mcp.search', arguments: { q: 'x' } } }] },
-            { role: 'tool', content: 'a.txt' },
-            { role: 'tool', content: 'found' },
+            { role: 'tool', tool_name: 'shell', content: 'a.txt' },
+            { role: 'tool', tool_name: 'mcp.search', content: 'found' },
             { role: 'assistant', content: 'a.txt' },
         ]);
     });

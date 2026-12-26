@@ -270,18 +270,26 @@ export const INTEGER_TYPES: ReadonlySet<string> = new Set(['I8', 'I16', 'I32', '
  *  files, `blk.N.engram_*` in ISTA-DASLab's). */
 const LOOKUP_TABLE_TENSORS = /^per_layer_token_embd\.|^blk\.\d+\.engram_/;
 
+/** Bits per weight of ggml's Q8_0: 32 weights of 8 bits and their 16-bit scale. */
+const Q8_0_BITS = 8.5;
+
 /** Gets the average bits per weight of a model's tensors, leaving out metadata carried as tensors (INTEGER_TYPES)
  *  and lookup tables (LOOKUP_TABLE_TENSORS); undefined if no tensor is left. Tensor sizes include their alignment
- *  padding (getTensorBytesWithout), and tensors of types this reader has no block size for count. */
-export function getBitsPerWeight(files: readonly GgufFile[]): number | undefined {
+ *  padding (getTensorBytesWithout), and tensors of types this reader has no block size for count. With
+ *  `bf16As8Bit`, BF16 matrices but the embedding table count as the Q8_0 ones that strata-nemochonk makes of them. */
+export function getBitsPerWeight(files: readonly GgufFile[], bf16As8Bit = false): number | undefined {
     let bytes = 0, weights = 0;
     for (const file of files) {
         const skipped = new Set<string>();
         for (const t of file.tensors) {
             if (INTEGER_TYPES.has(t.typeName) || LOOKUP_TABLE_TENSORS.test(t.name))
                 skipped.add(t.name);
-            else
-                weights += t.shape.reduce((a, b) => a * b, 1);
+            else {
+                const count = t.shape.reduce((a, b) => a * b, 1);
+                weights += count;
+                if (bf16As8Bit && t.typeName === 'BF16' && t.name !== 'token_embd.weight')
+                    bytes -= count * (16 - Q8_0_BITS) / 8;
+            }
         }
         bytes += getTensorBytesWithout(file, skipped);
     }

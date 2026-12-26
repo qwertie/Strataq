@@ -6,13 +6,11 @@
 #include "strata/models/qwen38/options.hpp"
 
 #include "strata/base/gpu/gfx_arch.hpp"
-#include "strata/base/gpu/gpu_set.hpp"
 #include "strata/base/platform/aux_cpus.hpp"
 #include "strata/base/platform/host_limits.hpp"
 #include "strata/common/kernels/cpu/pool.hpp"
 #include "strata/common/settings_list.hpp"
-#include "strata/core/arch_defaults.hpp"
-#include "strata/core/nv_defaults.hpp"
+#include "strata/core/gpu_defaults.hpp"
 #include "strata/models/common/adapt_decay.hpp"
 #include "strata/models/qwen38/logits_selection.hpp"
 #include "strata/models/qwen38/ple_residency.hpp"
@@ -488,67 +486,21 @@ int parse_options(int argc, char** argv, Options& o, bool& have_tokens) {
 
 
 int apply_device_defaults(Options& o) {
-#if defined(STRATA_USE_HIP)
-    {   // gfx1151 (Strix Halo): the switches that are exact there are on by default (strata/core/arch_defaults.hpp); before
-        // any engine code reads its switches (they are read at first use), and the user's own settings are kept
-        cudaDeviceProp ad{};
-        if (cudaGetDeviceProperties(&ad, 0) == cudaSuccess) {
-            int ndev = 0;
-            const bool count_known = cudaGetDeviceCount(&ndev) == cudaSuccess;
-            std::vector<int> visible(count_known ? std::clamp(ndev, 0, 64) : 0);
-            std::iota(visible.begin(), visible.end(), 0);
-            const strata::core::GpuSetFacts gpus = strata::core::read_gpu_set_facts(visible);
-            // an integrated Radeon (UMA / APU: the device property, not the name): the matrix-core prompt set is on by
-            // default.  Only when EVERY visible GPU is integrated and of the same architecture, so a box that also holds a
-            // discrete card (whichever the engine ends up using) keeps the old defaults.
-            const bool all_igpu = !count_known || ndev < 1 ? ad.integrated != 0 :
-                                 gpus.all_integrated && gpus.same_arch;
-            strata::core::apply_arch_defaults(ad.gcnArchName, all_igpu);
-#if defined(_WIN32)
-            const bool win_host = true;
+    const strata::core::VisibleGpus gpus = strata::core::apply_gpu_defaults();
+#if defined(STRATA_USE_HIP) && defined(_WIN32)
+    // #1630 was a discrete RX 7900 XTX: no warning about a named chunk on the Strix Halo (gfx1151 on Windows),
+    // where 8192-token chunks measured faster than 6144 (IQ3_S, 8K prompt: 691 -> 787 tok/s)
+    if (gpus.all_integrated && strata::kernels::gfx_arch_is_gfx1151(gpus.arch.c_str()) &&
+        strata::settings().is_on("gfx1151-defaults", true))
+        o.prefill_cap_warn.clear();
 #else
-            const bool win_host = false;
-#endif
-            // #1630 was a discrete RX 7900 XTX: no warning about a named chunk on the Strix Halo (gfx1151 on Windows),
-            // where 8192-token chunks measured faster than 6144 (IQ3_S, 8K prompt: 691 -> 787 tok/s)
-            if (win_host && all_igpu && std::strncmp(ad.gcnArchName, "gfx1151", 7) == 0 &&
-                strata::settings().is_on("gfx1151-defaults", true))
-                o.prefill_cap_warn.clear();
-        } else (void) cudaGetLastError();
-    }
+    (void) gpus;
 #endif
     if (!o.prefill_cap_warn.empty())
         std::fprintf(stderr, "strata: WARNING --prefill %s: prompt chunks of 8192 tokens or more crashed the engine "
                              "on Windows HIP (RX 7900 XTX: the commit charge jumped ~70 GB, exit code 0xC0000409, "
                              "#1630); 7500 and below were stable. Kept as asked.\n",
                      o.prefill_cap_warn.c_str());
-#if !defined(STRATA_USE_HIP)
-    {   // CUDA sm_86 / sm_60: the measured speed switches are on by default (strata/core/nv_defaults.hpp), when every
-        // visible card has that one compute capability; before any engine code reads its switches, the user's own settings are kept
-        int nd = 0;
-        if (cudaGetDeviceCount(&nd) == cudaSuccess && nd > 0) {
-            int m0 = 0, n0 = 0;
-            bool same = cudaDeviceGetAttribute(&m0, cudaDevAttrComputeCapabilityMajor, 0) == cudaSuccess &&
-                        cudaDeviceGetAttribute(&n0, cudaDevAttrComputeCapabilityMinor, 0) == cudaSuccess;
-            for (int d = 1; same && d < nd; ++d) {
-                int m = 0, n = 0;
-                same = cudaDeviceGetAttribute(&m, cudaDevAttrComputeCapabilityMajor, d) == cudaSuccess &&
-                       cudaDeviceGetAttribute(&n, cudaDevAttrComputeCapabilityMinor, d) == cudaSuccess && m == m0 && n == n0;
-            }
-            if (same) strata::core::apply_nv_defaults(m0, n0);
-            {   // round 0212: the K-quant MMQ prompt kernels, on by default for compute capability 8.0+ (STRATA_MMQ_KQ=0 or STRATA_NV_KQ_DEFAULT=0 turns them off); the lowest compute capability decides
-                int lo_m = m0, lo_n = n0;
-                for (int d = 1; d < nd; ++d) {
-                    int m = 0, n = 0;
-                    if (cudaDeviceGetAttribute(&m, cudaDevAttrComputeCapabilityMajor, d) == cudaSuccess &&
-                        cudaDeviceGetAttribute(&n, cudaDevAttrComputeCapabilityMinor, d) == cudaSuccess && (m < lo_m || (m == lo_m && n < lo_n))) { lo_m = m; lo_n = n; }
-                }
-                strata::core::apply_nv_kq_default(lo_m, lo_n);
-            }
-        }
-        (void) cudaGetLastError();
-    }
-#endif
 #if defined(STRATA_HIP_GFX906)
     {   // #1728: the gfx906 build's kernels assume 64-lane waves; on a wave32 card they would fault or give wrong
         // numbers, so say so before the first launch (the ready-made wave32 engine is the one for those cards)

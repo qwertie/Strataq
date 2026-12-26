@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
-import { fromOpenAI, type ChatMessage, type ToolDefinition } from '../src/chat/messages.ts';
+import { fromAnthropic, fromOpenAI, type ChatMessage, type ToolDefinition } from '../src/chat/messages.ts';
 import { ChatTemplate } from '../src/chat/template.ts';
 
 const fixture = (name: string) => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8'));
@@ -61,5 +61,33 @@ describe('ChatTemplate', () => {
             const conv = fromOpenAI(c.request, 'deepseek41');
             expect(ds.render(conv.messages, conv.tools, true, conv.kwargs), `${c.id} ${c.mode}`).toBe(c.text);
         }
+    });
+
+    it("renders Mistral 5 Nano's golden prompts as Python jinja2 did", () => {
+        const template = new ChatTemplate(readFileSync(
+            new URL('./fixtures/nemochonk/chat_template.jinja', import.meta.url), 'utf8'), 'nemochonk');
+        for (const c of fixture('nemochonk/golden.json')) {
+            const conv = fromOpenAI(c.request, 'nemochonk');
+            expect(template.render(conv.messages, conv.tools, true, conv.kwargs), c.name).toBe(c.rendered);
+        }
+    });
+
+    it("renders Muse Glimmer's golden prompts as Python jinja2 did", () => {
+        const template = new ChatTemplate(readFileSync(
+            new URL('./fixtures/glimmer/chat_template.jinja', import.meta.url), 'utf8'), 'glimmer');
+        for (const c of fixture('glimmer/golden.json')) {
+            const conv = fromOpenAI(c.request, 'glimmer');
+            // (the template shows the model today's date)
+            const kwargs = { ...conv.kwargs, current_date: '2026-12-25' };
+            expect(template.render(conv.messages, conv.tools, true, kwargs), c.name).toBe(c.rendered);
+        }
+        // each result names its tool, whatever order the results come in
+        const results = fromAnthropic({ max_tokens: 9, messages: [{ role: 'user', content: 'Go' },
+            { role: 'assistant', content: ['one', 'two'].map(name => ({ type: 'tool_use', id: `id-${name}`, name })) },
+            { role: 'user', content: ['two', 'one'].map(name =>
+                ({ type: 'tool_result', tool_use_id: `id-${name}`, content: `${name} done` })) }] }, 'glimmer');
+        const text = template.render(results.messages);
+        for (const name of ['one', 'two'])
+            expect(text).toContain(`<|start|>tool ${name}<|message|><tool_output name="${name}">\n${name} done\n`);
     });
 });

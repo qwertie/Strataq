@@ -15,8 +15,10 @@ export class ChatTemplate {
     constructor(
         /** Gets the template's Jinja text. */
         readonly source: string,
+        /** The family's own way to render, where it differs from Qwen's. */
+        private readonly family: ModelFamily = 'qwen',
     ) {
-        this.template = new Template(source);
+        this.template = new Template(adaptToLibrary(source));
     }
 
     /** Loads the template of a pack's tokenizer folder, or the bundled one for the model family when the pack
@@ -24,9 +26,11 @@ export class ChatTemplate {
      *  what the parser reads. */
     static load(tokenizerFolder: string, family: ModelFamily): ChatTemplate {
         const own = path.join(tokenizerFolder, 'chat_template.jinja');
-        const file = family === 'qwen' && existsSync(own) ? own
+        if (family in OWN_TOKENS && !existsSync(own))
+            throw new Error('The model has no chat template (tokenizer.chat_template).');
+        const file = family !== 'deepseek41' && existsSync(own) ? own
             : new URL(`./templates/${family === 'qwen' ? 'qwen' : 'deepseek41'}.jinja`, import.meta.url);
-        return new ChatTemplate(readFileSync(file, 'utf8'));
+        return new ChatTemplate(readFileSync(file, 'utf8'), family);
     }
 
     /** Renders `messages`. A finished assistant turn with no text, images or tool calls is left out (except as
@@ -34,9 +38,16 @@ export class ChatTemplate {
     render(messages: readonly ChatMessage[], tools?: readonly ToolDefinition[], addGenerationPrompt = true,
         kwargs: TemplateKwargs = {}): string {
         const kept = messages.filter((m, i) => i === messages.length - 1 || !isEmptyAssistantTurn(m));
+        const ownTokens = OWN_TOKENS[this.family];
         return this.template.render({
-            messages: kept, tools: tools?.length ? tools : undefined, add_generation_prompt: addGenerationPrompt,
-            dict: makeDict, ...kwargs, ...this.getNamedEffort(kwargs.reasoning_effort),
+            // (Glimmer's template names the tool of each result)
+            messages: this.family === 'glimmer'
+                ? kept.map(m => (m.role === 'tool' ? { ...m, name: m.tool_name ?? 'tool' } : m)) : kept,
+            add_generation_prompt: addGenerationPrompt, dict: makeDict,
+            // (a template that does not spell its start token itself reads OpenAI's wrapped tools)
+            tools: !tools?.length ? undefined : ownTokens ? tools.map(t => ({ type: 'function', function: t })) : tools,
+            ...ownTokens,
+            ...kwargs, ...this.getNamedEffort(kwargs.reasoning_effort),
         });
     }
 
@@ -50,6 +61,19 @@ export class ChatTemplate {
         return stronger ? { reasoning_effort: stronger } : {};
     }
 }
+
+/** Spells what @huggingface/jinja lacks in `source` (Glimmer's template) with what it has: the `sameas` test of true
+ *  and false, and the `unique` filter, whose list there repeats a name only for tools in namespaces, which Strataq
+ *  does not send. */
+function adaptToLibrary(source: string): string {
+    return source.replace(/\bis (not )?sameas (true|false)\b/g, 'is $1$2')
+        .replace('| unique(case_sensitive=true) | sort(', '| sort(');
+}
+
+/** The start and end tokens of the families whose templates take them as variables. */
+const OWN_TOKENS: Readonly<Partial<Record<ModelFamily, TemplateKwargs>>> = {
+    nemochonk: { bos_token: '<s>', eos_token: '</s>' }, glimmer: { bos_token: '<|begin_of_text|>' },
+};
 
 /** The reasoning efforts that the Qwen templates know, weakest first. */
 const QWEN_EFFORTS = ['low', 'medium', 'high', 'xhigh'];

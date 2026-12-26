@@ -56,8 +56,4 @@ private:
     SplitDrive* split_ = nullptr;
 };
 
-/// Gets the sampling of a request's verify windows from its options (greedy without a temperature; a seed of 0 is
-/// taken from the clock).
-strata::kernels::SamplerParams get_sampler_params(const strata::serve::Sampling& s);
-
 }  // namespace strata::qwen38

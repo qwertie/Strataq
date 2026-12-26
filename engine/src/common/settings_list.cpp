@@ -560,6 +560,10 @@ constexpr SettingInfo kSettings[] = {
      "Sets the prompt layer-skip mode: 0 off, 1 on, 2 keeps only one window. Default 1; ds4-yoco wins."},
     {"ds4-restore-points", Int, DSV41, Default,
      "Sets how many restore points one prompt keeps. The managed start sets it; the engine alone keeps 4."},
+    // ---- Mistral 5 Nano (strata-nemochonk)
+    {"keep-bf16", Switch, NemoChonk, OptIn,
+     "Keeps the 16-bit matrices of the model's file. Off: they become 8-bit (Q8_0) as the model loads, which halves "
+     "their memory and makes answers faster."},
     // ---- Rollback, Experimental, and Debug settings
 #include "settings_list_minor.inc"
 };
@@ -728,7 +732,10 @@ bool print_settings_if_asked(int argc, char** argv, std::string_view program) {
 std::string get_settings_listing(std::string_view program) {
     static constexpr const char* kKinds[] = {"switch", "int", "number", "text"};
     static constexpr const char* kStatuses[] = {"default", "opt-in", "rollback", "experimental", "debug", "retired"};
-    const SettingOwner own = program == "strata-qwen4" ? Qwen38 : program == "strata-ds41" ? DSV41 : Shared;
+    const SettingOwner own = program == "strata-qwen4"       ? Qwen38
+                             : program == "strata-ds41"      ? DSV41
+                             : program == "strata-nemochonk" ? NemoChonk
+                                                             : Shared;
     std::string out;
     for (const SettingInfo& s : kSettings)
         if ((s.owner == Shared || s.owner == own) && s.status != Retired)

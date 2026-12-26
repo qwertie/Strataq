@@ -16,6 +16,9 @@ macro(strata_cpu_kernels)
 #     test drivers must NOT be in it - otherwise the fallback is not a fallback, it is the same bet with
 #     worse opt-out.  `cpu_require_expert_support()` therefore refuses at startup on a CPU without the
 #     features, and the fallback exists for tests, exactly as P2.S3 specifies.
+# MXFP4 rows, built for the baseline CPU: each function names the instruction set it needs.
+add_library(strata_mxfp4_rows STATIC src/common/kernels/cpu/mxfp4_rows.cpp)
+target_include_directories(strata_mxfp4_rows PUBLIC include)
 # Plan v0.3 P6: speculation components that need no GPU.
 add_library(strata_spec STATIC src/common/spec/suffix_drafter.cpp
             src/common/spec/draft_policy.cpp src/common/spec/draft_source.cpp src/common/spec/step.cpp)

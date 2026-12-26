@@ -25,6 +25,7 @@
 #include "strata/common/kernels/cpu/expert_layout.hpp"
 #include "strata/common/kernels/mrope.hpp"
 #include "strata/common/kernels/prefill/gemm.hpp"
+#include "strata/common/sample/sampler_params.hpp"
 #include "strata/common/serve/paged_engine.hpp"
 #include "strata/common/serve/paged_model.hpp"
 #include "strata/common/serve/penalty_history.hpp"
@@ -1152,7 +1153,7 @@ bool PagedQwen::activate_images(int session, std::string& err, bool shared) {
 }
 
 void PagedQwen::start_request(int session, const strata::serve::RequestStart& r) {
-    strata::kernels::SamplerParams sp = get_sampler_params(r.sampling);
+    strata::kernels::SamplerParams sp = strata::sample::get_sampler_params(r.sampling);
     if (history_lengths_.size() < (size_t) sessions_)
         history_lengths_.resize((size_t) sessions_);
     history_lengths_[(size_t) session] = std::min(sp.penalty_last_n, 4096);
