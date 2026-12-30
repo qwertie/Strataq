@@ -1,8 +1,10 @@
 import { observer } from '@legendapp/state/react';
+import { initUi } from '@loyc/hydral/react';
+import { htmlHead } from '@loyc/hydral-html';
 import {
-    AgentChat, ArcViewModel, autoTheme, darkTheme, lightTheme, makeHtmlPreviewPlugin, makeMcpToolPluginSync,
-    makeOpenAIProvider, makeQuestionPlugin, makeRemoteWorkspacePlugin, MarkdownTable, setReactivityAdapter,
-    setTranslator,
+    AgentChat, ArcViewModel, autoTheme, darkTheme, lightTheme, makeHtmlPreviewPlugin, makeIndexedDBStore,
+    makeMcpToolPluginSync, makeMemoryStore, makeOpenAIProvider, makeQuestionPlugin, makeRemoteWorkspacePlugin,
+    MarkdownTable, setReactivityAdapter, setTranslators,
     type ConversationHooks, type FileContextAction,
     type MarkdownRenderers, type ProviderToolSpec, type ToolCallResult, type ToolDefinition, type ToolPlugin,
 } from 'agentic-react-chat';
@@ -13,19 +15,25 @@ import 'datatable-tree/datatable.css';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { type ToolOutcome } from '../../../base/mcp-types.ts';
+import { type TextValues } from '../../../base/translation.ts';
 import { isDesktopApp, pickPath } from '../../common/desktop.ts';
 import { callApi, getApiKey, server$ } from '../../data/server.ts';
-import { t } from '../../i18n.ts';
+import { language, t } from '../../i18n.ts';
 import { mcpOverview$, mcpServers$, ToolServers } from './ToolServers.tsx';
 
-// Wire Legend-State reactivity and Strataq's localization into agentic-react-chat once at startup
+// Wire Legend-State reactivity, Strataq's localization and HTML widgets into agentic-react-chat once at startup
 setReactivityAdapter(legendReactivityAdapter);
-setTranslator((english, values, key) => (values ? t(english, values, key) : t(english, key)));
+initUi({ heads: htmlHead, language });
+setTranslators((english, values, key) => (values ? t(english, values as TextValues, key) : t(english, key)));
 
 /** The localStorage key of App mode's working folders, the last one used first. */
 const FOLDER_KEY = 'strataq.chat.folder';
 /** Held a recent-folders list, which kept even mistyped folders in the folder dropdown. */
 const OLD_FOLDERS_KEY = 'strataq.chat.folders';
+
+/** The IndexedDB database of the conversations. Not the library's default, `agentic-react-chat`: that one holds the
+ *  conversations of Strataq 0.3.0 and earlier in a format the library no longer reads, and opening it deletes them. */
+const CONVERSATIONS_DB = 'strataq-chat';
 
 const MARKDOWN_RENDERERS: MarkdownRenderers = {
     table: parsed => <MarkdownTable table={parsed}/>,
@@ -122,6 +130,7 @@ export const ChatPage = observer(function ChatPage() {
 
     const vm = useMemo(() => new ArcViewModel({
         provider, plugins, ...getStartingFolder(workFolder), hooks: workFolder ? [FOLDER_MEMORY] : undefined,
+        store: typeof indexedDB === 'undefined' ? makeMemoryStore() : makeIndexedDBStore(CONVERSATIONS_DB),
     }), [provider, plugins, workFolder]);
     useEffect(() => {
         void vm.init();
@@ -139,7 +148,7 @@ export const ChatPage = observer(function ChatPage() {
             emptyState={model
                 ? t('Ask {model} something.', { model: model.modelName })
                 : t('Load a model on the Models page to chat with it.')}
-            renderThreadListFooter={settingsButton => <>
+            renderSettingsToolbar={settingsButton => <>
                 {settingsButton}
                 <span className="pill" title={agentAccess
                     ? t('The model works in a folder on this computer and can run Node.js programs.')
@@ -173,8 +182,8 @@ function getStartingFolder(workFolder: string | undefined) {
 
 /** Saves the working folder of the conversation the user last sent a prompt in, for getStartingFolder. */
 const FOLDER_MEMORY: ConversationHooks = {
-    onUserTurns(vm, threadId) {
-        const folder = vm.getThread(threadId).workingFolder;
+    onUserTurns(engine, threadId) {
+        const folder = engine.catalog.getMeta(threadId)?.workingFolder;
         try {
             if (folder)
                 localStorage.setItem(FOLDER_KEY, folder);

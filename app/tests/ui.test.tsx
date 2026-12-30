@@ -200,6 +200,18 @@ describe('App', () => {
         }
     });
 
+    it('never opens the chat database of Strataq 0.3.0, which the chat library would empty', async () => {
+        const open = vi.fn(() => ({})); // (a request that never finishes)
+        Object.assign(globalThis, { indexedDB: { open } });
+        try {
+            await openPage(await showApp(), 'Chat');
+            expect(open).toHaveBeenCalledWith('strataq-chat', expect.anything());
+            expect(open).not.toHaveBeenCalledWith('agentic-react-chat', expect.anything());
+        } finally {
+            Reflect.deleteProperty(globalThis, 'indexedDB');
+        }
+    });
+
     it('shows the addresses and the API key for other computers', async () => {
         window.location.hash = 'connect';
         const root = await showApp();
