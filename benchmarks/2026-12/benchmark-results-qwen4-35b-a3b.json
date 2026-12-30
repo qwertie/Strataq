@@ -596,6 +596,435 @@
           ]
         }
       ]
+    },
+    {
+      "model": "Qwen4-35B-A3B",
+      "quant": "UD-Q4_K_S",
+      "bitsPerWeight": 5.047,
+      "modelSpec": "22294 MiB (3862 MiB dense), 8 experts per token, 256 experts per layer",
+      "commit": "67d637c8",
+      "engineSha256": "74438ce0b89647c44f4917be79546b13bfdadae8dd78a6f97f0c0c38e6397820",
+      "hardware": {
+        "os": "Windows",
+        "arch": "x64",
+        "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+        "ramTotalGiB": 63.647281646728516,
+        "ramAlloc": 18.1591796875,
+        "gpus": [
+          {
+            "name": "AMD Radeon(TM) 8060S Graphics",
+            "vramGiB": 64,
+            "sharedGiB": 43.64727783203125,
+            "alloc": 27.522125244140625
+          }
+        ]
+      },
+      "settings": {
+        "standard": true,
+        "sampling": {
+          "temperature": 0.7,
+          "top_p": 0.8,
+          "top_k": 20,
+          "penalty_present": 1.5,
+          "penalty_last_n": 64
+        },
+        "prompts": "sp",
+        "longPromptTokens": 14336,
+        "args": [
+          "--max-context 240000",
+          "--draft-rule typical",
+          "--drafter auto",
+          "--expert-skip-hack 0",
+          "--expert-drop-pct-hack 0",
+          "--disk-skip-hack 0",
+          "--route-prior-pct 0",
+          "--save-expert-profile 0"
+        ]
+      },
+      "engineReported": {
+        "drafter": "auto",
+        "draftRule": "typical",
+        "prefillChunk": 8192
+      },
+      "loads": [
+        {
+          "date": "2026-12-30T06:09:44.004Z",
+          "engine": "strata-qwen4.exe",
+          "transfer": {
+            "ssd": 2.3,
+            "pcie": 77.2,
+            "ram": 61.2,
+            "vram": [
+              224.7
+            ]
+          },
+          "prompt": [
+            {
+              "tokens": 14336,
+              "seconds": 13.113,
+              "drafter": false
+            },
+            {
+              "tokens": 14337,
+              "seconds": 13.07,
+              "drafter": false
+            },
+            {
+              "tokens": 14335,
+              "seconds": 12.955,
+              "drafter": true
+            },
+            {
+              "tokens": 14335,
+              "seconds": 12.945,
+              "drafter": true
+            }
+          ],
+          "answers": [
+            {
+              "start": "# How the Seasons Work on Earth\n\n## The Role of Axial Tilt\n\nThe fundamental driver of Earth's seasons is not its distanc",
+              "hash": "c308e413198c"
+            },
+            {
+              "start": "```html\n<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"UTF-8\">\n<title>Pac-Man</title>\n<style>\n* { margin: 0; pad",
+              "hash": "4a8a42076d31"
+            },
+            {
+              "start": "```svg\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"480\" height=\"160\">\n  <defs>\n    <!-- ============ PACMAN SPRITES =",
+              "hash": "bcad5705b206"
+            },
+            {
+              "start": "```cpp\n#include <iostream>\n#include <string>\n#include <cmath>\n#include <stdexcept>\n#include <cctype>\n#include <limits>\n\n",
+              "hash": "51364d800ff3"
+            }
+          ]
+        }
+      ],
+      "tests": [
+        {
+          "concurrency": 1,
+          "rows": 1,
+          "runs": [
+            {
+              "date": "2026-12-30T06:09:44.004Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 1000,
+                  "seconds": 21.714
+                },
+                {
+                  "tokens": 1000,
+                  "seconds": 21.38
+                },
+                {
+                  "tokens": 1000,
+                  "seconds": 21.335
+                }
+              ],
+              "experts": [
+                18
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 2,
+          "rows": 2,
+          "runs": [
+            {
+              "date": "2026-12-30T06:09:44.004Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 1496,
+                  "seconds": 20.022
+                },
+                {
+                  "tokens": 1464,
+                  "seconds": 20.025
+                },
+                {
+                  "tokens": 1480,
+                  "seconds": 20.007
+                }
+              ],
+              "experts": [
+                18
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 3,
+          "rows": 3,
+          "runs": [
+            {
+              "date": "2026-12-30T06:09:44.004Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 1920,
+                  "seconds": 20.011
+                },
+                {
+                  "tokens": 1929,
+                  "seconds": 20.005
+                }
+              ],
+              "experts": [
+                18
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 4,
+          "rows": 4,
+          "runs": [
+            {
+              "date": "2026-12-30T06:09:44.004Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 2204,
+                  "seconds": 20.03
+                },
+                {
+                  "tokens": 2228,
+                  "seconds": 20.009
+                },
+                {
+                  "tokens": 2232,
+                  "seconds": 20.005
+                }
+              ],
+              "experts": [
+                18
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 1,
+          "rows": 3,
+          "runs": [
+            {
+              "date": "2026-12-30T06:09:44.004Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 1695,
+                  "seconds": 20.005,
+                  "drafted": 1201,
+                  "kept": 1021
+                },
+                {
+                  "tokens": 1610,
+                  "seconds": 20.012,
+                  "drafted": 1134,
+                  "kept": 943
+                },
+                {
+                  "tokens": 1572,
+                  "seconds": 20.017,
+                  "drafted": 1144,
+                  "kept": 936
+                }
+              ],
+              "experts": [
+                18
+              ],
+              "ramAlloc": 18.1591796875,
+              "gpuAlloc": [
+                27.764830615371466
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 1,
+          "rows": 8,
+          "runs": [
+            {
+              "date": "2026-12-30T06:09:44.004Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 1530,
+                  "seconds": 20.012,
+                  "drafted": 1249,
+                  "kept": 932
+                },
+                {
+                  "tokens": 1478,
+                  "seconds": 20.008,
+                  "drafted": 1216,
+                  "kept": 918
+                },
+                {
+                  "tokens": 1556,
+                  "seconds": 20.011,
+                  "drafted": 1279,
+                  "kept": 974
+                }
+              ],
+              "experts": [
+                18
+              ],
+              "ramAlloc": 18.1591796875,
+              "gpuAlloc": [
+                27.764830615371466
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 2,
+          "rows": 8,
+          "runs": [
+            {
+              "date": "2026-12-30T06:09:44.004Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 2186,
+                  "seconds": 20.007,
+                  "drafted": 1724,
+                  "kept": 1441
+                },
+                {
+                  "tokens": 2130,
+                  "seconds": 20.017,
+                  "drafted": 1704,
+                  "kept": 1384
+                },
+                {
+                  "tokens": 1942,
+                  "seconds": 20.022,
+                  "drafted": 1563,
+                  "kept": 1166
+                }
+              ],
+              "experts": [
+                18
+              ],
+              "ramAlloc": 18.1591796875,
+              "gpuAlloc": [
+                27.764830615371466
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 2,
+          "rows": 8,
+          "set": {
+            "temperature": 0
+          },
+          "runs": [
+            {
+              "date": "2026-12-30T06:09:44.004Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 2148,
+                  "seconds": 20.03,
+                  "drafted": 1740,
+                  "kept": 1319
+                },
+                {
+                  "tokens": 2186,
+                  "seconds": 20.024,
+                  "drafted": 1773,
+                  "kept": 1342
+                },
+                {
+                  "tokens": 2162,
+                  "seconds": 20.035,
+                  "drafted": 1748,
+                  "kept": 1328
+                }
+              ],
+              "experts": [
+                18
+              ],
+              "ramAlloc": 18.1591796875,
+              "gpuAlloc": [
+                27.764830615371466
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 3,
+          "rows": 8,
+          "runs": [
+            {
+              "date": "2026-12-30T06:09:44.004Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 2358,
+                  "seconds": 20.029,
+                  "drafted": 1467,
+                  "kept": 1319
+                },
+                {
+                  "tokens": 2301,
+                  "seconds": 20.024,
+                  "drafted": 1459,
+                  "kept": 1274
+                },
+                {
+                  "tokens": 2292,
+                  "seconds": 20.023,
+                  "drafted": 1492,
+                  "kept": 1265
+                }
+              ],
+              "experts": [
+                18
+              ],
+              "ramAlloc": 18.1591796875,
+              "gpuAlloc": [
+                27.764830615371466
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 4,
+          "rows": 8,
+          "runs": [
+            {
+              "date": "2026-12-30T06:09:44.004Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 2405,
+                  "seconds": 20.023,
+                  "drafted": 1239,
+                  "kept": 1144
+                },
+                {
+                  "tokens": 2425,
+                  "seconds": 20.047,
+                  "drafted": 1241,
+                  "kept": 1170
+                }
+              ],
+              "experts": [
+                18
+              ],
+              "ramAlloc": 18.1591796875,
+              "gpuAlloc": [
+                27.764830615371466
+              ]
+            }
+          ]
+        }
+      ]
     }
   ]
 }
