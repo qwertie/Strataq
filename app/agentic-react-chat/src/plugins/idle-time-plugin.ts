@@ -1,4 +1,4 @@
-import { t } from '../i18n.js';
+import { t } from '../translation.js';
 import type { ThreadMeta } from '../types.js';
 import type { ThreadListPlugin } from './thread-list-plugin.js';
 

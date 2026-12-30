@@ -1,3 +1,4 @@
+import { e } from '@loyc/hydral/react';
 import React from 'react';
 
 import { cx } from '../styles.js';
@@ -14,12 +15,11 @@ export interface ToggleProps {
     className?: string;
 }
 
-/** An on/off switch, used in place of a checkbox. */
+/** An on/off switch, used in place of a checkbox: `e.Switch` from `@loyc/hydral/react`, with
+ *  ARC's props. */
 export function Toggle(p: ToggleProps) {
     return (
-        <button type="button" role="switch" id={p.id} aria-checked={p.checked} aria-label={p.ariaLabel}
-            disabled={p.disabled} className={cx('arc-toggle', p.className)} onClick={() => p.onChange(!p.checked)}>
-            <span className="arc-toggle-knob" />
-        </button>
+        <e.Switch value={{ get: () => p.checked, set: p.onChange }} disabled={p.disabled} id={p.id}
+            label={p.ariaLabel} labelPlacement="none" className={cx('arc-toggle', p.className)} />
     );
 }

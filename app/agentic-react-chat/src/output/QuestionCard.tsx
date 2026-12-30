@@ -1,9 +1,13 @@
+import { c, e, m, useHeldState } from '@loyc/hydral/react';
+import type {} from '@loyc/hydral-html';
 import React, { useEffect, useState } from 'react';
 
-import { t } from '../i18n.js';
+import { Slot } from '../config.js';
 import { reactive } from '../reactivity.js';
 import { cx, makePartProps } from '../styles.js';
+import { t } from '../translation.js';
 import type { PartStyle, QuestionRecord } from '../types.js';
+import { Preformatted } from './Preformatted.js';
 
 /** Props for `QuestionCard`. */
 export interface QuestionCardProps extends PartStyle {
@@ -20,7 +24,7 @@ export interface QuestionCardProps extends PartStyle {
 export const QuestionCard = reactive(function QuestionCard(p: QuestionCardProps) {
     const { record } = p;
     const [selected, setSelected] = useState<string[]>([]);
-    const [freeText, setFreeText] = useState('');
+    const freeText = useHeldState('');
     const [remainingSec, setRemainingSec] = useState<number | undefined>(() =>
         computeRemainingSeconds(record.expiresAt, record.status),
     );
@@ -48,60 +52,60 @@ export const QuestionCard = reactive(function QuestionCard(p: QuestionCardProps)
     const allowFreeText = record.allowFreeText !== false;
     const hasOptions = Boolean(record.options && record.options.length > 0);
     const needsSubmit = allowFreeText || Boolean(record.allowMultiple);
-    const trimmedText = freeText.trim();
+    const trimmedText = freeText.get().trim();
     const canSubmit = selected.length > 0 || trimmedText.length > 0;
 
     return (
-        <div
+        <c.FlexCol
             {...makePartProps(
                 p,
                 cx('arc-question-card', `arc-question-${record.status}`,
                     record.source === 'harness' && 'arc-question-harness'),
             )}
-            data-question-id={record.id}
-            data-status={record.status}
+            gap={10}
+            htmlDiv={{ ['data-question-id' as string]: record.id, ['data-status' as string]: record.status }}
         >
-            <div className="arc-question-header">
-                <div className="arc-question-prompt">{record.question}</div>
-                <div className="arc-question-badges">
+            <c.FlexRow className="arc-question-header">
+                <c.Div className="arc-question-prompt">{record.question}</c.Div>
+                <c.FlexRow className="arc-question-badges" gap={6}>
                     {record.source === 'harness' && (
-                        <span className="arc-question-source" title={t('This question comes from the agent harness, '
+                        <m.Span className="arc-question-source" title={t('This question comes from the agent harness, '
                             + 'not from the model')}>
                             {t('Permission')}
-                        </span>
+                        </m.Span>
                     )}
                     {record.async && (
-                        <span className="arc-question-async-badge">
+                        <m.Span className="arc-question-async-badge">
                             {t('Agent continues while waiting')}
-                        </span>
+                        </m.Span>
                     )}
                     {record.status === 'pending' && remainingSec !== undefined && (
-                        <span
+                        <m.Span
                             className="arc-question-countdown"
                             aria-live="off"
-                            data-remaining-seconds={remainingSec}
+                            htmlSpan={{ ['data-remaining-seconds' as string]: remainingSec }}
                         >
                             {t('Expires in {time}', { time: formatCountdown(remainingSec) })}
-                        </span>
+                        </m.Span>
                     )}
-                </div>
-            </div>
-            {record.detail && <pre className="arc-question-detail">{record.detail}</pre>}
+                </c.FlexRow>
+            </c.FlexRow>
+            {record.detail && <Preformatted className="arc-question-detail">{record.detail}</Preformatted>}
 
             {record.status === 'pending' ? (
-                <form className="arc-question-form" onSubmit={handleSubmit}>
+                <c.FlexCol className="arc-question-form" gap={8}>
                     {hasOptions && (
-                        <div
+                        <c.FlexRow
                             className="arc-question-options"
+                            gap={6}
                             role="group"
                             aria-label={t('Options')}
                         >
                             {record.options!.map(option => {
                                 const isSelected = selected.includes(option);
                                 return (
-                                    <button
+                                    <m.Button
                                         key={option}
-                                        type="button"
                                         aria-pressed={record.allowMultiple ? isSelected : undefined}
                                         className={cx(
                                             'arc-btn arc-question-option',
@@ -110,51 +114,55 @@ export const QuestionCard = reactive(function QuestionCard(p: QuestionCardProps)
                                         onClick={() => handleClickOption(option)}
                                     >
                                         {option}
-                                    </button>
+                                    </m.Button>
                                 );
                             })}
-                        </div>
+                        </c.FlexRow>
                     )}
 
                     {(needsSubmit || p.onCancel) && (
-                        <div className="arc-question-reply">
+                        <c.FlexRow className="arc-question-reply" gap={6}>
                             {allowFreeText && (
-                                <input
-                                    type="text"
+                                <e.TextBox
                                     className="arc-question-input"
-                                    aria-label={t('Your answer')}
+                                    label={t('Your answer')}
+                                    labelPlacement="none"
                                     placeholder={hasOptions ? t('Or type an answer...') : t('Type an answer...')}
                                     value={freeText}
-                                    onChange={e => setFreeText(e.target.value)}
+                                    onKeyDown={event => {
+                                        if (event.key === 'Enter') {
+                                            handleSubmit();
+                                        }
+                                    }}
                                 />
                             )}
                             {needsSubmit && (
-                                <button
-                                    type="submit"
+                                <m.Button
                                     className="arc-btn arc-btn-primary arc-question-submit"
                                     disabled={!canSubmit}
+                                    onClick={handleSubmit}
                                 >
                                     {t('Submit')}
-                                </button>
+                                </m.Button>
                             )}
                             {p.onCancel && (
-                                <button
-                                    type="button"
+                                <m.Button
                                     className="arc-btn arc-question-cancel"
                                     onClick={() => p.onCancel?.(record.id)}
                                 >
                                     {t('Cancel')}
-                                </button>
+                                </m.Button>
                             )}
-                        </div>
+                        </c.FlexRow>
                     )}
-                </form>
+                </c.FlexCol>
             ) : (
-                <div className="arc-question-settled">
+                <c.FlexRow className="arc-question-settled" gap={8}>
                     {renderSettledSummary(record)}
-                </div>
+                </c.FlexRow>
             )}
-        </div>
+            <Slot name="question.footer" />
+        </c.FlexCol>
     );
 
     function handleClickOption(option: string) {
@@ -167,8 +175,7 @@ export const QuestionCard = reactive(function QuestionCard(p: QuestionCardProps)
         }
     }
 
-    function handleSubmit(event?: React.FormEvent) {
-        event?.preventDefault();
+    function handleSubmit() {
         if (canSubmit) {
             submitAnswer(selected);
         }
@@ -217,13 +224,13 @@ function renderSettledSummary(record: QuestionRecord): React.ReactNode {
         const answerText = record.answer ?? record.selectedOptions?.join(', ') ?? '';
         return (
             <>
-                <span className="arc-question-status-label">{t('Answered')}</span>
-                {answerText && <span className="arc-question-answer">{answerText}</span>}
+                <m.Span className="arc-question-status-label">{t('Answered')}</m.Span>
+                {answerText && <m.Span className="arc-question-answer">{answerText}</m.Span>}
             </>
         );
     }
     if (record.status === 'timed_out') {
-        return <span className="arc-question-status-label">{t('Timed out')}</span>;
+        return <m.Span className="arc-question-status-label">{t('Timed out')}</m.Span>;
     }
-    return <span className="arc-question-status-label">{t('Cancelled')}</span>;
+    return <m.Span className="arc-question-status-label">{t('Cancelled')}</m.Span>;
 }

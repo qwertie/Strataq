@@ -6,6 +6,6 @@ const librarySrc = fileURLToPath(new URL('../src/', import.meta.url));
  *  `tsx`. */
 export const libraryAliases = [
     { find: /^agentic-react-chat\/chat\.css$/, replacement: `${librarySrc}chat.css` },
-    { find: /^agentic-react-chat\/harness-node$/, replacement: `${librarySrc}harness-node/index.ts` },
+    { find: /^agentic-react-chat\/backend$/, replacement: `${librarySrc}backend/index.ts` },
     { find: /^agentic-react-chat$/, replacement: `${librarySrc}index.ts` },
 ];

@@ -1,8 +1,7 @@
 import { batch, observable } from '@legendapp/state';
 import { observer } from '@legendapp/state/react';
-import type React from 'react';
-
-import type { ReactivityAdapter } from '../reactivity.js';
+import type { ReactivityAdapter } from '@loyc/hydral';
+import type { AnyComponent } from '@loyc/hydral/impl';
 
 /** A `ReactivityAdapter` backed by `@legendapp/state`. Install once at app startup:
  *
@@ -11,7 +10,7 @@ import type { ReactivityAdapter } from '../reactivity.js';
  *      setReactivityAdapter(legendReactivityAdapter);
  */
 export const legendReactivityAdapter: ReactivityAdapter = {
-    observer: <P extends object>(component: React.FC<P>) => observer(component),
+    observer: observeComponent,
     runInAction: fn => batch(fn),
     computed: fn => ({ get: fn }),
     box: <T>(value: T) => {
@@ -32,3 +31,8 @@ export const legendReactivityAdapter: ReactivityAdapter = {
         };
     },
 };
+
+function observeComponent<F extends (props: never) => unknown>(component: F): F;
+function observeComponent(component: AnyComponent): AnyComponent {
+    return observer((props: object) => component(props as never));
+}

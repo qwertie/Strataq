@@ -1,6 +1,6 @@
 import { makeReactiveState } from '../reactivity.js';
 import type { SettingsStore } from '../store/settings-store.js';
-import type { AgentHarness, EffortLevel, HarnessBilling, ModelInfo } from '../types.js';
+import type { AgentHarness, EffortLevel, HarnessBilling, ModelInfo, ProviderCapabilities } from '../types.js';
 
 /** A model offered by one of the harnesses. */
 export interface HarnessModel extends ModelInfo {
@@ -14,20 +14,28 @@ const DEFAULT_EFFORTS: readonly EffortLevel[] = ['none', 'low', 'medium', 'high'
  *  user's per-model defaults (kept in `settings`). */
 export class ModelCatalog {
     protected readonly state = makeReactiveState({
+        harnesses: [] as readonly AgentHarness[],
         models: [] as readonly HarnessModel[],
         billing: {} as Readonly<Record<string, HarnessBilling>>,
     });
     /** The latest lookup for each harness; older replies must not replace its result. */
     private readonly billingLoads = new Map<string, symbol>();
+    private loading: Promise<void> | undefined;
 
     /** `harnesses` must have distinct ids, and the first is the default. */
-    constructor(readonly harnesses: readonly AgentHarness[], protected readonly settings: SettingsStore) {
-        if (harnesses.length === 0) {
-            throw new Error('ModelCatalog requires at least one harness.');
-        }
-        if (new Set(harnesses.map(harness => harness.id)).size < harnesses.length) {
-            throw new Error('Harnesses need distinct ids.');
-        }
+    constructor(harnesses: readonly AgentHarness[], protected readonly settings: SettingsStore) {
+        this.state.harnesses = checkHarnesses(harnesses);
+    }
+
+    get harnesses(): readonly AgentHarness[] {
+        return this.state.harnesses;
+    }
+
+    /** Replaces the harnesses and loads what they offer. */
+    async setHarnesses(harnesses: readonly AgentHarness[]): Promise<void> {
+        this.state.harnesses = checkHarnesses(harnesses);
+        this.loading = undefined;
+        await this.load();
     }
 
     /** Models the harnesses offer (empty until `load` lists them, or if they list none). */
@@ -35,14 +43,22 @@ export class ModelCatalog {
         return this.state.models;
     }
 
-    /** Lists the harnesses' models and starts looking up how they're billed. */
-    async load(): Promise<void> {
-        void this.loadBilling(this.harnesses, false);
-        const listed = await Promise.all(this.harnesses.map(async harness => {
+    /** Lists the harnesses' models and starts looking up how they're billed (once). */
+    load(): Promise<void> {
+        this.loading ??= this.loadCore();
+        return this.loading;
+    }
+
+    private async loadCore(): Promise<void> {
+        const { harnesses } = this;
+        void this.loadBilling(harnesses, false);
+        const listed = await Promise.all(harnesses.map(async harness => {
             const models = await harness.listModels?.().catch(() => []) ?? [];
             return models.map(model => ({ ...model, harnessId: harness.id }));
         }));
-        this.state.models = listed.flat();
+        if (this.harnesses === harnesses) {
+            this.state.models = listed.flat();
+        }
     }
 
     /** Gets the harness `id`, throwing if there is none. */
@@ -68,6 +84,12 @@ export class ModelCatalog {
     /** The `ModelInfo` of the model `model` of the harness `harnessId`. */
     findModelInfo(harnessId: string, model: string | undefined): HarnessModel | undefined {
         return this.state.models.find(info => info.harnessId === harnessId && info.id === model);
+    }
+
+    /** Gets the capabilities of `harnessId`, overridden by those of its model `model`. */
+    getCapabilities(harnessId: string, model: string | undefined): ProviderCapabilities {
+        const harness = this.findHarness(harnessId);
+        return { ...harness.getCapabilities?.(), ...this.findModelInfo(harnessId, model)?.capabilities };
     }
 
     /** The effort levels that a model accepts (the common ones if it doesn't say). */
@@ -122,6 +144,16 @@ export class ModelCatalog {
             }
         }));
     }
+}
+
+function checkHarnesses(harnesses: readonly AgentHarness[]): readonly AgentHarness[] {
+    if (harnesses.length === 0) {
+        throw new Error('ModelCatalog requires at least one harness.');
+    }
+    if (new Set(harnesses.map(harness => harness.id)).size < harnesses.length) {
+        throw new Error('Harnesses need distinct ids.');
+    }
+    return harnesses;
 }
 
 function makeModelSettingKey(name: string, harnessId: string, model: string | undefined): string {

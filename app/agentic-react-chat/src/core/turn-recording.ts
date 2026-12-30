@@ -1,25 +1,38 @@
-import { t } from '../i18n.js';
+import { getContextTokens } from '../harnesses/tool-result-limit.js';
+import { t } from '../translation.js';
+import { mapToolCalls } from '../turns.js';
 import type { AgentEvent, ChatTurn, ContextUsage, TurnMetrics, TurnPart } from '../types.js';
 
 // Helpers that build up a `ChatTurn` as the agent's events arrive. The `record*` and `finish*`
 // functions change the turn in place, since a turn in progress belongs to the run that fills it.
 
-/** Records an event of an agent on its `turn` (in place). */
-export function recordAgentEvent(turn: ChatTurn, event: AgentEvent): void {
+/** Records an event of an agent on its `turn` (in place). Text goes on the end of the last part if
+ *  that is text of the same kind, unless `isNewStep` (the model began another response). */
+export function recordAgentEvent(turn: ChatTurn, event: AgentEvent, isNewStep = false): void {
     if (event.kind === 'content' || event.kind === 'reasoning') {
-        const kind = event.kind === 'content' ? 'content' : 'reasoning';
-        turn[kind] = (turn[kind] ?? '') + event.text;
-        recordTextPart(turn, kind, event.text.length);
+        const kind = event.kind === 'content' ? 'text' : 'reasoning';
+        const last = turn.parts.at(-1);
+        if (!event.text) {
+            return;
+        }
+        if (last?.kind === kind && !isNewStep) {
+            turn.parts = [...turn.parts.slice(0, -1), { ...last, text: last.text + event.text }];
+        } else {
+            recordPart(turn, { kind, text: event.text });
+        }
     } else if (event.kind === 'tool_start') {
         const { id, name, arguments: args } = event;
-        turn.toolCalls = [...(turn.toolCalls ?? []), { id, name, arguments: args, running: true }];
-        recordPart(turn, { kind: 'toolCalls', index: turn.toolCalls.length - 1 });
+        recordPart(turn, { kind: 'tool', call: { id, name, arguments: args, running: true } });
     } else if (event.kind === 'tool_end') {
-        turn.toolCalls = turn.toolCalls?.map(item => (
-            item.id === event.id ? { ...item, running: false, result: event.result } : item
+        turn.parts = mapToolCalls(turn.parts, call => (
+            call.id === event.id ? { ...call, running: false, result: event.result } : call
         ));
     } else if (event.kind === 'tool_discard') {
-        removeToolCall(turn, event.id);
+        turn.parts = turn.parts.filter(part => part.kind !== 'tool' || part.call.id !== event.id);
+    } else if (event.kind === 'compaction') {
+        const { summary, running } = event;
+        turn.parts = turn.parts.filter(part => part.kind !== 'compaction' || !part.running);
+        recordPart(turn, { kind: 'compaction', summary, ...running && { running } });
     } else if (event.kind === 'metrics') {
         turn.metrics = addResponseMetrics(turn.metrics, event.metrics);
     } else if (event.kind === 'notice') {
@@ -27,14 +40,16 @@ export function recordAgentEvent(turn: ChatTurn, event: AgentEvent): void {
     }
 }
 
-/** Appends `part` to the display order of `turn` (in place), stamped with the time. */
+/** Appends `part` to `turn` (in place), stamped with the time. */
 export function recordPart(turn: ChatTurn, part: TurnPart): void {
-    turn.parts?.push({ ...part, at: Date.now() });
+    turn.parts = [...turn.parts, { ...part, at: Date.now() }];
 }
 
-/** Ends the tool calls of a finished `turn` (in place) that never reported a result. */
-export function finishRunningTools(turn: ChatTurn): void {
-    turn.toolCalls = turn.toolCalls?.map(call => (call.running
+/** Ends the tool calls of a finished `turn` (in place) that never reported a result, and removes a
+ *  compaction that didn't finish. */
+export function finishRunningParts(turn: ChatTurn): void {
+    const parts = turn.parts.filter(part => part.kind !== 'compaction' || !part.running);
+    turn.parts = mapToolCalls(parts, call => (call.running
         ? { ...call, running: false, result: call.result ?? { ok: false, text: t('Ended without a result.') } }
         : call));
 }
@@ -64,15 +79,6 @@ export function getContextUsage(turns: readonly ChatTurn[], maxContext: number |
     return { usedTokens: findContextTokens(turns) ?? 0, maxTokens: maxContext };
 }
 
-/** Gets the tokens in context after the response that `metrics` measured, if known. */
-export function getContextTokens(metrics: TurnMetrics): number | undefined {
-    if (metrics.contextTokens !== undefined) {
-        return metrics.contextTokens;
-    }
-    const hasTokens = metrics.promptTokens !== undefined || metrics.outputTokens !== undefined;
-    return hasTokens ? (metrics.promptTokens ?? 0) + (metrics.outputTokens ?? 0) : undefined;
-}
-
 let idCounter = 0;
 
 /** Makes a unique id starting with `prefix`. */
@@ -80,27 +86,6 @@ export function makeId(prefix: string): string {
     idCounter += 1;
     const rand = Math.random().toString(36).slice(2, 8);
     return `${prefix}_${Date.now().toString(36)}_${idCounter}_${rand}`;
-}
-
-function recordTextPart(turn: ChatTurn, kind: 'content' | 'reasoning', length: number): void {
-    const end = turn[kind]?.length ?? 0;
-    const last = turn.parts?.at(-1);
-    if (last?.kind === kind) {
-        last.end = end;
-    } else {
-        recordPart(turn, { kind, start: end - length, end });
-    }
-}
-
-function removeToolCall(turn: ChatTurn, id: string): void {
-    const index = turn.toolCalls?.findIndex(call => call.id === id) ?? -1;
-    if (index < 0) {
-        return;
-    }
-    turn.toolCalls = turn.toolCalls?.filter(call => call.id !== id);
-    turn.parts = turn.parts
-        ?.filter(part => part.kind !== 'toolCalls' || part.index !== index)
-        .map(part => (part.kind === 'toolCalls' && part.index > index ? { ...part, index: part.index - 1 } : part));
 }
 
 /** Adds the metrics of one model response to the totals of the turn it belongs to. */

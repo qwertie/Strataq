@@ -14,3 +14,38 @@ html, body, #root {
     font-size: 12px;
     color: var(--arc-text-muted);
 }
+
+.demo-machine {
+    padding: 0 10px 8px;
+}
+
+.demo-pairing {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    max-width: 360px;
+    margin: 10vh auto 0;
+    padding: 0 16px;
+    font: 15px/1.5 system-ui, sans-serif;
+}
+
+.demo-pairing h1 {
+    margin: 0;
+    font-size: 20px;
+}
+
+.demo-pairing p {
+    margin: 0;
+}
+
+.demo-pairing label {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.demo-pairing input,
+.demo-pairing button {
+    padding: 8px 10px;
+    font: inherit;
+}

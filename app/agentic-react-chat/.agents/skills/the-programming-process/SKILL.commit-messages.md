@@ -47,7 +47,7 @@ Also,
 ## Structure
 
 1. Subject line: `<area>: <summary>`, where the area is a part of the repo of substantial size (`chat`, `core`,
-   `output`, `store`, `harness-node`, `demo`, `site`, `docs`...) and the summary is an action phrase, not a noun
+   `output`, `store`, `backend`, `demo`, `site`, `docs`...) and the summary is an action phrase, not a noun
    phrase: not "demo: a server for Claude Code" but "demo: add a server that runs Claude Code". Add an issue number
    in front if there is one (`#12 chat: ...`). Release commits are the exception: subject `⬤ Version X.Y.Z`, body
    summarizing what's new (see AGENTS.md, "Releasing").

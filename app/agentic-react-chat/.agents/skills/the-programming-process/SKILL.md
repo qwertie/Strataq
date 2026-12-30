@@ -76,6 +76,11 @@ help it finish the review. If it can't (e.g. it runs as a separate thread), give
 report its changes and any unresolved findings. If you made a commit already, DO NOT make a second one for
 second-pass changes; amend instead.
 
+The reviewer has less context than you, so judge each design opportunity it reports (and any you noticed yourself while
+coding): drop it if the user rejected it explicitly or it isn't worthwhile; otherwise apply it without asking if it's a
+clear win; otherwise offer it to the user after finishing the task. Say that you or the reviewer see a benefit from
+deviating from a particular instruction or plan item, quoting it, then explain the change and its benefit.
+
 If it found an issue that is hard to avoid without a lot more code or work,
 
 1. If a different solution now seems clearly better:

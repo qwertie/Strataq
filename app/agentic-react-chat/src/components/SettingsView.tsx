@@ -1,17 +1,25 @@
+import type {} from '@loyc/hydral-html';
+import { c, m } from '@loyc/hydral/react';
 import React, { useId, useState, type ReactNode } from 'react';
 
-import { useChatConfig } from '../config.js';
-import type { FollowupMode } from '../core/ActiveConversation.js';
+import { Slot, useChatConfig } from '../config.js';
+import type { FollowupMode } from '../core/ArcEngine.js';
 import type { ArcViewModel } from '../core/ArcViewModel.js';
-import { t } from '../i18n.js';
+import { RemoteEngine } from '../core/RemoteEngine.js';
+import { ScrollArea } from '../layout/ScrollArea.js';
 import { makeDefaultThreadListPlugins, type ThreadListPlugin } from '../plugins/thread-list-plugin.js';
 import { reactive } from '../reactivity.js';
 import { makePartProps } from '../styles.js';
+import { t } from '../translation.js';
 import type { PartStyle } from '../types.js';
 import { Tabs } from '../widgets/Tabs.js';
 import { getHarnessName } from './ModelPicker.js';
+import { MachineSettings } from './MachineSettings.js';
 import { ModelSettings } from './ModelSettings.js';
 import { SettingSelect, SettingToggle } from './SettingControls.js';
+import {
+    getSelectionHighlightMode, SELECTION_HIGHLIGHT_SETTING, type SelectionHighlightMode,
+} from './ThreadTranscript.js';
 
 const DEFAULT_PLUGINS = makeDefaultThreadListPlugins();
 
@@ -40,7 +48,8 @@ export interface SettingsViewProps extends PartStyle {
 
 /** Settings that `AgentChat` shows as an unlisted conversation, in tabs. The General tab has
  *  Generate titles, Group by working folder, Followup behavior and the settings of
- *  `threadListPlugins`, plus whatever `renderSettings` adds; each harness has a tab of its own. */
+ *  `threadListPlugins`, plus whatever `renderSettings` adds; each harness has a tab of its own, and so
+ *  do the devices and machines of a backend (`MachineSettings`). */
 export const SettingsView = reactive(function SettingsView(p: SettingsViewProps) {
     const vm = p.vm;
     const { icons } = useChatConfig();
@@ -60,7 +69,19 @@ export const SettingsView = reactive(function SettingsView(p: SettingsViewProps)
                     { value: 'now', label: t('Send immediately (interrupt tool calls)') },
                 ]}
                 onChange={mode => vm.setFollowupMode(mode)} />
+            <SettingSelect<SelectionHighlightMode> label={t('Highlight selected text elsewhere')}
+                value={getSelectionHighlightMode(vm.settings)}
+                info={t('Faintly highlights where else the conversation has the text you select, e.g. in the prompt.')}
+                options={[
+                    { value: 'loose', label: t('Ignoring case and formatting') },
+                    { value: 'exact', label: t('Exact matches only') },
+                    { value: 'off', label: t('Off') },
+                ]}
+                onChange={mode => vm.settings.set(SELECTION_HIGHLIGHT_SETTING, mode)} />
             {(p.threadListPlugins ?? DEFAULT_PLUGINS).map(plugin => plugin.renderSettings?.(vm))}
+            {vm.plugins.map(plugin => (
+                <React.Fragment key={plugin.id}>{plugin.renderSettings?.(vm.settings)}</React.Fragment>
+            ))}
         </>
     );
     const defaultTabs: SettingsTab[] = [
@@ -74,33 +95,37 @@ export const SettingsView = reactive(function SettingsView(p: SettingsViewProps)
             label: getHarnessName(harness),
             content: <ModelSettings catalog={vm.models} harnessId={harness.id} />,
         })),
+        ...vm.engine instanceof RemoteEngine
+            ? [{ id: 'machines', label: t('Machines'), content: <MachineSettings engine={vm.engine} /> }]
+            : [],
     ];
     const tabs = p.renderTabs ? p.renderTabs(defaultTabs) : defaultTabs;
     const selected = tabs.some(tab => tab.id === selectedId) ? selectedId : (tabs[0]?.id ?? GENERAL_SETTINGS_TAB);
 
     return (
-        <section {...makePartProps(p, 'arc-settings')} aria-label={t('Settings')}>
-            <div className="arc-settings-head">
-                <h2 className="arc-settings-title">{t('Settings')}</h2>
+        <ScrollArea {...makePartProps(p, 'arc-settings')} role="region" aria-label={t('Settings')}>
+            <c.Div className="arc-settings-head">
+                <c.Div className="arc-settings-title" role="heading" aria-level={2}>{t('Settings')}</c.Div>
                 {vm.canGoBack && (
-                    <button type="button" className="arc-icon-btn" title={t('Close settings')}
-                        aria-label={t('Close settings')} onClick={() => void vm.goBack()}>
+                    <m.Button className="arc-icon-btn" title={t('Close settings')} aria-label={t('Close settings')}
+                        onClick={() => void vm.goBack()}>
                         {icons.close}
-                    </button>
+                    </m.Button>
                 )}
-            </div>
+            </c.Div>
+            <Slot name="settings.top" context={{ vm }} />
             {tabs.length > 1 && (
                 <Tabs tabs={tabs} selectedId={selected} onSelect={setSelectedId} ariaLabel={t('Settings')}
                     getPanelId={getPanelId} />
             )}
             {/* Hidden panels stay mounted, keeping their state, e.g. a text field being edited */}
             {tabs.map(tab => (
-                <div key={tab.id} id={getPanelId(tab.id)} role={tabs.length > 1 ? 'tabpanel' : undefined}
-                    className="arc-settings-panel" hidden={tab.id !== selected}>
+                <c.Div key={tab.id} id={getPanelId(tab.id)} role={tabs.length > 1 ? 'tabpanel' : undefined}
+                    className="arc-settings-panel" style={tab.id === selected ? undefined : { display: 'none' }}>
                     {tab.content}
-                </div>
+                </c.Div>
             ))}
-        </section>
+        </ScrollArea>
     );
 
     function getPanelId(tabId: string) {

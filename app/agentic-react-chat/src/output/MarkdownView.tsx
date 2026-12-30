@@ -1,13 +1,14 @@
+import { c, isHtmlHead, m, type ElementMouseEvent } from '@loyc/hydral/react';
+import type {} from '@loyc/hydral-html';
 import { Marked, type MarkedToken, type Token, type Tokens } from 'marked';
 import React, { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { useChatConfig } from '../config.js';
-import { t } from '../i18n.js';
 import { reactive } from '../reactivity.js';
 import { cx, makePartProps } from '../styles.js';
+import { t } from '../translation.js';
 import type {
-    BlockAnnotation, CalloutKind, MarginNote, MarkdownRenderers, ParsedMarkdownTable, PartStyle,
-    PostProcessSpan, TextPostProcessor,
+    BlockAnnotation, CalloutKind, MarginNote, MarkdownRenderers, ParsedMarkdownTable, PartStyle, TextDecoration,
 } from '../types.js';
 import { BlockGutter, measureTextSize } from './BlockGutter.js';
 import { FootnoteRef } from './FootnoteRef.js';
@@ -15,6 +16,8 @@ import {
     FOOTNOTE_EXTENSIONS, FOOTNOTE_TOKEN_TYPES, type FootnoteDefToken, type FootnoteToken,
 } from './footnotes.js';
 import { MarginNotes } from './MarginNotes.js';
+import { PlainTable } from './PlainTable.js';
+import { Preformatted } from './Preformatted.js';
 
 /** Props for `MarkdownView`. */
 export interface MarkdownViewProps extends PartStyle {
@@ -28,9 +31,11 @@ export interface MarkdownViewProps extends PartStyle {
     streamSpanIntervalMs?: number;
     turnId: string;
     turnIndex: number;
-    priorAssistantTurns?: readonly { id: string; index: number; content: string }[];
     renderers?: MarkdownRenderers;
-    postProcessors?: readonly TextPostProcessor[];
+    /** Marks on ranges of the text, e.g. of a turn's (`getTurnText`) with `decorationOffset`. */
+    decorations?: readonly TextDecoration[];
+    /** Where `text` starts in the text that `decorations` decorate (default: 0). */
+    decorationOffset?: number;
     annotations?: Record<string, BlockAnnotation>;
     notes?: readonly MarginNote[];
     onSetAnnotation?: (blockKey: string, patch: Partial<BlockAnnotation>) => void;
@@ -46,7 +51,30 @@ export interface MarkdownViewProps extends PartStyle {
     blockKeyPrefix?: string;
 }
 
-type PriorTurns = readonly { id: string; index: number; content: string }[];
+/** A decoration of a block, with its range as offsets in the block's source. */
+interface BlockDecoration {
+    deco: TextDecoration;
+    start: number;
+    end: number;
+}
+
+/** Follows the rendering of a block through its source, to draw decorations over the pieces
+ *  rendered from it. */
+interface DecorationCursor {
+    /** The block's source. */
+    raw: string;
+    /** The offset in `raw` after the last piece found. */
+    pos: number;
+    decorations: readonly BlockDecoration[];
+    /** The decorations whose `after` was drawn. */
+    shownAfter: Set<TextDecoration>;
+    /** The decorations whose `replacement` was drawn. */
+    shownReplacement: Set<TextDecoration>;
+    /** The clickable decorations whose first piece, the one that keyboards can focus, was drawn. */
+    shownTabStop: Set<TextDecoration>;
+    /** Whether the current piece belongs to a link or another control. */
+    isInControl?: boolean;
+}
 
 type ArcToken = MarkedToken | FootnoteToken;
 
@@ -84,13 +112,19 @@ interface RenderContext {
     turnIndex: number;
     blockKey: string;
     sealed: boolean;
-    priorAssistantTurns: PriorTurns;
     renderers: MarkdownRenderers;
-    postProcessors: readonly TextPostProcessor[];
+    /** Set while rendering a block with decorations. */
+    decor?: DecorationCursor;
     footnotes: FootnoteMap;
+    /** Whether to turn white space in paragraphs, such as line breaks, into single spaces, as
+     *  CSS does, since heads without CSS show it as it is. */
+    collapsesSpace?: boolean;
     onClickPath?: (path: string) => void;
     onClickSymbol?: (symbol: string) => void;
 }
+
+/** What drawing plain text needs. */
+type PlainTextContext = Pick<RenderContext, 'decor' | 'collapsesSpace' | 'onClickPath'>;
 
 interface MarkdownBlockProps {
     block: AstBlock;
@@ -100,9 +134,8 @@ interface MarkdownBlockProps {
     sealed: boolean;
     turnId: string;
     turnIndex: number;
-    priorAssistantTurns: PriorTurns;
     renderers: MarkdownRenderers;
-    postProcessors: readonly TextPostProcessor[];
+    decorations: readonly BlockDecoration[];
     footnotes: FootnoteMap;
     annotation?: BlockAnnotation;
     notes?: readonly MarginNote[];
@@ -116,13 +149,18 @@ interface MarkdownBlockProps {
     onClickSymbol?: (symbol: string) => void;
 }
 
-const EMPTY_PRIOR_TURNS: PriorTurns = [];
+const NO_DECORATIONS: readonly BlockDecoration[] = [];
 const EMPTY_SPANS: StreamedText['spans'] = [];
 /** Stands in for the paragraph that streamed text is starting after a blank line. */
 const EMPTY_PARAGRAPH: AstBlock = {
     kind: 'token', raw: '', start: 0, token: { type: 'paragraph', raw: '', text: '', tokens: [] },
 };
-const EMPTY_POST_PROCESSORS: readonly TextPostProcessor[] = [];
+/** Inline tokens whose pieces are found in a block's source separately. */
+const INLINE_CONTAINER_TYPES = new Set<string>(['strong', 'em', 'del', 'link']);
+/** Controls that handle clicks instead of the decoration containing them or inside them. */
+const OTHER_CONTROLS = 'a, button, input, [role="button"]:not(.arc-decoration-clickable)';
+/** Characters that the lexer removes from the starts of lines, e.g. of list items. */
+const LINE_PREFIX_CHARS = ' \t>';
 
 const KNOWN_TOKEN_TYPES = new Set<string>([
     'blockquote', 'br', 'code', 'codespan', 'def', 'del', 'em', 'escape', 'heading', 'hr',
@@ -178,18 +216,6 @@ export const MarkdownView = reactive(function MarkdownView(p: MarkdownViewProps)
         return { ...config.markdownRenderers, ...p.renderers };
     }, [config.markdownRenderers, p.renderers]);
 
-    const mergedPostProcessors = useMemo<readonly TextPostProcessor[]>(() => {
-        const fromConfig = config.postProcessors ?? EMPTY_POST_PROCESSORS;
-        const fromProps = p.postProcessors ?? EMPTY_POST_PROCESSORS;
-        if (fromConfig.length === 0) {
-            return fromProps;
-        }
-        if (fromProps.length === 0) {
-            return fromConfig;
-        }
-        return [...fromConfig, ...fromProps];
-    }, [config.postProcessors, p.postProcessors]);
-
     const blocks = useBlocks(markdown);
     const footnotes = useFootnotes(blocks);
     const last = blocks.at(-1);
@@ -199,7 +225,7 @@ export const MarkdownView = reactive(function MarkdownView(p: MarkdownViewProps)
         <>
             {continuesParagraph && /\s$/.test(markdown) && ' '}
             {spans.map(span => (
-                <span key={span.start} className="arc-md-fresh">{span.text}</span>
+                <m.Span key={span.start} className="arc-md-fresh">{span.text}</m.Span>
             ))}
         </>
     ), [spans, markdown]);
@@ -224,11 +250,11 @@ export const MarkdownView = reactive(function MarkdownView(p: MarkdownViewProps)
         return map;
     }, [p.notes, p.turnId]);
 
-    const priorTurns = p.priorAssistantTurns ?? EMPTY_PRIOR_TURNS;
+    const toSourceOffset = useSourceOffsets(markdown, p.decorationOffset ?? 0);
     const enableBlockControls = p.enableBlockControls !== false;
 
     return (
-        <div {...makePartProps(p, cx('arc-markdown', p.streaming && 'arc-markdown-streaming'))}>
+        <c.Div {...makePartProps(p, cx('arc-markdown', p.streaming && 'arc-markdown-streaming'))}>
             {shownBlocks.map((block, index) => {
                 const blockKey = `${p.blockKeyPrefix ?? ''}b${index}`;
                 const isLast = index === shownBlocks.length - 1;
@@ -246,9 +272,8 @@ export const MarkdownView = reactive(function MarkdownView(p: MarkdownViewProps)
                         sealed={sealed}
                         turnId={p.turnId}
                         turnIndex={p.turnIndex}
-                        priorAssistantTurns={priorTurns}
                         renderers={mergedRenderers}
-                        postProcessors={mergedPostProcessors}
+                        decorations={findBlockDecorations(block, p.decorations, toSourceOffset)}
                         footnotes={footnotes}
                         annotation={annotation}
                         notes={blockNotes}
@@ -263,9 +288,27 @@ export const MarkdownView = reactive(function MarkdownView(p: MarkdownViewProps)
                     />
                 );
             })}
-        </div>
+        </c.Div>
     );
 });
+
+/** The class of the span around what follows a decoration (`TextDecoration.after`), e.g. a footnote
+ *  marker, which isn't part of the text. */
+export const DECORATION_AFTER_CLASS = 'arc-decoration-after';
+
+/** Draws plain `text` (not Markdown) with decorations over ranges of it. */
+export function DecoratedText(p: { text: string; decorations?: readonly TextDecoration[] }) {
+    const decor = p.decorations?.length
+        ? makeDecorationCursor(p.text, p.decorations.map(deco => ({ deco, start: deco.start, end: deco.end })))
+        : undefined;
+    const content = decor ? (
+        <>
+            {renderDecoratedText(p.text, p.text, { decor }, 'text')}
+            {renderAftersUpTo(decor, p.text.length, 'end')}
+        </>
+    ) : p.text;
+    return isHtmlHead() ? <>{content}</> : <m.Span>{content}</m.Span>;
+}
 
 const MemoMarkdownBlock = React.memo(MarkdownBlock, areBlockPropsEqual);
 
@@ -278,23 +321,28 @@ function MarkdownBlock(p: MarkdownBlockProps) {
         : new Map<string, ParsedRow>();
     const ctx: RenderContext = {
         pending: p.pending,
-        tableRows: p.sealed ? undefined : { prev: prevRows, next: new Map() },
+        tableRows: p.sealed || p.decorations.length > 0 ? undefined : { prev: prevRows, next: new Map() },
         turnId: p.turnId,
         turnIndex: p.turnIndex,
         blockKey: p.blockKey,
         sealed: p.sealed,
-        priorAssistantTurns: p.priorAssistantTurns,
         renderers: p.renderers,
-        postProcessors: p.postProcessors,
+        decor: p.decorations.length > 0 ? makeDecorationCursor(p.raw, p.decorations) : undefined,
         footnotes: p.footnotes,
+        collapsesSpace: !isHtmlHead(),
         onClickPath: p.onClickPath,
         onClickSymbol: p.onClickSymbol,
     };
 
-    const content = renderAstBlock(p.block, ctx);
+    const blockContent = renderAstBlock(p.block, ctx);
+    // What follows a decoration that ends after the last piece of the block, e.g. in a closing `**`
+    const afterLast = ctx.decor && renderAftersUpTo(ctx.decor, p.raw.length, 'block-end');
+    const content = afterLast ? <>{blockContent}{afterLast}</> : blockContent;
     tableRows.current = ctx.tableRows && { deps: rowDeps, rows: ctx.tableRows.next };
     if (!p.enableBlockControls) {
-        return <div className="arc-md-block" data-block-key={p.blockKey}>{content}</div>;
+        return (
+            <c.Div className="arc-md-block" htmlDiv={{ ['data-block-key' as string]: p.blockKey }}>{content}</c.Div>
+        );
     }
 
     const isCollapsed = Boolean(p.annotation?.collapsed);
@@ -421,6 +469,42 @@ function useFootnotes(blocks: readonly AstBlock[]): FootnoteMap {
     return cache.current.map;
 }
 
+/** Makes a function that converts an offset in the text that decorations decorate into one in
+ *  the source of the blocks, where `\r\n` became `\n`. */
+function useSourceOffsets(text: string, base: number): (offset: number) => number {
+    return useMemo(() => {
+        const removed = Array.from(text.matchAll(/\r\n/g), match => match.index);
+        return offset => {
+            const local = offset - base;
+            let count = 0;
+            while (count < removed.length && removed[count] < local) {
+                count++;
+            }
+            return local - count;
+        };
+    }, [text, base]);
+}
+
+/** Finds the decorations over `block`, with their ranges in the block's source. */
+function findBlockDecorations(
+    block: AstBlock,
+    decorations: readonly TextDecoration[] | undefined,
+    toSourceOffset: (offset: number) => number,
+): readonly BlockDecoration[] {
+    if (!decorations || decorations.length === 0) {
+        return NO_DECORATIONS;
+    }
+    const found: BlockDecoration[] = [];
+    for (const deco of decorations) {
+        const start = toSourceOffset(deco.start) - block.start;
+        const end = toSourceOffset(deco.end) - block.start;
+        if (start < block.raw.length && end > 0) {
+            found.push({ deco, start, end });
+        }
+    }
+    return found.length > 0 ? found : NO_DECORATIONS;
+}
+
 function collectFootnoteDefs(tokens: readonly Token[], out: FootnoteDefToken[]) {
     for (const token of tokens) {
         if (isFootnoteDef(token)) {
@@ -443,7 +527,6 @@ function areBlockPropsEqual(prev: MarkdownBlockProps, next: MarkdownBlockProps):
         || prev.turnId !== next.turnId
         || prev.turnIndex !== next.turnIndex
         || prev.enableBlockControls !== next.enableBlockControls
-        || prev.priorAssistantTurns !== next.priorAssistantTurns
         || prev.footnotes !== next.footnotes
         || prev.onSetAnnotation !== next.onSetAnnotation
         || prev.onAddNote !== next.onAddNote
@@ -464,10 +547,7 @@ function areBlockPropsEqual(prev: MarkdownBlockProps, next: MarkdownBlockProps):
     if (!sameRenderers(prev.renderers, next.renderers)) {
         return false;
     }
-    if (!sameArray(prev.postProcessors, next.postProcessors)) {
-        return false;
-    }
-    return true;
+    return sameBlockDecorations(prev.decorations, next.decorations);
 }
 
 function sameAnnotation(a?: BlockAnnotation, b?: BlockAnnotation): boolean {
@@ -510,6 +590,11 @@ function sameRenderers(a: MarkdownRenderers, b: MarkdownRenderers): boolean {
         && a.link === b.link
         && a.callout === b.callout
         && a.inlineHtml === b.inlineHtml;
+}
+
+function sameBlockDecorations(a: readonly BlockDecoration[], b: readonly BlockDecoration[]): boolean {
+    return a === b || (a.length === b.length
+        && a.every((d, i) => d.deco === b[i].deco && d.start === b[i].start && d.end === b[i].end));
 }
 
 function sameArray<T>(a: readonly T[], b: readonly T[]): boolean {
@@ -841,29 +926,34 @@ function renderCallout(
     const children = renderBlockTokenList(block.tokens, ctx, 'callout');
     const fallback = () => {
         if (block.calloutKind === 'details') {
+            const title = block.title ?? t('Details');
             return (
-                <details
-                    className="arc-callout arc-callout-details"
-                    data-callout="details"
-                    open={block.defaultOpen || undefined}
-                >
-                    <summary className="arc-callout-summary">
-                        {block.title ?? t('Details')}
-                    </summary>
-                    <div className="arc-callout-body">{children}</div>
-                </details>
+                <c.Html fallback={
+                    <c.Expander className="arc-callout arc-callout-details" title={title} open={block.defaultOpen}>
+                        <c.Div className="arc-callout-body">{children}</c.Div>
+                    </c.Expander>
+                }>
+                    <details
+                        className="arc-callout arc-callout-details"
+                        data-callout="details"
+                        open={block.defaultOpen || undefined}
+                    >
+                        <summary className="arc-callout-summary">{title}</summary>
+                        <div className="arc-callout-body">{children}</div>
+                    </details>
+                </c.Html>
             );
         }
         return (
-            <div
+            <c.Div
                 className={cx('arc-callout', `arc-callout-${block.calloutKind}`)}
-                data-callout={block.calloutKind}
+                htmlDiv={{ ['data-callout' as string]: block.calloutKind }}
             >
-                <div className="arc-callout-title">
+                <c.Div className="arc-callout-title">
                     {block.title ?? getDefaultCalloutTitle(block.calloutKind)}
-                </div>
-                <div className="arc-callout-body">{children}</div>
-            </div>
+                </c.Div>
+                <c.Div className="arc-callout-body">{children}</c.Div>
+            </c.Div>
         );
     };
 
@@ -905,16 +995,18 @@ function renderBlockToken(token: ArcToken, ctx: RenderContext, keyPrefix: string
     switch (token.type) {
         case 'paragraph':
             return (
-                <p className="arc-md-p">
+                <c.Div className="arc-md-p" role="paragraph">
                     {renderInlineTokens(token.tokens, ctx, keyPrefix)}
                     {keyPrefix === 'root' && ctx.pending}
-                </p>
+                </c.Div>
             );
 
         case 'heading': {
             const depth = Math.min(6, Math.max(1, token.depth));
             const children = renderInlineTokens(token.tokens, ctx, keyPrefix);
-            const fallback = () => renderHeadingElement(depth, children);
+            const fallback = () => (
+                <c.Div className={`arc-md-h${depth}`} role="heading" aria-level={depth}>{children}</c.Div>
+            );
             if (ctx.renderers.heading) {
                 return ctx.renderers.heading({ depth, text: token.text, children }, fallback);
             }
@@ -923,54 +1015,67 @@ function renderBlockToken(token: ArcToken, ctx: RenderContext, keyPrefix: string
 
         case 'code': {
             const lang = token.lang?.trim() || undefined;
-            const fallback = () => (
-                <pre className="arc-code-block" data-lang={lang}>
-                    <code className={lang ? `language-${lang}` : undefined}>{token.text}</code>
-                </pre>
-            );
-            if (ctx.renderers.code) {
-                return ctx.renderers.code({ code: token.text, lang }, fallback);
+            const decor = ctx.decor;
+            const offsets = decor && locateSource(decor, token.raw, false);
+            if (decor && offsets && /^\s*(`{3,}|~{3,})/.test(token.raw)) {
+                decor.pos = offsets[token.raw.indexOf('\n') + 1];
             }
-            return fallback();
+            const children = renderDecoratedText(token.text, token.text, { decor }, keyPrefix);
+            const fallback = () => <Preformatted className="arc-code-block" lang={lang}>{children}</Preformatted>;
+            const node = ctx.renderers.code ? ctx.renderers.code({ code: token.text, lang }, fallback) : fallback();
+            if (decor && offsets) {
+                decor.pos = offsets[offsets.length - 1];
+                return <>{node}{renderAftersUpTo(decor, decor.pos, `${keyPrefix}-code-end`)}</>;
+            }
+            return node;
         }
 
         case 'blockquote':
             return (
-                <blockquote className="arc-md-blockquote">
+                <c.Div className="arc-md-blockquote" role="blockquote">
                     {renderBlockTokenList(token.tokens, ctx, `${keyPrefix}-bq`)}
-                </blockquote>
+                </c.Div>
             );
 
         case 'list': {
-            const items = token.items.map((item, idx) => renderListItem(item, ctx, `${keyPrefix}-li-${idx}`));
-            if (token.ordered) {
-                const start = typeof token.start === 'number' && token.start !== 1 ? token.start : undefined;
-                return <ol className="arc-md-ol" start={start}>{items}</ol>;
-            }
-            return <ul className="arc-md-ul">{items}</ul>;
+            const start = typeof token.start === 'number' ? token.start : 1;
+            const items = token.items.map((item, idx) => renderListItem(
+                item, ctx, `${keyPrefix}-li-${idx}`, token.ordered ? `${start + idx}. ` : undefined));
+            return (
+                <c.Div className={token.ordered ? 'arc-md-ol' : 'arc-md-ul'} role="list">
+                    {items}
+                </c.Div>
+            );
         }
 
         case 'table':
             return renderTableToken(token, ctx, keyPrefix);
 
         case 'hr':
-            return <hr className="arc-md-hr" />;
+            return <m.Separator className="arc-md-hr" />;
 
-        case 'footnoteDef':
+        case 'footnoteDef': {
+            const preview = extractTokensText(token.tokens);
+            const body = renderBlockTokenList(token.tokens, ctx, `${keyPrefix}-fn`);
             return (
-                <details className="arc-footnote" data-footnote={token.label}>
-                    <summary className="arc-footnote-summary">
-                        <sup className="arc-footnote-label">{token.label}</sup>
-                        <span className="arc-footnote-preview">{extractTokensText(token.tokens)}</span>
-                    </summary>
-                    <div className="arc-footnote-body">
-                        {renderBlockTokenList(token.tokens, ctx, `${keyPrefix}-fn`)}
-                    </div>
-                </details>
+                <c.Html fallback={
+                    <c.Expander className="arc-footnote" title={`${token.label} ${preview}`}>
+                        <c.Div className="arc-footnote-body">{body}</c.Div>
+                    </c.Expander>
+                }>
+                    <details className="arc-footnote" data-footnote={token.label}>
+                        <summary className="arc-footnote-summary">
+                            <sup className="arc-footnote-label">{token.label}</sup>
+                            <span className="arc-footnote-preview">{preview}</span>
+                        </summary>
+                        <div className="arc-footnote-body">{body}</div>
+                    </details>
+                </c.Html>
             );
+        }
 
         case 'html': {
-            const fallback = () => <pre className="arc-md-raw-html">{token.text}</pre>;
+            const fallback = () => <Preformatted className="arc-md-raw-html">{token.text}</Preformatted>;
             if (ctx.renderers.inlineHtml) {
                 return ctx.renderers.inlineHtml({ html: token.text }, fallback);
             }
@@ -981,28 +1086,50 @@ function renderBlockToken(token: ArcToken, ctx: RenderContext, keyPrefix: string
             if (token.tokens && token.tokens.length > 0) {
                 return <>{renderInlineTokens(token.tokens, ctx, keyPrefix)}</>;
             }
-            return <>{renderTextWithAdornments(token.text, ctx, keyPrefix)}</>;
+            return <>{renderDecoratedText(token.text, token.raw, ctx, keyPrefix)}</>;
 
         default:
             return renderInlineToken(token, ctx, keyPrefix);
     }
 }
 
-function renderListItem(item: Tokens.ListItem, ctx: RenderContext, key: string): ReactNode {
-    return (
-        <li key={key} className={cx('arc-md-li', item.task && 'arc-md-task-item')}>
-            {item.task && (
-                <input
-                    type="checkbox"
-                    className="arc-md-checkbox"
-                    checked={Boolean(item.checked)}
-                    readOnly
-                    disabled
-                />
-            )}
+/** Renders a list item, with its number as `marker` in an ordered list. Heads that render HTML show
+ *  the marker with CSS (not its counters: Chrome counts across lists that aren't `<ol>`s), and
+ *  others beside the content. */
+function renderListItem(item: Tokens.ListItem, ctx: RenderContext, key: string, marker?: string): ReactNode {
+    const isHtml = isHtmlHead();
+    const content = (
+        <>
+            {item.task && renderTaskCheckBox(Boolean(item.checked), isHtml)}
             {renderBlockTokenList(item.tokens, ctx, key)}
-        </li>
+        </>
     );
+    return (
+        <c.Div key={key} className={cx('arc-md-li', item.task && 'arc-md-task-item')} role="listitem"
+            style={isHtml && marker ? { listStyleType: `"${marker}"` } : undefined}>
+            {isHtml ? content : (
+                <>
+                    <m.Span className="arc-md-marker">{marker ?? '• '}</m.Span>
+                    <c.Div>{content}</c.Div>
+                </>
+            )}
+        </c.Div>
+    );
+}
+
+/** A task list item's box, which the user can't change: a checkbox on heads that render HTML, else
+ *  a character that looks like one. */
+function renderTaskCheckBox(checked: boolean, isHtml: boolean): ReactNode {
+    const glyph = (
+        <m.Span className="arc-md-checkbox" role="checkbox" aria-checked={checked} aria-disabled>
+            {checked ? '☑ ' : '☐ '}
+        </m.Span>
+    );
+    return isHtml ? (
+        <c.Html fallback={glyph}>
+            <input type="checkbox" className="arc-md-checkbox" checked={checked} readOnly disabled />
+        </c.Html>
+    ) : glyph;
 }
 
 function renderTableToken(token: Tokens.Table, ctx: RenderContext, keyPrefix: string): ReactNode {
@@ -1024,30 +1151,32 @@ function renderTableToken(token: Tokens.Table, ctx: RenderContext, keyPrefix: st
     };
 
     const fallback = () => (
-        <div className="arc-table-wrap">
-            <table className="arc-table">
-                <thead>
-                    <tr>
-                        {parsed.headers.map((header, colIdx) => (
-                            <th key={colIdx} style={alignStyle(parsed.align[colIdx])}>
-                                {header.content}
-                            </th>
-                        ))}
-                    </tr>
-                </thead>
-                <tbody>
-                    {parsed.rows.map((row, rowIdx) => (
-                        <tr key={rowIdx}>
-                            {row.map((cell, colIdx) => (
-                                <td key={colIdx} style={alignStyle(parsed.align[colIdx])}>
-                                    {cell.content}
-                                </td>
+        <c.Html fallback={<PlainTable className="arc-table" table={parsed} />}>
+            <div className="arc-table-wrap">
+                <table className="arc-table">
+                    <thead>
+                        <tr>
+                            {parsed.headers.map((header, colIdx) => (
+                                <th key={colIdx} style={alignStyle(parsed.align[colIdx])}>
+                                    {header.content}
+                                </th>
                             ))}
                         </tr>
-                    ))}
-                </tbody>
-            </table>
-        </div>
+                    </thead>
+                    <tbody>
+                        {parsed.rows.map((row, rowIdx) => (
+                            <tr key={rowIdx}>
+                                {row.map((cell, colIdx) => (
+                                    <td key={colIdx} style={alignStyle(parsed.align[colIdx])}>
+                                        {cell.content}
+                                    </td>
+                                ))}
+                            </tr>
+                        ))}
+                    </tbody>
+                </table>
+            </div>
+        </c.Html>
     );
 
     if (ctx.renderers.table) {
@@ -1077,77 +1206,112 @@ function renderInlineTokens(
 }
 
 function renderInlineToken(token: ArcToken, ctx: RenderContext, keyPrefix: string): ReactNode {
+    const decor = ctx.decor;
+    if (!decor || token.type === 'text' || token.type === 'codespan') {
+        return renderInlineTokenCore(token, ctx, keyPrefix);
+    }
+    if (!INLINE_CONTAINER_TYPES.has(token.type)) {
+        return renderDecoratedNode(renderInlineTokenCore(token, ctx, keyPrefix), token.raw, decor, keyPrefix);
+    }
+    // Pieces after a container are searched for after its end, not e.g. in a link's URL
+    const end = locateSource(decor, token.raw, false)?.at(-1);
+    const wasInControl = decor.isInControl;
+    decor.isInControl = wasInControl || token.type === 'link';
+    const node = renderInlineTokenCore(token, ctx, keyPrefix);
+    decor.isInControl = wasInControl;
+    decor.pos = Math.max(decor.pos, end ?? 0);
+    return node;
+}
+
+function renderInlineTokenCore(token: ArcToken, ctx: RenderContext, keyPrefix: string): ReactNode {
+    // Footnotes are drawn later, on hover, without the decorations
+    const noDecor = ctx.decor ? { ...ctx, decor: undefined } : ctx;
     switch (token.type) {
         case 'text':
             if (token.tokens && token.tokens.length > 0) {
                 return renderInlineTokens(token.tokens, ctx, keyPrefix);
             }
-            return renderTextWithAdornments(token.text, ctx, keyPrefix);
+            return renderDecoratedText(token.text, token.raw, ctx, keyPrefix);
 
         case 'escape':
             return token.text;
 
         case 'strong':
-            return <strong>{renderInlineTokens(token.tokens, ctx, keyPrefix)}</strong>;
+            return <m.Span class="strong">{renderInlineTokens(token.tokens, ctx, keyPrefix)}</m.Span>;
 
         case 'em':
-            return <em>{renderInlineTokens(token.tokens, ctx, keyPrefix)}</em>;
+            return <m.Span class="em">{renderInlineTokens(token.tokens, ctx, keyPrefix)}</m.Span>;
 
         case 'del':
-            return <del>{renderInlineTokens(token.tokens, ctx, keyPrefix)}</del>;
+            return <m.Span class="s">{renderInlineTokens(token.tokens, ctx, keyPrefix)}</m.Span>;
 
-        case 'br':
-            return <br />;
+        case 'br': {
+            const lineBreak = <m.Span>{'\n'}</m.Span>;
+            return isHtmlHead() ? <c.Html fallback={lineBreak}><br /></c.Html> : lineBreak;
+        }
 
         case 'codespan':
-            return renderCodespan(token.text, ctx);
+            return renderCodespan(token.text, ctx, token.raw, keyPrefix);
 
         case 'link': {
             const href = sanitizeHref(token.href);
             const title = token.title ?? undefined;
             const children = renderInlineTokens(token.tokens, ctx, keyPrefix);
-            const fallback = () => (
-                <a
-                    className="arc-md-link"
-                    href={href}
-                    title={title}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                >
-                    {children}
-                </a>
-            );
+            // Outside HTML, an app's `renderers.link` can open links (e.g. with React Native's `Linking`)
+            const fallback = () => {
+                const span = <m.Span className="arc-md-link" role="link" title={title}>{children}</m.Span>;
+                return isHtmlHead() ? (
+                    <c.Html fallback={span}>
+                        <a
+                            className="arc-md-link"
+                            href={href}
+                            title={title}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                        >
+                            {children}
+                        </a>
+                    </c.Html>
+                ) : span;
+            };
             if (ctx.renderers.link) {
                 return ctx.renderers.link({ href, title, children }, fallback);
             }
             return fallback();
         }
 
-        case 'image':
-            return (
-                <img
-                    className="arc-md-image"
-                    src={sanitizeImageSrc(token.href)}
-                    alt={token.text}
-                    title={token.title ?? undefined}
-                />
-            );
+        case 'image': {
+            const alt = <m.Span className="arc-md-image-alt">{token.text}</m.Span>;
+            return isHtmlHead() ? (
+                <c.Html fallback={alt}>
+                    <img
+                        className="arc-md-image"
+                        src={sanitizeImageSrc(token.href)}
+                        alt={token.text}
+                        title={token.title ?? undefined}
+                    />
+                </c.Html>
+            ) : alt;
+        }
 
         case 'footnoteRef': {
             const note = ctx.footnotes.get(token.label);
             if (!note) {
                 return token.raw;
             }
-            return <FootnoteRef label={token.label} renderNote={() => renderBlockTokenList(note, ctx, keyPrefix)} />;
+            return (
+                <FootnoteRef label={token.label} renderNote={() => renderBlockTokenList(note, noDecor, keyPrefix)} />
+            );
         }
 
         case 'inlineFootnote':
             return (
-                <FootnoteRef label={t('footnote')} renderNote={() => renderInlineTokens(token.tokens, ctx, keyPrefix)} />
+                <FootnoteRef label={t('footnote')}
+                    renderNote={() => renderInlineTokens(token.tokens, noDecor, keyPrefix)} />
             );
 
         case 'html': {
-            const fallback = () => <span className="arc-md-raw-html">{token.text}</span>;
+            const fallback = () => <m.Span className="arc-md-raw-html">{token.text}</m.Span>;
             if (ctx.renderers.inlineHtml) {
                 return ctx.renderers.inlineHtml({ html: token.text }, fallback);
             }
@@ -1159,38 +1323,62 @@ function renderInlineToken(token: ArcToken, ctx: RenderContext, keyPrefix: strin
     }
 }
 
-function renderCodespan(text: string, ctx: RenderContext): ReactNode {
-    const fallback = () => {
-        const pathLike = isPathLike(text);
-        const symbolLike = !pathLike && isSymbolLike(text);
-
-        if (pathLike && ctx.onClickPath) {
-            return renderClickableCode(text, 'arc-codespan-path', () => ctx.onClickPath?.(text));
-        }
-        if (symbolLike && ctx.onClickSymbol) {
-            return renderClickableCode(text, 'arc-codespan-symbol', () => ctx.onClickSymbol?.(text));
-        }
-        if (pathLike && ctx.onClickSymbol) {
-            return renderClickableCode(text, 'arc-codespan-path', () => ctx.onClickSymbol?.(text));
-        }
-        return <code className="arc-codespan">{text}</code>;
-    };
-
-    if (ctx.renderers.codespan) {
-        return ctx.renderers.codespan(
-            { text, onClickSymbol: ctx.onClickSymbol, onClickPath: ctx.onClickPath },
-            fallback,
+function renderCodespan(text: string, ctx: RenderContext, raw: string, keyPrefix: string): ReactNode {
+    const decor = ctx.decor;
+    const offsets = decor && locateSource(decor, raw, false);
+    let textOffsets: readonly number[] | undefined;
+    if (decor && offsets) {
+        const ticks = /^`+/.exec(raw)?.[0].length ?? 0;
+        const padding = raw[ticks] === ' ' && raw[raw.length - ticks - 1] === ' ' && text.trim() ? 1 : 0;
+        textOffsets = offsets.slice(ticks + padding, raw.length - ticks - padding + 1);
+    }
+    const pathLike = isPathLike(text);
+    const symbolLike = !pathLike && isSymbolLike(text);
+    const wasInControl = decor?.isInControl;
+    if (decor) {
+        decor.isInControl = wasInControl || Boolean(
+            (pathLike && (ctx.onClickPath || ctx.onClickSymbol)) || (symbolLike && ctx.onClickSymbol),
         );
     }
-    return fallback();
+    const children = renderDecoratedText(text, text, { decor }, keyPrefix, textOffsets);
+    if (decor) {
+        decor.isInControl = wasInControl;
+    }
+    const fallback = () => {
+        const codeClass = 'code arc-codespan arc-codespan-clickable';
+        if (pathLike && ctx.onClickPath) {
+            return renderClickable(children, `${codeClass} arc-codespan-path`, () => ctx.onClickPath?.(text));
+        }
+        if (symbolLike && ctx.onClickSymbol) {
+            return renderClickable(children, `${codeClass} arc-codespan-symbol`, () => ctx.onClickSymbol?.(text));
+        }
+        if (pathLike && ctx.onClickSymbol) {
+            return renderClickable(children, `${codeClass} arc-codespan-path`, () => ctx.onClickSymbol?.(text));
+        }
+        return <m.Span class="code" className="arc-codespan">{children}</m.Span>;
+    };
+
+    const node = ctx.renderers.codespan
+        ? ctx.renderers.codespan(
+            { text, onClickSymbol: ctx.onClickSymbol, onClickPath: ctx.onClickPath },
+            fallback,
+        )
+        : fallback();
+    if (decor && offsets) {
+        decor.pos = offsets[offsets.length - 1];
+        return <>{node}{renderAftersUpTo(decor, decor.pos, `${keyPrefix}-codespan-end`)}</>;
+    }
+    return node;
 }
 
-function renderClickableCode(text: string, kindClass: string, onActivate: () => void): ReactNode {
+/** Text that acts as a button, which keyboards can focus and press with Enter or Space. */
+function renderClickable(children: ReactNode, className: string, onActivate: () => void, key?: string): ReactNode {
     return (
-        <code
-            className={cx('arc-codespan arc-codespan-clickable', kindClass)}
+        <m.Span
+            key={key}
+            className={className}
             role="button"
-            tabIndex={0}
+            htmlSpan={{ tabIndex: 0 }}
             onClick={onActivate}
             onKeyDown={e => {
                 if (e.key === 'Enter' || e.key === ' ') {
@@ -1199,88 +1387,189 @@ function renderClickableCode(text: string, kindClass: string, onActivate: () => 
                 }
             }}
         >
-            {text}
-        </code>
+            {children}
+        </m.Span>
     );
 }
 
-function renderTextWithAdornments(text: string, ctx: RenderContext, keyPrefix: string): ReactNode {
-    if (!text) {
-        return null;
+/** Draws a token's text with decorations. `sourceOffsets` maps normalized code-span characters
+ *  to the block's source, including the offset after the last character. */
+function renderDecoratedText(
+    text: string,
+    raw: string,
+    ctx: PlainTextContext,
+    keyPrefix: string,
+    sourceOffsets?: readonly number[],
+): ReactNode {
+    const decor = ctx.decor;
+    const offsets = decor && (sourceOffsets ?? locateSource(decor, raw, true));
+    if (!decor || !offsets) {
+        return renderPlainText(text, ctx, keyPrefix);
     }
-
-    const spans = ctx.sealed && ctx.postProcessors.length > 0
-        ? collectPostProcessSpans(text, ctx)
-        : [];
-
-    if (spans.length === 0) {
-        return ctx.onClickPath ? renderPlainPaths(text, ctx.onClickPath, keyPrefix) : text;
+    const start = offsets[0];
+    const end = offsets[offsets.length - 1];
+    decor.pos = end;
+    const before = renderAftersUpTo(decor, start, keyPrefix);
+    const covering = decor.decorations.filter(d => d.start < end && d.end > start);
+    if (covering.length === 0) {
+        return [before, renderPlainText(text, ctx, keyPrefix)];
     }
-
-    const nodes: ReactNode[] = [];
-    let cursor = 0;
-    for (let i = 0; i < spans.length; i++) {
-        const span = spans[i];
-        if (span.start > cursor) {
-            const plain = text.slice(cursor, span.start);
-            nodes.push(
-                <React.Fragment key={`${keyPrefix}-p-${i}`}>
-                    {ctx.onClickPath ? renderPlainPaths(plain, ctx.onClickPath, `${keyPrefix}-p-${i}`) : plain}
-                </React.Fragment>,
-            );
-        }
-        nodes.push(
-            <span
-                key={`${keyPrefix}-s-${i}`}
-                className={span.className}
-                title={span.title}
-                data-postprocess-kind={span.kind}
-            >
-                {text.slice(span.start, span.end)}
-            </span>,
-        );
-        cursor = span.end;
+    if (text !== raw) {
+        return [before, renderDecoratedPiece(renderPlainText(text, ctx, keyPrefix), start, end, decor, keyPrefix)];
     }
-    if (cursor < text.length) {
-        const tail = text.slice(cursor);
-        nodes.push(
-            <React.Fragment key={`${keyPrefix}-tail`}>
-                {ctx.onClickPath ? renderPlainPaths(tail, ctx.onClickPath, `${keyPrefix}-tail`) : tail}
-            </React.Fragment>,
-        );
-    }
-    return nodes;
-}
-
-function collectPostProcessSpans(text: string, ctx: RenderContext): PostProcessSpan[] {
-    const raw: PostProcessSpan[] = [];
-    for (const processor of ctx.postProcessors) {
-        const found = processor.process({
-            turnId: ctx.turnId,
-            turnIndex: ctx.turnIndex,
-            blockKey: ctx.blockKey,
-            text,
-            priorAssistantTurns: ctx.priorAssistantTurns,
-        });
-        for (const span of found) {
-            if (span.start >= 0 && span.end > span.start && span.end <= text.length) {
-                raw.push(span);
+    // Cut the text where decorations start or end
+    const cuts = new Set([0, text.length]);
+    for (const d of covering) {
+        for (const offset of [d.start, d.end]) {
+            if (offset > start && offset < end) {
+                cuts.add(offsets.findIndex(o => o >= offset));
             }
         }
     }
-    if (raw.length <= 1) {
-        return raw;
+    const sorted = [...cuts].sort((a, b) => a - b);
+    const pieces: ReactNode[] = [before];
+    for (let i = 0; i + 1 < sorted.length; i++) {
+        const key = `${keyPrefix}-d${i}`;
+        const plain = renderPlainText(text.slice(sorted[i], sorted[i + 1]), ctx, key);
+        pieces.push(renderDecoratedPiece(plain, offsets[sorted[i]], offsets[sorted[i + 1]], decor, key));
     }
-    raw.sort((a, b) => a.start - b.start || (b.end - b.start) - (a.end - a.start));
-    const merged: PostProcessSpan[] = [];
-    let lastEnd = 0;
-    for (const span of raw) {
-        if (span.start >= lastEnd) {
-            merged.push(span);
-            lastEnd = span.end;
+    return pieces;
+}
+
+/** Draws `node`, a token whose source is `raw`, inside the decorations over it. */
+function renderDecoratedNode(node: ReactNode, raw: string, decor: DecorationCursor, keyPrefix: string): ReactNode {
+    const offsets = locateSource(decor, raw, true);
+    if (!offsets) {
+        return node;
+    }
+    const start = offsets[0];
+    return [
+        renderAftersUpTo(decor, start, keyPrefix),
+        renderDecoratedPiece(node, start, offsets[offsets.length - 1], decor, keyPrefix),
+    ];
+}
+
+/** Draws `node`, from the source between `start` and `end`, inside the decorations that cover
+ *  it (the later ones inside the earlier ones), followed by what follows the ones ending in it. */
+function renderDecoratedPiece(
+    node: ReactNode,
+    start: number,
+    end: number,
+    decor: DecorationCursor,
+    keyPrefix: string,
+): ReactNode {
+    const covering = decor.decorations.filter(d => d.start < end && d.end > start);
+    const replacement = covering.findLast(d => d.deco.replacement !== undefined)?.deco;
+    let content = node;
+    if (replacement) {
+        content = decor.shownReplacement.has(replacement) ? null : replacement.replacement;
+        decor.shownReplacement.add(replacement);
+    }
+    for (let i = covering.length - 1; i >= 0; i--) {
+        content = renderDecorationSpan(covering[i].deco, content, decor);
+    }
+    return (
+        <React.Fragment key={keyPrefix}>
+            {content}
+            {renderAftersUpTo(decor, end, `${keyPrefix}-after`)}
+        </React.Fragment>
+    );
+}
+
+/** Draws a piece of a decoration, leaving nested controls their own actions. The first clickable
+ *  piece in a block is a tab stop, activated with Enter or Space. */
+function renderDecorationSpan(deco: TextDecoration, content: ReactNode, decor: DecorationCursor): ReactNode {
+    const onClick = decor.isInControl ? undefined : deco.onClick;
+    const isTabStop = onClick !== undefined && !decor.shownTabStop.has(deco)
+        && React.Children.toArray(content).some(child => typeof child !== 'string' || /\S/.test(child));
+    if (isTabStop) {
+        decor.shownTabStop.add(deco);
+    }
+    return (
+        <m.Span className={cx(deco.className, onClick && 'arc-decoration-clickable')} title={deco.title}
+            role={isTabStop ? 'button' : undefined}
+            onClick={onClick && (e => {
+                if (!isInOtherControl(e)) {
+                    e.stopPropagation();
+                    onClick();
+                }
+            })}
+            htmlSpan={{
+                ['data-decoration-id' as string]: deco.id,
+                tabIndex: isTabStop ? 0 : undefined,
+                onKeyDown: isTabStop ? e => {
+                    if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget
+                        && !e.currentTarget.closest(OTHER_CONTROLS)) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onClick();
+                    }
+                } : undefined,
+            }}>
+            {content}
+        </m.Span>
+    );
+}
+
+function makeDecorationCursor(raw: string, decorations: readonly BlockDecoration[]): DecorationCursor {
+    return {
+        raw, pos: 0, decorations, shownAfter: new Set(), shownReplacement: new Set(), shownTabStop: new Set(),
+    };
+}
+
+/** Draws, once, what follows the decorations that end by `offset`. */
+function renderAftersUpTo(decor: DecorationCursor, offset: number, keyPrefix: string): ReactNode {
+    const afters: ReactNode[] = [];
+    for (const { deco, end } of decor.decorations) {
+        if (end <= offset && deco.after !== undefined && !decor.shownAfter.has(deco)) {
+            decor.shownAfter.add(deco);
+            afters.push(
+                <m.Span key={`${keyPrefix}-${afters.length}`} className={DECORATION_AFTER_CLASS}>{deco.after}</m.Span>);
         }
     }
-    return merged;
+    return afters.length > 0 ? afters : null;
+}
+
+/** Finds `raw`, the source of a token, in the block's source after the last piece found,
+ *  allowing for what the lexer removed from the starts of lines (e.g. the indentation of a list
+ *  item, or the `>` of a blockquote). Gets the offset in the block's source of each character of
+ *  `raw`, and of its end, or `undefined` if it isn't there. If `consume`, later searches start
+ *  after it. */
+function locateSource(decor: DecorationCursor, raw: string, consume: boolean): number[] | undefined {
+    const source = decor.raw;
+    const firstLine = raw.split('\n', 1)[0];
+    const from = raw ? source.indexOf(firstLine, decor.pos) : -1;
+    if (from < 0) {
+        return undefined;
+    }
+    const offsets: number[] = [];
+    let j = from;
+    let isLineStart = false;
+    for (let i = 0; i < raw.length;) {
+        if (raw[i] === source[j]) {
+            offsets.push(j);
+            isLineStart = raw[i] === '\n' || (isLineStart && LINE_PREFIX_CHARS.includes(raw[i]));
+            i++;
+            j++;
+        } else if (isLineStart && j < source.length && LINE_PREFIX_CHARS.includes(source[j])) {
+            j++;
+        } else {
+            return undefined;
+        }
+    }
+    offsets.push(j);
+    if (consume) {
+        decor.pos = j;
+    }
+    return offsets;
+}
+
+function renderPlainText(text: string, ctx: PlainTextContext, keyPrefix: string): ReactNode {
+    if (!text) {
+        return null;
+    }
+    const shown = ctx.collapsesSpace ? text.replace(/[ \t\n]+/g, ' ') : text;
+    return ctx.onClickPath ? renderPlainPaths(shown, ctx.onClickPath, keyPrefix) : shown;
 }
 
 function renderPlainPaths(
@@ -1301,16 +1590,8 @@ function renderPlainPaths(
             parts.push(text.slice(lastIndex, match.index));
         }
         const matchedPath = match[1];
-        parts.push(
-            <button
-                key={`${keyPrefix}-path-${idx++}`}
-                type="button"
-                className="arc-path-link"
-                onClick={() => onClickPath(matchedPath)}
-            >
-                {matchedPath}
-            </button>,
-        );
+        parts.push(renderClickable(matchedPath, 'arc-path-link', () => onClickPath(matchedPath),
+            `${keyPrefix}-path-${idx++}`));
         lastIndex = match.index + matchedPath.length;
         match = PLAIN_PATH_RE.exec(text);
     }
@@ -1318,23 +1599,6 @@ function renderPlainPaths(
         parts.push(text.slice(lastIndex));
     }
     return parts;
-}
-
-function renderHeadingElement(depth: number, children: ReactNode): ReactNode {
-    switch (depth) {
-        case 1:
-            return <h1 className="arc-md-h1">{children}</h1>;
-        case 2:
-            return <h2 className="arc-md-h2">{children}</h2>;
-        case 3:
-            return <h3 className="arc-md-h3">{children}</h3>;
-        case 4:
-            return <h4 className="arc-md-h4">{children}</h4>;
-        case 5:
-            return <h5 className="arc-md-h5">{children}</h5>;
-        default:
-            return <h6 className="arc-md-h6">{children}</h6>;
-    }
 }
 
 function followsBlankLine(text: string, offset: number): boolean {
@@ -1469,4 +1733,10 @@ function lex(markdown: string): Token[] {
 
 function isArcToken(token: Token): token is ArcToken {
     return KNOWN_TOKEN_TYPES.has(token.type);
+}
+
+/** Whether a click on a decoration was on a control inside it, which handles it instead (in a DOM). */
+function isInOtherControl(event: ElementMouseEvent): boolean {
+    const target = 'target' in event ? event.target : undefined;
+    return typeof Element !== 'undefined' && target instanceof Element && Boolean(target.closest(OTHER_CONTROLS));
 }

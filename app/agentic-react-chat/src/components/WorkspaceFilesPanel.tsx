@@ -1,19 +1,23 @@
+import type { StyleProperties } from '@loyc/hydral/css';
+import type {} from '@loyc/hydral-html';
+import { c, isHtmlHead, m } from '@loyc/hydral/react';
 import React, { useEffect, useRef, useState } from 'react';
 
-import { t } from '../i18n.js';
 import { reactive } from '../reactivity.js';
 import { cx } from '../styles.js';
 import { getScaledFontSize } from '../theme.js';
-import type { StorageInfo, WorkspaceAdapter, WorkspaceFileEntry } from '../types.js';
+import { t } from '../translation.js';
+import type { StorageInfo, WorkspaceTools, WorkspaceFileEntry } from '../types.js';
 
 /** Props for `WorkspaceFilesPanel`. */
 export interface WorkspaceFilesPanelProps {
-    workspace: WorkspaceAdapter;
+    workspace: WorkspaceTools;
     onOpenFile?(path: string): void;
     onOpenHtml?(path: string): void;
 }
 
-/** Workspace file manager showing storage usage, direct uploads, downloads, and deletions. */
+/** Workspace file manager showing storage usage, direct uploads, downloads, and deletions.
+ *  Uploading (by choosing or dropping files) and downloading work on HTML heads only. */
 export const WorkspaceFilesPanel = reactive(function WorkspaceFilesPanel(p: WorkspaceFilesPanelProps) {
     const [files, setFiles] = useState<WorkspaceFileEntry[]>([]);
     const [storageInfo, setStorageInfo] = useState<StorageInfo | undefined>();
@@ -55,118 +59,88 @@ export const WorkspaceFilesPanel = reactive(function WorkspaceFilesPanel(p: Work
     }, [p.workspace, refreshNonce]);
 
     const visibleFiles = files.filter(entry => !entry.isDirectory);
+    const canUpload = !!p.workspace.uploadFiles && isHtmlHead();
+    const canDownload = !!p.workspace.downloadFile && isHtmlHead();
 
     return (
-        <div
-            className={cx('arc-workspace-files', dragOver && 'arc-drag-over')}
-            onDragOver={handleDragOver}
-            onDragLeave={handleDragLeave}
-            onDrop={handleDrop}
-        >
-            <div className="arc-workspace-files-head" style={headerStyle}>
-                <div className="arc-workspace-storage" style={storageStyle}>
+        <c.Div className={cx('arc-workspace-files', dragOver && 'arc-drag-over')}
+            htmlDiv={{ onDragOver: handleDragOver, onDragLeave: handleDragLeave, onDrop: handleDrop }}>
+            <c.Div className="arc-workspace-files-head" style={headerStyle}>
+                <c.Div className="arc-workspace-storage" style={storageStyle}>
                     {storageInfo ? formatStorageUsage(storageInfo) : t('Workspace files')}
-                </div>
-                <div style={headerButtonsStyle}>
-                    {p.workspace.uploadFiles && (
+                </c.Div>
+                <c.Div style={headerButtonsStyle}>
+                    {canUpload && (
                         <>
-                            <input
-                                ref={fileInputRef}
-                                type="file"
-                                multiple
-                                style={{ display: 'none' }}
-                                onChange={handleInputUpload}
-                            />
-                            <button
-                                type="button"
-                                className="arc-btn arc-btn-primary"
-                                disabled={busy}
-                                onClick={() => fileInputRef.current?.click()}
-                            >
+                            <c.Html>
+                                <input ref={fileInputRef} type="file" multiple style={{ display: 'none' }}
+                                    onChange={handleInputUpload} />
+                            </c.Html>
+                            <m.Button className="arc-btn arc-btn-primary" disabled={busy}
+                                onClick={() => fileInputRef.current?.click()}>
                                 {t('Upload')}
-                            </button>
+                            </m.Button>
                         </>
                     )}
-                    <button
-                        type="button"
-                        className="arc-btn"
-                        disabled={loading || busy}
-                        onClick={() => setRefreshNonce(n => n + 1)}
-                    >
+                    <m.Button className="arc-btn" disabled={loading || busy}
+                        onClick={() => setRefreshNonce(n => n + 1)}>
                         {t('Refresh')}
-                    </button>
-                </div>
-            </div>
+                    </m.Button>
+                </c.Div>
+            </c.Div>
 
-            {p.workspace.uploadFiles && (
-                <div className="arc-workspace-dropzone" style={dropzoneStyle}>
+            {canUpload && (
+                <c.Div className="arc-workspace-dropzone" style={dropzoneStyle}>
                     {t('Drop files here to upload directly into workspace storage')}
-                </div>
+                </c.Div>
             )}
 
             {error && (
-                <div className="arc-error" style={panelErrorStyle}>
+                <c.Div className="arc-error" style={panelErrorStyle}>
                     {error}
-                </div>
+                </c.Div>
             )}
 
             {loading && (
-                <div style={mutedStyle}>{t('Loading files...')}</div>
+                <c.Div style={mutedStyle}>{t('Loading files...')}</c.Div>
             )}
 
             {!loading && visibleFiles.length === 0 && (
-                <div style={mutedStyle}>{t('No files in workspace.')}</div>
+                <c.Div style={mutedStyle}>{t('No files in workspace.')}</c.Div>
             )}
 
             {!loading && visibleFiles.length > 0 && (
-                <div className="arc-workspace-file-list" role="list" style={listStyle}>
+                <c.Div className="arc-workspace-file-list" role="list" style={listStyle}>
                     {visibleFiles.map(entry => (
-                        <div
-                            key={entry.path}
-                            role="listitem"
-                            className="arc-workspace-file-row"
-                            style={rowStyle}
-                        >
-                            <span className="arc-workspace-file-path" title={entry.path} style={filePathStyle}>
+                        <c.Div key={entry.path} role="listitem" className="arc-workspace-file-row" style={rowStyle}>
+                            <m.Span className="arc-workspace-file-path" title={entry.path} style={filePathStyle}>
                                 {entry.path}
-                            </span>
-                            <span className="arc-workspace-file-size" style={fileSizeStyle}>
+                            </m.Span>
+                            <m.Span className="arc-workspace-file-size" style={fileSizeStyle}>
                                 {formatBytes(entry.size)}
-                            </span>
-                            <div className="arc-workspace-file-actions" style={rowActionsStyle}>
-                                <button
-                                    type="button"
-                                    className="arc-btn"
-                                    onClick={() => handleOpen(entry.path)}
-                                >
+                            </m.Span>
+                            <c.Div className="arc-workspace-file-actions" style={rowActionsStyle}>
+                                <m.Button className="arc-btn" onClick={() => handleOpen(entry.path)}>
                                     {t('Open')}
-                                </button>
-                                {p.workspace.downloadFile && (
-                                    <button
-                                        type="button"
-                                        className="arc-btn"
-                                        disabled={busy}
-                                        onClick={() => void handleDownload(entry.path)}
-                                    >
+                                </m.Button>
+                                {canDownload && (
+                                    <m.Button className="arc-btn" disabled={busy}
+                                        onClick={() => void handleDownload(entry.path)}>
                                         {t('Download')}
-                                    </button>
+                                    </m.Button>
                                 )}
                                 {p.workspace.deleteFile && (
-                                    <button
-                                        type="button"
-                                        className="arc-btn arc-btn-danger"
-                                        disabled={busy}
-                                        onClick={() => void handleDelete(entry.path)}
-                                    >
+                                    <m.Button className="arc-btn arc-btn-danger" disabled={busy}
+                                        onClick={() => void handleDelete(entry.path)}>
                                         {t('Delete')}
-                                    </button>
+                                    </m.Button>
                                 )}
-                            </div>
-                        </div>
+                            </c.Div>
+                        </c.Div>
                     ))}
-                </div>
+                </c.Div>
             )}
-        </div>
+        </c.Div>
     );
 
     function handleOpen(path: string) {
@@ -257,7 +231,7 @@ export const WorkspaceFilesPanel = reactive(function WorkspaceFilesPanel(p: Work
     }
 });
 
-const headerStyle: React.CSSProperties = {
+const headerStyle: StyleProperties = {
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -265,18 +239,18 @@ const headerStyle: React.CSSProperties = {
     flexWrap: 'wrap',
 };
 
-const storageStyle: React.CSSProperties = {
+const storageStyle: StyleProperties = {
     fontSize: getScaledFontSize(0.893),
     color: 'var(--arc-text-muted)',
 };
 
-const headerButtonsStyle: React.CSSProperties = {
+const headerButtonsStyle: StyleProperties = {
     display: 'inline-flex',
     alignItems: 'center',
     gap: 6,
 };
 
-const dropzoneStyle: React.CSSProperties = {
+const dropzoneStyle: StyleProperties = {
     padding: '8px 10px',
     border: '1px dashed var(--arc-border-strong)',
     borderRadius: 'var(--arc-radius-sm)',
@@ -285,13 +259,13 @@ const dropzoneStyle: React.CSSProperties = {
     textAlign: 'center',
 };
 
-const listStyle: React.CSSProperties = {
+const listStyle: StyleProperties = {
     display: 'flex',
     flexDirection: 'column',
     gap: 4,
 };
 
-const rowStyle: React.CSSProperties = {
+const rowStyle: StyleProperties = {
     display: 'flex',
     alignItems: 'center',
     gap: 8,
@@ -301,7 +275,7 @@ const rowStyle: React.CSSProperties = {
     background: 'var(--arc-bg)',
 };
 
-const filePathStyle: React.CSSProperties = {
+const filePathStyle: StyleProperties = {
     flex: 1,
     minWidth: 0,
     fontFamily: 'var(--arc-mono)',
@@ -311,25 +285,25 @@ const filePathStyle: React.CSSProperties = {
     whiteSpace: 'nowrap',
 };
 
-const fileSizeStyle: React.CSSProperties = {
+const fileSizeStyle: StyleProperties = {
     fontSize: getScaledFontSize(0.821),
     color: 'var(--arc-text-muted)',
     whiteSpace: 'nowrap',
 };
 
-const rowActionsStyle: React.CSSProperties = {
+const rowActionsStyle: StyleProperties = {
     display: 'inline-flex',
     alignItems: 'center',
     gap: 4,
     flexShrink: 0,
 };
 
-const mutedStyle: React.CSSProperties = {
+const mutedStyle: StyleProperties = {
     fontSize: getScaledFontSize(0.929),
     color: 'var(--arc-text-muted)',
 };
 
-const panelErrorStyle: React.CSSProperties = {
+const panelErrorStyle: StyleProperties = {
     marginLeft: 0,
 };
 

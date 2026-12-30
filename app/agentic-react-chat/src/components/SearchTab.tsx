@@ -1,19 +1,22 @@
-import React, { useEffect, useState } from 'react';
+import type { StyleProperties } from '@loyc/hydral/css';
+import type {} from '@loyc/hydral-html';
+import { c, e, m } from '@loyc/hydral/react';
+import React, { useEffect, useState, type CSSProperties } from 'react';
 
 import type { FileEditorRenderProps } from '../config.js';
-import { t } from '../i18n.js';
 import { SplitPane } from '../layout/SplitPane.js';
 import { reactive } from '../reactivity.js';
 import { cx } from '../styles.js';
 import { getScaledFontSize } from '../theme.js';
-import type { FileContextAction, WorkspaceAdapter, WorkspaceSearchHit } from '../types.js';
+import { t } from '../translation.js';
+import type { FileContextAction, WorkspaceTools, WorkspaceSearchHit } from '../types.js';
 import { FileEditorTab } from './FileEditorTab.js';
 
 /** Props for `SearchTab`. */
 export interface SearchTabProps {
     initialQuery: string;
     workingFolder?: string;
-    workspace?: WorkspaceAdapter;
+    workspace?: WorkspaceTools;
     renderFileEditor?: (props: FileEditorRenderProps) => React.ReactNode;
     fileContextActions?: readonly FileContextAction[];
 }
@@ -74,23 +77,23 @@ export const SearchTab = reactive(function SearchTab(p: SearchTabProps) {
     }, [activeQuery, p.workingFolder, p.workspace]);
 
     const resultsList = (
-        <div className="arc-search-results" role="list">
+        <c.Div className="arc-search-results" role="list">
             {loading && (
-                <div className="arc-search-status" style={statusStyle}>
+                <c.Div className="arc-search-status" style={statusStyle}>
                     {t('Searching...')}
-                </div>
+                </c.Div>
             )}
 
             {!loading && error && (
-                <div className="arc-error" style={panelErrorStyle}>
+                <c.Div className="arc-error" style={panelErrorStyle}>
                     {error}
-                </div>
+                </c.Div>
             )}
 
             {!loading && !error && activeQuery.trim() && hits.length === 0 && (
-                <div className="arc-search-status" style={statusStyle}>
+                <c.Div className="arc-search-status" style={statusStyle}>
                     {t('No matches found.')}
-                </div>
+                </c.Div>
             )}
 
             {!loading && !error && hits.map((hit, idx) => {
@@ -99,39 +102,39 @@ export const SearchTab = reactive(function SearchTab(p: SearchTabProps) {
                     && selectedHit.line === hit.line
                     && selectedHit.column === hit.column;
                 return (
-                    <div
+                    <c.Div
                         key={`${hit.path}:${hit.line}:${hit.column ?? idx}`}
                         role="listitem"
                         className={cx('arc-search-hit', isSelected && 'arc-active')}
                         onClick={() => setSelectedHit(hit)}
                     >
-                        <div className="arc-search-hit-loc" style={hitLocStyle}>
+                        <c.Div className="arc-search-hit-loc" style={hitLocStyle}>
                             {hit.path}:{hit.line}
-                        </div>
-                        <div className="arc-search-hit-preview" style={hitPreviewStyle}>
+                        </c.Div>
+                        <c.Div className="arc-search-hit-preview" style={hitPreviewStyle}>
                             {hit.preview}
-                        </div>
-                    </div>
+                        </c.Div>
+                    </c.Div>
                 );
             })}
-        </div>
+        </c.Div>
     );
 
     return (
-        <div className="arc-file-editor arc-search-tab">
-            <form className="arc-file-editor-head arc-search-bar" onSubmit={handleSubmit}>
-                <input
-                    type="search"
-                    className="arc-thread-search"
-                    aria-label={t('Search workspace')}
-                    placeholder={t('Search workspace...')}
-                    value={inputQuery}
-                    onChange={e => setInputQuery(e.target.value)}
-                />
-                <button type="submit" className="arc-btn">
+        <c.Div className="arc-file-editor arc-search-tab">
+            <c.Div className="arc-file-editor-head arc-search-bar" role="search">
+                <e.TextBox className="arc-thread-search" label={t('Search workspace')} labelPlacement="none"
+                    placeholder={t('Search workspace...')} value={{ get: () => inputQuery, set: setInputQuery }}
+                    htmlInput={{ type: 'search' }}
+                    onKeyDown={event => {
+                        if (event.key === 'Enter') {
+                            search();
+                        }
+                    }} />
+                <m.Button className="arc-btn" onClick={search}>
                     {t('Search')}
-                </button>
-            </form>
+                </m.Button>
+            </c.Div>
 
             {selectedHit ? (
                 <SplitPane primary="top" size={180} minSize={80} style={splitStyle}>
@@ -148,38 +151,37 @@ export const SearchTab = reactive(function SearchTab(p: SearchTabProps) {
             ) : (
                 resultsList
             )}
-        </div>
+        </c.Div>
     );
 
-    function handleSubmit(event: React.FormEvent) {
-        event.preventDefault();
+    function search() {
         setSelectedHit(undefined);
         setActiveQuery(inputQuery);
     }
 });
 
-const splitStyle: React.CSSProperties = {
+const splitStyle: CSSProperties = {
     flex: 1,
     minHeight: 0,
 };
 
-const statusStyle: React.CSSProperties = {
+const statusStyle: StyleProperties = {
     padding: 10,
     fontSize: getScaledFontSize(0.929),
     color: 'var(--arc-text-muted)',
 };
 
-const panelErrorStyle: React.CSSProperties = {
+const panelErrorStyle: StyleProperties = {
     margin: 6,
 };
 
-const hitLocStyle: React.CSSProperties = {
+const hitLocStyle: StyleProperties = {
     fontFamily: 'var(--arc-mono)',
     fontSize: getScaledFontSize(0.821),
     color: 'var(--arc-accent)',
 };
 
-const hitPreviewStyle: React.CSSProperties = {
+const hitPreviewStyle: StyleProperties = {
     fontFamily: 'var(--arc-mono)',
     fontSize: getScaledFontSize(0.857),
     whiteSpace: 'nowrap',

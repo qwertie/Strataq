@@ -2,7 +2,7 @@ import React from 'react';
 
 import { SettingToggle } from '../components/SettingControls.js';
 import type { ArcViewModel } from '../core/ArcViewModel.js';
-import { t } from '../i18n.js';
+import { t } from '../translation.js';
 import type { ThreadMeta } from '../types.js';
 import type { ThreadCornerAction, ThreadListPlugin } from './thread-list-plugin.js';
 
@@ -29,7 +29,7 @@ export function makeSettlePlugin(): ThreadListPlugin {
         return {
             label: thread.settled ? t('Unsettle') : t('Settle'),
             icon: thread.settled ? 'restore' : undefined,
-            disabled: !!vm.findConversation(thread.id)?.isBusy,
+            disabled: !!vm.engine.getActivity(thread.id)?.isBusy,
             onSelect: () => void vm.catalog.setSettled(thread.id, !thread.settled),
         };
     }
@@ -59,7 +59,7 @@ export function makeArchivePlugin(): ThreadListPlugin {
         return {
             label: thread.archived ? t('Unarchive') : t('Archive'),
             icon: thread.archived ? 'restore' : undefined,
-            disabled: !!vm.findConversation(thread.id)?.isBusy,
+            disabled: !!vm.engine.getActivity(thread.id)?.isBusy,
             onSelect: () => void vm.archiveThread(thread.id, !thread.archived),
         };
     }

@@ -1,8 +1,8 @@
 import React from 'react';
 
 import { SettingTextField } from '../components/SettingControls.js';
-import { t } from '../i18n.js';
 import { resolveTimeSpec } from '../time-spec.js';
+import { t } from '../translation.js';
 import type { ThreadMeta } from '../types.js';
 import type { ThreadCornerAction, ThreadListContext, ThreadListPlugin } from './thread-list-plugin.js';
 

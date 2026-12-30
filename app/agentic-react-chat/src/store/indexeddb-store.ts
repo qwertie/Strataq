@@ -1,295 +1,152 @@
-import type {
-    ChatTurn,
-    ThreadAnnotations,
-    ThreadMeta,
-    ThreadSearchHit,
-    ThreadStore,
-    ThreadWindow,
-} from '../types.js';
-import {
-    cloneValue,
-    derivePreviewFromTurns,
-    makeEmptyAnnotations,
-    mergeTurns,
-    pruneAnnotationsForTurns,
-    sliceThreadWindow,
-    sortAndFilterThreads,
-} from './memory-store.js';
-import { searchThreadList } from './thread-search.js';
+import type { ThreadStore } from '../types.js';
+import { makeFolderStore } from './folder-store.js';
+import { concatBytes, type StoreFiles } from './store-files.js';
 
-const DB_VERSION = 1;
-const STORE_THREADS = 'threads';
-const STORE_TURNS = 'turns';
-const STORE_ANNOTATIONS = 'annotations';
-
-interface TurnsRecord {
-    threadId: string;
-    turns: ChatTurn[];
+/** Creates a `ThreadStore` that keeps conversations in the browser's IndexedDB, in the format of
+ *  `makeFolderStore`. Tabs can share it. */
+export function makeIndexedDBStore(dbName = 'agentic-react-chat'): ThreadStore {
+    return makeFolderStore(makeIndexedDBFiles(dbName));
 }
 
-interface AnnotationsRecord {
-    threadId: string;
-    annotations: ThreadAnnotations;
-}
+/** Holds the bytes of files in chunks, one for each `write` or `append`, by path and offset. */
+const CHUNKS = 'chunks';
+/** Holds, under its only key, the id of the tab that used the files last. */
+const LAST_USER = 'lastUser';
 
-/** IndexedDB-backed `ThreadStore` with `threads`, `turns`, and `annotations` object stores. */
-export class IndexedDBThreadStore implements ThreadStore {
-    private readonly dbName: string;
-    private dbPromise: Promise<IDBDatabase> | undefined;
+type ChunkKey = [path: string, offset: number];
 
-    constructor(dbName = 'agentic-react-chat') {
-        this.dbName = dbName;
-    }
+/** Makes `StoreFiles` that are kept in the IndexedDB database `dbName`. Tabs can share them only
+ *  where `navigator.locks` exists: on HTTPS pages and `localhost`. */
+export function makeIndexedDBFiles(dbName: string): StoreFiles {
+    const tabId = `${Date.now()}-${Math.random()}`;
+    let opening: Promise<IDBDatabase> | undefined;
 
-    async listThreads(options?: { includeArchived?: boolean }): Promise<ThreadMeta[]> {
-        const db = await this.openDb();
-        const all = await runRead<ThreadMeta[]>(db, STORE_THREADS, store => store.getAll());
-        return sortAndFilterThreads(all, options?.includeArchived);
-    }
-
-    async getThreadMeta(threadId: string): Promise<ThreadMeta | undefined> {
-        const db = await this.openDb();
-        return runRead<ThreadMeta | undefined>(db, STORE_THREADS, store => store.get(threadId));
-    }
-
-    async saveThreadMeta(meta: ThreadMeta): Promise<void> {
-        const db = await this.openDb();
-        await runWrite(db, [STORE_THREADS], tx => {
-            tx.objectStore(STORE_THREADS).put(cloneValue(meta));
-        });
-    }
-
-    async deleteThread(threadId: string): Promise<void> {
-        const db = await this.openDb();
-        await runWrite(db, [STORE_THREADS, STORE_TURNS, STORE_ANNOTATIONS], tx => {
-            tx.objectStore(STORE_THREADS).delete(threadId);
-            tx.objectStore(STORE_TURNS).delete(threadId);
-            tx.objectStore(STORE_ANNOTATIONS).delete(threadId);
-        });
-    }
-
-    async loadWindow(
-        threadId: string,
-        options: { limit: number; beforeIndex?: number },
-    ): Promise<ThreadWindow> {
-        const turns = await this.loadAllTurns(threadId);
-        return sliceThreadWindow(turns, options);
-    }
-
-    async loadAllTurns(threadId: string): Promise<ChatTurn[]> {
-        const db = await this.openDb();
-        const rec = await runRead<TurnsRecord | undefined>(db, STORE_TURNS, store => store.get(threadId));
-        return rec ? rec.turns : [];
-    }
-
-    async saveTurns(threadId: string, turns: readonly ChatTurn[]): Promise<void> {
-        const db = await this.openDb();
-        await runWriteAsync(db, [STORE_THREADS, STORE_TURNS], async tx => {
-            const turnsStore = tx.objectStore(STORE_TURNS);
-            const existingRec = await idbRequest<TurnsRecord | undefined>(turnsStore.get(threadId));
-            const existing = existingRec ? existingRec.turns : [];
-            const merged = mergeTurns(existing, turns.map(cloneValue));
-            turnsStore.put({ threadId, turns: merged } satisfies TurnsRecord);
-
-            const threadsStore = tx.objectStore(STORE_THREADS);
-            const meta = await idbRequest<ThreadMeta | undefined>(threadsStore.get(threadId));
-            if (meta) {
-                meta.turnCount = merged.length;
-                threadsStore.put(meta);
+    return {
+        list: folder => run('readonly', async chunks => {
+            const prefix = folder && `${folder}/`;
+            const names: string[] = [];
+            let cursor = await request(chunks.openKeyCursor(getRangeInside(folder)));
+            while (cursor) {
+                const [path] = cursor.key as ChunkKey;
+                const name = path.slice(prefix.length).split('/')[0];
+                names.push(name);
+                // Skips to the next name: '0' follows '/', so this is after all paths inside `name`
+                cursor.continue(path === prefix + name ? [path, Infinity] : [`${prefix}${name}0`]);
+                cursor = await request(cursor.request as IDBRequest<IDBCursor | null>);
             }
-        });
-    }
-
-    async truncateFrom(threadId: string, turnId: string): Promise<ChatTurn | undefined> {
-        const db = await this.openDb();
-        let removedTurn: ChatTurn | undefined;
-
-        await runWriteAsync(db, [STORE_THREADS, STORE_TURNS, STORE_ANNOTATIONS], async tx => {
-            const turnsStore = tx.objectStore(STORE_TURNS);
-            const existingRec = await idbRequest<TurnsRecord | undefined>(turnsStore.get(threadId));
-            if (!existingRec) {
-                return;
+            return [...new Set(names)];
+        }),
+        read: (path, start = 0, end = Infinity) => run('readonly', async chunks => {
+            const first = await request(chunks.openKeyCursor(getChunkRange(path, 0, start + 1), 'prev'));
+            if (!first) {
+                return undefined;
             }
-            const idx = existingRec.turns.findIndex(turn => turn.id === turnId);
-            if (idx === -1) {
-                return;
+            const offset = (first.key as ChunkKey)[1];
+            const found = await request<Uint8Array[]>(chunks.getAll(getChunkRange(path, offset, end)));
+            return concatBytes(found).slice(start - offset, end - offset);
+        }),
+        write: (path, data) => run('readwrite', async chunks => {
+            await request(chunks.delete(getChunkRange(path)));
+            await request(chunks.put(data, [path, 0]));
+        }),
+        append: (path, data) => run('readwrite', async chunks => {
+            const size = await getSize(chunks, path);
+            await request(chunks.put(data, [path, size]));
+            return size;
+        }),
+        truncate: (path, size) => run('readwrite', async chunks => {
+            const last = await request(chunks.openCursor(getChunkRange(path, 0, size), 'prev'));
+            await request(chunks.delete(getChunkRange(path, size)));
+            if (last) {
+                const [, offset] = last.key as ChunkKey;
+                await request(chunks.put((last.value as Uint8Array).slice(0, size - offset), [path, offset]));
             }
-
-            removedTurn = cloneValue(existingRec.turns[idx]);
-            const removedIds = new Set(existingRec.turns.slice(idx).map(turn => turn.id));
-            const kept = existingRec.turns.slice(0, idx);
-            turnsStore.put({ threadId, turns: kept } satisfies TurnsRecord);
-
-            const annStore = tx.objectStore(STORE_ANNOTATIONS);
-            const annRec = await idbRequest<AnnotationsRecord | undefined>(annStore.get(threadId));
-            if (annRec) {
-                const pruned = pruneAnnotationsForTurns(annRec.annotations, removedIds);
-                annStore.put({ threadId, annotations: pruned } satisfies AnnotationsRecord);
+        }),
+        move: (from, to) => run('readwrite', async chunks => {
+            const keys = await request(chunks.getAllKeys(getRangeInside(from))) as ChunkKey[];
+            const values = await request<Uint8Array[]>(chunks.getAll(getRangeInside(from)));
+            await request(chunks.delete(getRangeInside(from)));
+            for (const [i, [path, offset]] of keys.entries()) {
+                await request(chunks.put(values[i], [to + path.slice(from.length), offset]));
             }
+        }),
+        remove: path => run('readwrite', async chunks => {
+            await request(chunks.delete(getChunkRange(path)));
+            await request(chunks.delete(getRangeInside(path)));
+        }),
+        lock(task) {
+            const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+            return locks ? locks.request(`arc-store:${dbName}`, lockCore) as ReturnType<typeof lockCore> : lockCore();
 
-            const threadsStore = tx.objectStore(STORE_THREADS);
-            const meta = await idbRequest<ThreadMeta | undefined>(threadsStore.get(threadId));
-            if (meta) {
-                meta.turnCount = kept.length;
-                meta.preview = derivePreviewFromTurns(kept);
-                threadsStore.put(meta);
-            }
-        });
-
-        return removedTurn;
-    }
-
-    async searchThreads(
-        query: string,
-        options?: { includeArchived?: boolean },
-    ): Promise<ThreadSearchHit[]> {
-        const db = await this.openDb();
-        const metas = await runRead<ThreadMeta[]>(db, STORE_THREADS, store => store.getAll());
-        const ordered = sortAndFilterThreads(metas, options?.includeArchived);
-        const turnRecords = await runRead<TurnsRecord[]>(db, STORE_TURNS, store => store.getAll());
-        const turnsMap = new Map<string, ChatTurn[]>();
-        for (const rec of turnRecords) {
-            turnsMap.set(rec.threadId, rec.turns);
-        }
-
-        return searchThreadList(ordered, id => turnsMap.get(id) ?? [], query);
-    }
-
-    async loadAnnotations(threadId: string): Promise<ThreadAnnotations> {
-        const db = await this.openDb();
-        const rec = await runRead<AnnotationsRecord | undefined>(
-            db,
-            STORE_ANNOTATIONS,
-            store => store.get(threadId),
-        );
-        return rec ? rec.annotations : makeEmptyAnnotations();
-    }
-
-    async saveAnnotations(threadId: string, annotations: ThreadAnnotations): Promise<void> {
-        const db = await this.openDb();
-        await runWrite(db, [STORE_ANNOTATIONS], tx => {
-            tx.objectStore(STORE_ANNOTATIONS).put({
-                threadId,
-                annotations: cloneValue(annotations),
-            } satisfies AnnotationsRecord);
-        });
-    }
-
-    /** Closes the underlying IndexedDB connection if open. */
-    async close(): Promise<void> {
-        if (!this.dbPromise) {
-            return;
-        }
-        const db = await this.dbPromise;
-        db.close();
-        this.dbPromise = undefined;
-    }
-
-    private openDb(): Promise<IDBDatabase> {
-        if (!this.dbPromise) {
-            this.dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
-                if (typeof indexedDB === 'undefined') {
-                    reject(new Error('IndexedDB is not available in this environment.'));
-                    return;
-                }
-                const request = indexedDB.open(this.dbName, DB_VERSION);
-                request.onupgradeneeded = () => {
-                    const db = request.result;
-                    if (!db.objectStoreNames.contains(STORE_THREADS)) {
-                        db.createObjectStore(STORE_THREADS, { keyPath: 'id' });
+            async function lockCore() {
+                const isStale = await run('readwrite', async users => {
+                    const last = await request<string | undefined>(users.get(0));
+                    if (last !== tabId) {
+                        await request(users.put(tabId, 0));
                     }
-                    if (!db.objectStoreNames.contains(STORE_TURNS)) {
-                        db.createObjectStore(STORE_TURNS, { keyPath: 'threadId' });
-                    }
-                    if (!db.objectStoreNames.contains(STORE_ANNOTATIONS)) {
-                        db.createObjectStore(STORE_ANNOTATIONS, { keyPath: 'threadId' });
-                    }
-                };
-                request.onsuccess = () => resolve(request.result);
-                request.onerror = () => {
-                    this.dbPromise = undefined;
-                    reject(request.error ?? new Error('Failed to open IndexedDB.'));
-                };
-            });
-            this.dbPromise.catch(() => {
-                this.dbPromise = undefined;
-            });
-        }
-        return this.dbPromise;
+                    return last !== tabId;
+                }, LAST_USER);
+                return task(isStale);
+            }
+        },
+    };
+
+    /** Runs `action` in a transaction, which ends once `action` awaits anything but requests. */
+    async function run<T>(
+        mode: IDBTransactionMode,
+        action: (store: IDBObjectStore) => Promise<T>,
+        storeName = CHUNKS,
+    ): Promise<T> {
+        opening ??= openDatabase(dbName).catch(error => {
+            opening = undefined;
+            throw error;
+        });
+        const transaction = (await opening).transaction(storeName, mode);
+        const done = new Promise<void>((resolve, reject) => {
+            transaction.oncomplete = () => resolve();
+            transaction.onabort = () => reject(transaction.error ?? new Error('IndexedDB transaction aborted.'));
+        });
+        const [result] = await Promise.all([action(transaction.objectStore(storeName)), done]);
+        return result;
     }
 }
 
-/** Creates an IndexedDB-backed `ThreadStore`. */
-export function makeIndexedDBStore(dbName?: string): ThreadStore {
-    return new IndexedDBThreadStore(dbName);
+function openDatabase(name: string): Promise<IDBDatabase> {
+    if (typeof indexedDB === 'undefined') {
+        return Promise.reject(new Error('IndexedDB is not available in this environment.'));
+    }
+    // Version 1 had another format
+    const opening = indexedDB.open(name, 2);
+    opening.onupgradeneeded = () => {
+        const db = opening.result;
+        for (const old of [...db.objectStoreNames]) {
+            db.deleteObjectStore(old);
+        }
+        db.createObjectStore(CHUNKS);
+        db.createObjectStore(LAST_USER);
+    };
+    return request(opening);
 }
 
-function idbRequest<T>(request: IDBRequest<T>): Promise<T> {
+/** The keys of the chunks of a file that start from `start` up to `end`, which is included only
+ *  if it is `start`. */
+function getChunkRange(path: string, start = 0, end = Infinity): IDBKeyRange {
+    return IDBKeyRange.bound([path, start], [path, end], false, end > start && end < Infinity);
+}
+
+/** The keys of the chunks of all files inside `folder`. */
+function getRangeInside(folder: string): IDBKeyRange {
+    return folder ? IDBKeyRange.bound([`${folder}/`], [`${folder}0`]) : IDBKeyRange.lowerBound(['']);
+}
+
+async function getSize(chunks: IDBObjectStore, path: string): Promise<number> {
+    const last = await request(chunks.openCursor(getChunkRange(path), 'prev'));
+    return last ? (last.key as ChunkKey)[1] + (last.value as Uint8Array).length : 0;
+}
+
+function request<T>(req: IDBRequest<T>): Promise<T> {
     return new Promise<T>((resolve, reject) => {
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = () => reject(request.error ?? new Error('IndexedDB request failed.'));
-    });
-}
-
-function runRead<T>(
-    db: IDBDatabase,
-    storeName: string,
-    op: (store: IDBObjectStore) => IDBRequest<T>,
-): Promise<T> {
-    const tx = db.transaction(storeName, 'readonly');
-    return idbRequest(op(tx.objectStore(storeName)));
-}
-
-function runWrite(
-    db: IDBDatabase,
-    storeNames: readonly string[],
-    op: (tx: IDBTransaction) => void,
-): Promise<void> {
-    return new Promise<void>((resolve, reject) => {
-        const tx = db.transaction([...storeNames], 'readwrite');
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error ?? new Error('IndexedDB transaction failed.'));
-        tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted.'));
-        op(tx);
-    });
-}
-
-function runWriteAsync(
-    db: IDBDatabase,
-    storeNames: readonly string[],
-    op: (tx: IDBTransaction) => Promise<void>,
-): Promise<void> {
-    return new Promise<void>((resolve, reject) => {
-        const tx = db.transaction([...storeNames], 'readwrite');
-        let settled = false;
-        tx.oncomplete = () => {
-            if (!settled) {
-                settled = true;
-                resolve();
-            }
-        };
-        tx.onerror = () => {
-            if (!settled) {
-                settled = true;
-                reject(tx.error ?? new Error('IndexedDB transaction failed.'));
-            }
-        };
-        tx.onabort = () => {
-            if (!settled) {
-                settled = true;
-                reject(tx.error ?? new Error('IndexedDB transaction aborted.'));
-            }
-        };
-        op(tx).catch(err => {
-            if (!settled) {
-                settled = true;
-                try {
-                    tx.abort();
-                } catch {
-                    // Transaction may already be inactive.
-                }
-                reject(err);
-            }
-        });
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error ?? new Error('IndexedDB request failed.'));
     });
 }

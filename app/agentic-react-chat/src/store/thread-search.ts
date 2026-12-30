@@ -1,3 +1,4 @@
+import { getTurnText } from '../turns.js';
 import type { ChatTurn, ThreadMeta, ThreadSearchHit } from '../types.js';
 
 /** Searches `threads` for `query`, whose words must all appear in one paragraph, and returns hits
@@ -59,7 +60,7 @@ function matchThreadSearch(
     visit(meta.title, true, false);
     for (const turn of turns) {
         const isPrompt = turn.role === 'user' && turn.sender !== 'harness';
-        for (const paragraph of turn.content.split(/\n\s*\n/)) {
+        for (const paragraph of getTurnText(turn).split(/\n\s*\n/)) {
             visit(paragraph, isPrompt, true);
         }
     }

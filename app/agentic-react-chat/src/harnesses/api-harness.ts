@@ -1,3 +1,4 @@
+import { getLastPrompts, getTurnReasoning, getTurnsSinceSummary, getTurnText } from '../turns.js';
 import type {
     AgentEvent,
     AgentHarness,
@@ -8,11 +9,25 @@ import type {
     HarnessBilling,
     InferenceProvider,
     ProviderMessage,
+    ToolCallRecord,
     ToolCallResult,
     ToolDefinition,
     ToolExecutionContext,
+    TurnPart,
 } from '../types.js';
+import {
+    fitMessages, getCompactionThreshold, getMaxSummaryTokens, isContextOverflow, SUMMARY_PROMPT,
+} from './compaction.js';
 import { CLAUDE_API_ICON, OPENAI_API_ICON } from './harness-icons.js';
+import {
+    DEFAULT_TOOL_RESULT_BUDGET,
+    estimateMessageTokens,
+    estimateTokens,
+    getContextTokens,
+    getToolResultBudget,
+    limitToolResult,
+    type ToolResultBudget,
+} from './tool-result-limit.js';
 
 const SPAWN_AGENT_TOOL = {
     name: 'spawn_agent',
@@ -28,6 +43,13 @@ const SPAWN_AGENT_TOOL = {
         required: ['task'],
     },
 };
+
+/** Least share of the context window that messages since a compaction must take before another, so
+ *  that a long summary or prompt doesn't cause one after every step. */
+const MIN_COMPACTED_SHARE = 1 / 8;
+/** How much shorter each attempt to summarize is after one that was too long. */
+const OVERFLOW_RETRY_SHARE = 0.6;
+const MIN_SUMMARIZED_TOKENS = 500;
 
 /** Default icons by provider id. */
 const DEFAULT_ICONS: Partial<Record<string, string>> = { openai: OPENAI_API_ICON, anthropic: CLAUDE_API_ICON };
@@ -108,11 +130,29 @@ function makeApiSession(
         const { signal } = context;
         const messages = buildMessages(request.history);
         const recorded: ProviderMessage[] = [];
+        /** The context size the provider last reported, and the length of `messages` it covers. */
+        let measured: { tokens: number; messageCount: number } | undefined;
+        /** How many of `messages` a compaction made. */
+        let compactedCount = 0;
 
+        if (request.compact) {
+            if (canCompact()) {
+                yield* compact();
+            } else {
+                yield { kind: 'notice', text: 'There is nothing to compact yet.' };
+            }
+            return;
+        }
         try {
             for (let round = 0; ; round += 1) {
                 if (round > 0) {
                     yield { kind: 'step_end' };
+                    if (signal.aborted) {
+                        break;
+                    }
+                }
+                if (isFilling() && canCompact()) {
+                    yield* compact();
                     if (signal.aborted) {
                         break;
                     }
@@ -122,6 +162,7 @@ function makeApiSession(
                 let reasoning = '';
                 const toolCalls: WireToolCall[] = [];
                 let finish = 'stop';
+                let reportedTokens: number | undefined;
                 try {
                     const stream = provider.streamChat({
                         messages: [...messages],
@@ -139,6 +180,7 @@ function makeApiSession(
                             yield { kind: 'tool_start', ...call };
                         } else if (event.kind === 'done') {
                             finish = event.finish;
+                            reportedTokens = getContextTokens(event.metrics);
                             yield { kind: 'metrics', metrics: event.metrics };
                         } else {
                             if (event.kind === 'content') {
@@ -155,6 +197,12 @@ function makeApiSession(
                 } catch (error) {
                     // Providers may throw on abort, which stops the run like a cancelled response.
                     if (!signal.aborted) {
+                        const hasOutput = content || reasoning || toolCalls.length > 0;
+                        if (!hasOutput && isContextOverflow(error) && canCompact()) {
+                            // The window is smaller, or the messages are longer, than was thought
+                            yield* compact(error);
+                            continue;
+                        }
                         // Retry redoes this failed response, so drop the calls it never ran.
                         if (content || reasoning) {
                             push(makeAssistantWireMessage(content, reasoning, []));
@@ -170,10 +218,15 @@ function makeApiSession(
                 if (content || reasoning || toolCalls.length > 0) {
                     push(makeAssistantWireMessage(content, reasoning, toolCalls));
                 }
-                for (const call of toolCalls) {
+                if (reportedTokens !== undefined) {
+                    measured = { tokens: reportedTokens, messageCount: messages.length };
+                }
+                for (const [index, call] of toolCalls.entries()) {
+                    const budget = getToolResultBudget(request.maxContext, estimateContextTokens(), request.maxTokens,
+                        toolCalls.length - index);
                     const result = cancelled || signal.aborted
-                        ? makeNotRunResult(signal)
-                        : yield* runToolCall(call, request);
+                        ? limitToolResult(makeNotRunResult(signal), budget)
+                        : yield* runToolCall(call, request, budget);
                     yield { kind: 'tool_end', id: call.id, result };
                     push({ role: 'tool', toolCallId: call.id, content: result.text, pictures: result.pictures });
                 }
@@ -191,15 +244,108 @@ function makeApiSession(
             messages.push(message);
             recorded.push(message);
         }
+
+        /** Whether too little room is left in the context window, unless a compaction just now left
+         *  no more than this. */
+        function isFilling(): boolean {
+            const { maxContext, maxTokens } = request;
+            return maxContext !== undefined
+                && estimateContextTokens() > getCompactionThreshold(maxContext, maxTokens)
+                && (compactedCount === 0
+                    || estimateMessageTokens(messages.slice(compactedCount)) > maxContext * MIN_COMPACTED_SHARE);
+        }
+
+        /** Whether the model did anything since the last compaction. */
+        function canCompact(): boolean {
+            return messages.slice(compactedCount).some(message => message.role === 'assistant');
+        }
+
+        /** Replaces `messages` by a summary, keeping the user's latest messages. */
+        async function* compact(overflow?: unknown): AsyncGenerator<AgentEvent> {
+            yield { kind: 'compaction', running: true };
+            const isStart = messages.at(-1)?.role === 'user';
+            const end = messages.findLastIndex(message => message.role !== 'user') + 1;
+            const summary = yield* summarize(messages.slice(0, end), !!overflow);
+            if (signal.aborted) {
+                return;
+            }
+            yield { kind: 'compaction', summary };
+            const prompts = getLastPrompts(request.history).flatMap(turn => convertTurn(turn, provider.id));
+            const system = messages.filter(message => message.role === 'system');
+            messages.length = 0;
+            // In the order of `getTurnsSinceSummary`, for later runs
+            messages.push(...system, ...isStart
+                ? [makeSummaryMessage(summary), ...prompts]
+                : [...prompts, makeSummaryMessage(summary)]);
+            compactedCount = messages.length;
+            recorded.length = 0;
+            measured = undefined;
+            yield { kind: 'metrics', metrics: { contextTokens: estimateContextTokens() } };
+        }
+
+        /** Has the model summarize `old`, the start of `messages`. */
+        async function* summarize(
+            old: readonly ProviderMessage[],
+            didOverflow: boolean,
+        ): AsyncGenerator<AgentEvent, string> {
+            const { maxContext, model, effort, temperature } = request;
+            const maxTokens = getMaxSummaryTokens(maxContext);
+            const question: ProviderMessage = { role: 'user', content: SUMMARY_PROMPT };
+            const estimate = estimateMessageTokens(old);
+            /** How much the model's tokens and our estimates differ. */
+            const density = estimateContextTokens() / Math.max(1, estimateMessageTokens(messages));
+            const room = maxContext === undefined
+                ? estimate
+                : (maxContext - maxTokens - estimateMessageTokens([question])) / density;
+            // Short enough at first, usually whole, so that the server can reuse what it has cached
+            for (let limit = Math.min(estimate, room) * (didOverflow ? OVERFLOW_RETRY_SHARE : 1); ;
+                limit *= OVERFLOW_RETRY_SHARE) {
+                try {
+                    let text = '';
+                    const stream = provider.streamChat({
+                        messages: [...fitMessages(old, limit), question],
+                        tools: toolSpecs.length > 0 ? toolSpecs : undefined,
+                        model, effort, temperature, maxTokens, signal,
+                    });
+                    for await (const event of stream) {
+                        if (event.kind === 'content') {
+                            text += event.text;
+                        } else if (event.kind === 'done') {
+                            yield { kind: 'metrics', metrics: event.metrics };
+                        }
+                    }
+                    if (text.trim() || signal.aborted) {
+                        return text.trim();
+                    }
+                    throw new Error('The model gave no summary when the conversation had to be compacted.');
+                } catch (error) {
+                    if (signal.aborted) {
+                        return '';
+                    }
+                    if (!isContextOverflow(error) || limit < MIN_SUMMARIZED_TOKENS) {
+                        throw error;
+                    }
+                }
+            }
+        }
+
+        /** Estimates the tokens in `messages`, from the size the provider last reported if any. */
+        function estimateContextTokens(): number {
+            return measured
+                ? measured.tokens + estimateMessageTokens(messages.slice(measured.messageCount))
+                : estimateMessageTokens(messages) + estimateTokens(JSON.stringify(toolSpecs));
+        }
     }
 
+    /** Runs `call`, shortening its result to fit `budget`. */
     async function* runToolCall(
         call: WireToolCall,
         request: AgentRunRequest,
+        budget: ToolResultBudget,
     ): AsyncGenerator<AgentEvent, ToolCallResult> {
         return subagents && call.name === SPAWN_AGENT_TOOL.name
-            ? yield* runSubagent(call, request)
-            : await executeToolCall(toolMap.get(call.name), call, request.context);
+            ? limitToolResult(yield* runSubagent(call, request), budget)
+            : await executeToolCall(toolMap.get(call.name), call, request.context, budget);
     }
 
     /** Runs a `spawn_agent` call in a fresh session, reporting its events as those of `call.id`. */
@@ -209,8 +355,8 @@ function makeApiSession(
     ): AsyncGenerator<AgentEvent, ToolCallResult> {
         const agentId = call.id;
         const name = typeof call.arguments.name === 'string' ? call.arguments.name : undefined;
-        const task: ChatTurn = { id: `${agentId}/task`, role: 'user', content: String(call.arguments.task ?? ''),
-            createdAt: Date.now() };
+        const task: ChatTurn = { id: `${agentId}/task`, role: 'user',
+            parts: [{ kind: 'text', text: String(call.arguments.task ?? '') }], createdAt: Date.now() };
         const stop = new AbortController();
         subagentStops.set(agentId, stop);
         const { signal } = request.context;
@@ -223,7 +369,7 @@ function makeApiSession(
         let report = '';
         let failure: unknown;
         const { model } = request;
-        yield { kind: 'agent_start', agentId, parentToolCallId: call.id, name, model, prompt: task.content };
+        yield { kind: 'agent_start', agentId, parentToolCallId: call.id, name, model, prompt: getTurnText(task) };
         try {
             const context = makeChildContext(request.context, stop.signal, agentId);
             for await (const event of child.run({ ...request, history: [task], context })) {
@@ -252,7 +398,12 @@ function makeApiSession(
             messages.push({ role: 'system', content: options.systemPrompt });
         }
         const kept = new Map<string, ProviderMessage[]>();
-        for (const turn of history) {
+        const { prompts, summary, turns } = getTurnsSinceSummary(history);
+        messages.push(...prompts.flatMap(turn => convertTurn(turn, provider.id)));
+        if (summary) {
+            messages.push(makeSummaryMessage(summary));
+        }
+        for (const turn of turns) {
             const cached = turnWireMessages.get(turn.id);
             if (cached && cached.length > 0) {
                 kept.set(turn.id, cached);
@@ -266,58 +417,72 @@ function makeApiSession(
     }
 }
 
-/** Converts `turn` to wire messages, without reasoning that another harness than `harnessId` did. */
+/** Converts `turn` to wire messages: for an assistant turn, a message for each stretch of text,
+ *  reasoning and tool calls, followed by the calls' results. Leaves out reasoning that another
+ *  harness than `harnessId` did. */
 function convertTurn(turn: ChatTurn, harnessId: string): ProviderMessage[] {
     if (turn.role === 'user') {
-        return [{ role: 'user', content: turn.content, pictures: turn.pictures }];
+        return [{ role: 'user', content: getTurnText(turn), pictures: turn.pictures }];
     }
-    const reasoning = turn.harness === undefined || turn.harness === harnessId ? turn.reasoning : undefined;
-    const reply: ProviderMessage = { role: 'assistant', content: turn.content, reasoning };
-    if (!turn.toolCalls?.length) {
-        return [reply];
+    const seesReasoning = turn.harness === undefined || turn.harness === harnessId;
+    const messages: ProviderMessage[] = [];
+    let said: TurnPart[] = [];
+    let calls: ToolCallRecord[] = [];
+    for (const part of turn.parts) {
+        if (part.kind === 'tool') {
+            calls.push(part.call);
+        } else if (part.kind === 'text' || (part.kind === 'reasoning' && seesReasoning)) {
+            if (calls.length > 0) {
+                flush();
+            }
+            said.push(part);
+        }
     }
-    const messages: ProviderMessage[] = [
-        {
-            role: 'assistant',
-            content: '',
-            toolCalls: turn.toolCalls.map(({ id, name, arguments: args }) => ({ id, name, arguments: args })),
-        },
-        ...turn.toolCalls.map((call): ProviderMessage => ({
-            role: 'tool',
-            toolCallId: call.id,
-            content: call.result?.text ?? '',
-            pictures: call.result?.pictures,
-        })),
-    ];
-    if (turn.content || reasoning) {
-        messages.push(reply);
-    }
+    flush();
     return messages;
+
+    function flush() {
+        const content = getTurnText({ parts: said });
+        const reasoning = getTurnReasoning({ parts: said });
+        if (content || reasoning || calls.length > 0) {
+            messages.push(makeAssistantWireMessage(content, reasoning, 
+                calls.map(({ id, name, arguments: args }) => ({ id, name, arguments: args }))));
+        }
+        for (const call of calls) {
+            const { text = '', note, pictures } = call.result ?? {};
+            messages.push({ role: 'tool', toolCallId: call.id, content: text, pictures, ...note && { note } });
+        }
+        said = [];
+        calls = [];
+    }
 }
 
-/** Runs `call` with `tool`, timing it and turning a missing tool or an exception into a failed
- *  result. */
+/** Runs `call` with `tool`, timing it, turning a missing tool or an exception into a failed
+ *  result, and shortening the result to fit its estimated token budget. */
 export async function executeToolCall(
     tool: ToolDefinition | undefined,
     call: Pick<WireToolCall, 'name' | 'arguments'>,
     ctx: ToolExecutionContext,
+    budget = DEFAULT_TOOL_RESULT_BUDGET,
 ): Promise<ToolCallResult> {
     if (!tool) {
-        return { ok: false, text: `Unknown tool: ${call.name}` };
+        return limitToolResult({ ok: false, text: `Unknown tool: ${call.name}` }, budget);
     }
     const t0 = performance.now();
+    let result: ToolCallResult;
     try {
         const res = await tool.execute(call.arguments, ctx);
         const ms = res.ms ?? Math.max(0, Math.round(performance.now() - t0));
-        return { ...res, ms };
+        result = { ...res, ms };
     } catch (err) {
         const ms = Math.max(0, Math.round(performance.now() - t0));
-        return {
+        result = {
             ok: false,
             text: err instanceof Error ? err.message : String(err),
             ms,
         };
     }
+    return limitToolResult(result, budget);
 }
 
 /** Copies `context` for work with its own `signal`, which also cancels the questions it asks. */
@@ -349,6 +514,11 @@ export function makeNotRunResult(signal: AbortSignal): ToolCallResult {
 /** Explains to the agent why `signal` stopped its run, from the abort reason when it is an `Error`. */
 export function describeStop(signal: AbortSignal): string {
     return signal.reason instanceof Error ? signal.reason.message : 'the run was stopped before this tool started';
+}
+
+function makeSummaryMessage(summary: string): ProviderMessage {
+    return { role: 'user', content: `[This summary replaces the conversation so far, which filled your context `
+        + `window. Go on from here without mentioning it.]\n\n${summary}` };
 }
 
 function makeAssistantWireMessage(content: string, reasoning: string, toolCalls: WireToolCall[]): ProviderMessage {

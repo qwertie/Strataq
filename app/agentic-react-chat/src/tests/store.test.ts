@@ -1,15 +1,16 @@
 import 'fake-indexeddb/auto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 
-import { makeFileStore } from '../harness-node/index.js';
+import { makeFileStore } from '../backend/index.js';
 import { makeIndexedDBStore } from '../store/indexeddb-store.js';
 import { makeMemoryStore } from '../store/memory-store.js';
-import { makeRemoteStore, serveThreadStore } from '../store/remote-store.js';
 import { findSearchMatches, searchThreadList } from '../store/thread-search.js';
+import { getTurnText } from '../turns.js';
 import type { ChatTurn, ThreadMeta, ThreadStore } from '../types.js';
+import { makeTextTurn } from './turn-helpers.js';
 
 const tempDirs: string[] = [];
 afterAll(async () => {
@@ -17,13 +18,12 @@ afterAll(async () => {
 });
 
 describe.each([
-    { name: 'MemoryThreadStore', create: async () => makeMemoryStore() },
+    { name: 'memory store', create: async () => makeMemoryStore() },
     {
-        name: 'IndexedDBThreadStore',
+        name: 'IndexedDB store',
         create: async () => makeIndexedDBStore(`test-db-${Date.now()}-${Math.random().toString(36).slice(2)}`),
     },
     { name: 'file store', create: async () => makeFileStore(await makeTempDir()) },
-    { name: 'remote store', create: async () => makeRemoteStore(makeLoopbackFetch(makeMemoryStore())) },
 ])('$name', ({ create }) => {
     it('sorts threads, paginates windows, searches history, truncates, and deletes', async () => {
         const store: ThreadStore = await create();
@@ -61,11 +61,11 @@ describe.each([
         expect(fullList.map(m => m.id)).toEqual(['t4', 't3', 't1', 't2']);
 
         const turns: ChatTurn[] = [
-            { id: 'u1', role: 'user', content: 'First message about widgets', createdAt: 1 },
-            { id: 'a1', role: 'assistant', content: 'Widgets are great!', createdAt: 2 },
-            { id: 'u2', role: 'user', content: 'Second message about gadgets', createdAt: 3 },
-            { id: 'a2', role: 'assistant', content: 'Gadgets reply', createdAt: 4 },
-            { id: 'u3', role: 'user', content: 'Third message about widgets again', createdAt: 5 },
+            makeTextTurn('user', 'First message about widgets', 'u1', 1),
+            makeTextTurn('assistant', 'Widgets are great!', 'a1', 2),
+            makeTextTurn('user', 'Second message about gadgets', 'u2', 3),
+            makeTextTurn('assistant', 'Gadgets reply', 'a2', 4),
+            makeTextTurn('user', 'Third message about widgets again', 'u3', 5),
         ];
         await store.saveTurns('t1', turns);
 
@@ -115,7 +115,7 @@ describe.each([
 
         const removed = await store.truncateFrom('t1', 'u2');
         expect(removed?.id).toBe('u2');
-        expect(removed?.content).toBe('Second message about gadgets');
+        expect(getTurnText(removed!)).toBe('Second message about gadgets');
 
         const remainingTurns = await store.loadAllTurns('t1');
         expect(remainingTurns.map(t => t.id)).toEqual(['u1', 'a1']);
@@ -134,111 +134,10 @@ describe.each([
     });
 });
 
-describe('makeFileStore', () => {
-    it('keeps threads in JSON files that a new store reads back', async () => {
-        const dir = await makeTempDir();
-        const first = makeFileStore(dir);
-        await first.saveThreadMeta(makeMeta('t1'));
-        await first.saveTurns('t1', [makeTurn('u1', 'Hello'), makeTurn('a1', 'Hi there')]);
-        await first.saveTurns('t1', [makeTurn('a1', 'Hi there, edited')]);
-        await first.saveAnnotations('t1', { blocks: { 'u1:b0': { highlight: 'yellow' } }, notes: [] });
-
-        const turnsFile = JSON.parse(await readFile(join(dir, 't1', 'turns.json'), 'utf8')) as ChatTurn[];
-        expect(turnsFile.map(turn => turn.content)).toEqual(['Hello', 'Hi there, edited']);
-
-        const second = makeFileStore(dir);
-        expect((await second.listThreads()).map(meta => [meta.id, meta.turnCount])).toEqual([['t1', 2]]);
-        expect((await second.loadAllTurns('t1')).map(turn => turn.id)).toEqual(['u1', 'a1']);
-        expect((await second.loadAnnotations('t1')).blocks).toEqual({ 'u1:b0': { highlight: 'yellow' } });
-        expect((await second.searchThreads('edited')).map(hit => hit.threadId)).toEqual(['t1']);
-
-        await second.deleteThread('t1');
-        expect(await makeFileStore(dir).listThreads()).toEqual([]);
-    });
-
-    it('keeps ids that differ only in case apart, even on case-insensitive file systems', async () => {
-        const dir = await makeTempDir();
-        const first = makeFileStore(dir);
-        await first.saveThreadMeta(makeMeta('t1'));
-        await first.saveTurns('t1', [makeTurn('u1', 'lower')]);
-        await first.saveThreadMeta(makeMeta('T1'));
-        await first.saveTurns('T1', [makeTurn('u1', 'upper')]);
-
-        const second = makeFileStore(dir);
-        expect((await second.listThreads()).map(meta => meta.id).sort()).toEqual(['T1', 't1']);
-        expect((await second.loadAllTurns('t1'))[0].content).toBe('lower');
-        expect((await second.loadAllTurns('T1'))[0].content).toBe('upper');
-    });
-
-    it('forgets a change it could not save, rejecting the call', async () => {
-        const dir = await makeTempDir();
-        const store = makeFileStore(dir);
-        await store.saveThreadMeta(makeMeta('t1'));
-        await writeFile(join(dir, 't2'), 'a file where the thread folder would go');
-
-        await expect(store.saveThreadMeta(makeMeta('t2'))).rejects.toThrow();
-        expect((await store.listThreads()).map(meta => meta.id)).toEqual(['t1']);
-    });
-
-    it('reloads from scratch after a failed load', async () => {
-        const dir = await makeTempDir();
-        const first = makeFileStore(dir);
-        await first.saveThreadMeta(makeMeta('a'));
-        await first.saveTurns('a', [makeTurn('u1', 'one'), makeTurn('u2', 'two')]);
-        await first.saveThreadMeta(makeMeta('b'));
-        const badMeta = join(dir, 'b', 'meta.json');
-        const goodMeta = await readFile(badMeta, 'utf8');
-        await writeFile(badMeta, '{ not JSON');
-
-        const second = makeFileStore(dir);
-        await expect(second.listThreads()).rejects.toThrow();
-        await writeFile(badMeta, goodMeta);
-        await writeFile(join(dir, 'a', 'turns.json'), JSON.stringify([makeTurn('u1', 'one')]));
-        expect((await second.loadAllTurns('a')).map(turn => turn.id)).toEqual(['u1']);
-    });
-
-    it('rejects thread ids that are not safe folder names', async () => {
-        const store = makeFileStore(await makeTempDir());
-        for (const id of ['..', '../t1', 'a/b', 'a\\b', '']) {
-            await expect(store.saveThreadMeta(makeMeta(id))).rejects.toThrow(/thread id/);
-        }
-    });
-});
-
-describe('serveThreadStore', () => {
-    it('rejects methods that are not ThreadStore methods', async () => {
-        const store = makeMemoryStore();
-        for (const method of ['constructor', 'toString', '__proto__', 'close']) {
-            await expect(serveThreadStore(store, { method, args: [] })).rejects.toThrow(/method/);
-        }
-        await expect(serveThreadStore(store, { method: 'listThreads', args: 'x' })).rejects.toThrow(/args/);
-    });
-
-    it('turns HTTP errors into rejections that carry the server message', async () => {
-        const store = makeRemoteStore({
-            url: 'http://server/store',
-            fetch: async () => new Response('no such thread', { status: 404 }),
-        });
-        await expect(store.listThreads()).rejects.toThrow(/404.*no such thread/);
-    });
-});
-
 async function makeTempDir(): Promise<string> {
     const dir = await mkdtemp(join(tmpdir(), 'arc-store-'));
     tempDirs.push(dir);
     return dir;
-}
-
-/** Makes remote store options whose `fetch` serves requests from `store` in-process, through JSON
- *  (as a real server would). */
-function makeLoopbackFetch(store: ThreadStore): { url: string; fetch: typeof fetch } {
-    return {
-        url: 'http://server/store',
-        fetch: async (_url, init) => {
-            const response = await serveThreadStore(store, JSON.parse(String(init?.body)));
-            return new Response(JSON.stringify(response), { headers: { 'Content-Type': 'application/json' } });
-        },
-    };
 }
 
 function makeMeta(id: string): ThreadMeta {
@@ -246,7 +145,7 @@ function makeMeta(id: string): ThreadMeta {
 }
 
 function makeTurn(id: string, content: string): ChatTurn {
-    return { id, role: id.startsWith('u') ? 'user' : 'assistant', content, createdAt: 1 };
+    return makeTextTurn(id.startsWith('u') ? 'user' : 'assistant', content, id, 1);
 }
 
 describe('searchThreadList', () => {
@@ -300,10 +199,10 @@ describe('searchThreadList', () => {
     }
 
     function user(content: string): ChatTurn {
-        return { id: content, role: 'user', content, createdAt: 0 };
+        return makeTextTurn('user', content);
     }
 
     function agent(content: string): ChatTurn {
-        return { id: content, role: 'assistant', content, createdAt: 0 };
+        return makeTextTurn('assistant', content);
     }
 });

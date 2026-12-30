@@ -13,11 +13,12 @@ export interface WorkGroup {
  *  reasoning blocks or tool calls. */
 const MAX_INTERLUDE_CHARS = 255;
 
-/** Finds the complete work groups among `parts`: runs of at least two reasoning blocks or tool
+/** Finds the complete work groups among the parts of `turn`: runs of at least two reasoning blocks or tool
  *  calls, including any one-line paragraph shorter than 255 characters between two of them. A
  *  group is complete once the turn stops `streaming`, or once the turn continues past it with
  *  something that can't join it. */
-export function findWorkGroups(turn: ChatTurn, parts: readonly TurnPart[], streaming: boolean): WorkGroup[] {
+export function findWorkGroups(turn: ChatTurn, streaming: boolean): WorkGroup[] {
+    const { parts } = turn;
     const groups: WorkGroup[] = [];
     let start = 0;
     while (start < parts.length) {
@@ -29,7 +30,7 @@ export function findWorkGroups(turn: ChatTurn, parts: readonly TurnPart[], strea
         while (end < parts.length) {
             if (isWork(parts[end])) {
                 end++;
-            } else if (isWork(parts[end + 1]) && isInterlude(turn, parts[end])) {
+            } else if (isWork(parts[end + 1]) && isInterlude(parts[end])) {
                 end += 2;
             } else {
                 break;
@@ -47,7 +48,7 @@ export function findWorkGroups(turn: ChatTurn, parts: readonly TurnPart[], strea
             return true;
         }
         // While streaming, a short last paragraph may still be an interlude
-        return end < parts.length && !(end === parts.length - 1 && isInterlude(turn, parts[end]));
+        return end < parts.length && !(end === parts.length - 1 && isInterlude(parts[end]));
     }
 
     function measure(start: number, end: number): number | undefined {
@@ -69,13 +70,10 @@ export function formatWorkDuration(ms: number): string {
 }
 
 function isWork(part: TurnPart | undefined): boolean {
-    return part?.kind === 'reasoning' || part?.kind === 'toolCalls';
+    return part?.kind === 'reasoning' || part?.kind === 'tool';
 }
 
-function isInterlude(turn: ChatTurn, part: TurnPart): boolean {
-    if (part.kind !== 'content') {
-        return false;
-    }
-    const text = turn.content.slice(part.start, part.end).trim();
-    return text.length < MAX_INTERLUDE_CHARS && !text.includes('\n');
+function isInterlude(part: TurnPart): boolean {
+    const text = part.kind === 'text' ? part.text.trim() : undefined;
+    return text !== undefined && text.length < MAX_INTERLUDE_CHARS && !text.includes('\n');
 }

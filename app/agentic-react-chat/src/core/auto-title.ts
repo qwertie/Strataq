@@ -1,33 +1,37 @@
-import type { ArcViewModel, ConversationHooks } from './ArcViewModel.js';
+import { getTurnText } from '../turns.js';
+import type { ConversationHooks, LocalEngine } from './LocalEngine.js';
+import { getRunSettings } from './run-settings.js';
 
 const AUTO_TITLE_SYSTEM_PROMPT =
     'Generate a concise 3-6 word title for this conversation. Output only the title without quotes.';
 
 /** Hooks that name a conversation after its first prompt, using the first harness that can
- *  generate text, while `ArcViewModel.autoTitleEnabled`. */
+ *  generate text, while `LocalEngine.autoTitleEnabled`. */
 export function makeAutoTitleHooks(): ConversationHooks {
     return {
-        onUserTurns(vm, threadId, added, earlier) {
+        onUserTurns(engine, threadId, added, earlier) {
             const first = added[0];
             const isFirstPrompt = !earlier.some(turn => turn.role === 'user') && !first.sender;
-            if (isFirstPrompt && vm.autoTitleEnabled && first.content.trim().length > 0) {
-                void generateTitle(vm, threadId, first.content);
+            const prompt = getTurnText(first);
+            if (isFirstPrompt && engine.autoTitleEnabled && prompt.trim().length > 0) {
+                void generateTitle(engine, threadId, prompt);
             }
         },
     };
 }
 
-async function generateTitle(vm: ArcViewModel, threadId: string, prompt: string): Promise<void> {
+async function generateTitle({ catalog, models }: LocalEngine, threadId: string, prompt: string): Promise<void> {
     try {
-        if (vm.catalog.getMeta(threadId)?.titleManual) {
+        const meta = catalog.getMeta(threadId);
+        if (meta?.titleManual) {
             return;
         }
-        const thread = vm.findThread(threadId);
-        const harness = [thread?.harness, ...vm.models.harnesses].find(item => item?.generateText);
+        const chosen = models.findHarness(getRunSettings(meta, models).harness);
+        const harness = [chosen, ...models.harnesses].find(item => item?.generateText);
         const raw = await harness?.generateText?.({ system: AUTO_TITLE_SYSTEM_PROMPT, prompt, maxTokens: 32 });
         const title = cleanGeneratedTitle(raw ?? '');
         if (title) {
-            await vm.catalog.update(threadId, meta => (meta.titleManual ? undefined : { title }));
+            await catalog.update(threadId, meta => (meta.titleManual ? undefined : { title }));
         }
     } catch {
         // Title failures are non-fatal and must never disrupt the conversation

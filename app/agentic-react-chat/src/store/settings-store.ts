@@ -8,7 +8,8 @@ export type WidenedSetting<T extends SettingValue> = T extends boolean ? boolean
 /** Where a `SettingsStore` keeps its values, e.g. `makeLocalSettingsStorage()`. */
 export interface SettingsStorage {
     load(): Record<string, unknown> | Promise<Record<string, unknown>>;
-    save(values: Readonly<Record<string, SettingValue>>): void | Promise<void>;
+    /** Saves all settings, of which `changedKey` changed. */
+    save(values: Readonly<Record<string, SettingValue>>, changedKey: string): void | Promise<void>;
 }
 
 /** Reactive key/value settings, saved in a `SettingsStorage`. Values load synchronously if the
@@ -18,6 +19,8 @@ export class SettingsStore {
     protected readonly state = makeReactiveState({
         values: {} as Readonly<Record<string, SettingValue>>,
     });
+    /** Called with each setting that is set here. */
+    onChange: ((key: string, value: SettingValue) => void) | undefined;
     private loading: Promise<void> | undefined;
     /** The latest asynchronous save, after which the next one starts, so that the last one wins. */
     private saving: Promise<void> | undefined;
@@ -36,6 +39,16 @@ export class SettingsStore {
         await this.loading;
     }
 
+    /** All settings that are set. */
+    get values(): Readonly<Record<string, SettingValue>> {
+        return this.state.values;
+    }
+
+    /** Takes over a setting that was changed and saved elsewhere. */
+    receive(key: string, value: SettingValue): void {
+        this.state.values = { ...this.state.values, [key]: value };
+    }
+
     /** Gets the setting `key`, or `fallback` if it is unset or has a different type. */
     get<T extends SettingValue>(key: string, fallback: T): WidenedSetting<T> {
         const value = this.state.values[key];
@@ -46,7 +59,8 @@ export class SettingsStore {
     set(key: string, value: SettingValue): void {
         const values = { ...this.state.values, [key]: value };
         this.state.values = values;
-        const save = this.saving ? this.saving.then(() => this.save(values)) : this.save(values);
+        this.onChange?.(key, value);
+        const save = this.saving ? this.saving.then(() => this.save(values, key)) : this.save(values, key);
         if (save) {
             this.saving = save;
             void save.then(() => {
@@ -59,9 +73,9 @@ export class SettingsStore {
 
     /** Saves `values` at once, returning a promise only if the storage saves asynchronously.
      *  Failures are ignored: settings still apply until the page is reloaded. */
-    private save(values: Readonly<Record<string, SettingValue>>): Promise<void> | undefined {
+    private save(values: Readonly<Record<string, SettingValue>>, key: string): Promise<void> | undefined {
         try {
-            const saved = this.storage.save(values);
+            const saved = this.storage.save(values, key);
             return saved instanceof Promise ? saved.catch(() => undefined) : undefined;
         } catch {
             return undefined;
@@ -80,22 +94,25 @@ export class SettingsStore {
     }
 }
 
-/** Keeps settings in `localStorage` under `key` (in memory only where there is no
- *  `localStorage`). */
-export function makeLocalSettingsStorage(key = 'arc.settings'): SettingsStorage {
-    if (typeof localStorage === 'undefined') {
+/** Keeps settings under `key` in `localStorage`, or in `sessionStorage` for a browser tab's own
+ *  settings (in memory only where there is no such storage). */
+export function makeLocalSettingsStorage(key = 'arc.settings', scope: 'local' | 'session' = 'local'): SettingsStorage {
+    const storage = scope === 'local'
+        ? typeof localStorage === 'undefined' ? undefined : localStorage
+        : typeof sessionStorage === 'undefined' ? undefined : sessionStorage;
+    if (!storage) {
         return makeMemorySettingsStorage();
     }
     return {
         load: () => {
             try {
-                const parsed: unknown = JSON.parse(localStorage.getItem(key) ?? '{}');
+                const parsed: unknown = JSON.parse(storage.getItem(key) ?? '{}');
                 return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? { ...parsed } : {};
             } catch {
                 return {};
             }
         },
-        save: values => localStorage.setItem(key, JSON.stringify(values)),
+        save: values => storage.setItem(key, JSON.stringify(values)),
     };
 }
 

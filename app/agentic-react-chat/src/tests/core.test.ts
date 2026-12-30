@@ -1,18 +1,24 @@
 import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { FollowupMode } from '../core/ActiveConversation.js';
+import type { FollowupMode } from '../core/ArcEngine.js';
 import { ArcViewModel, type ArcViewModelOptions } from '../core/ArcViewModel.js';
 import { makeFilePane, makeSearchPane } from '../core/panes.js';
 import { buildSystemPrompt, DEFAULT_CALLOUT_GUIDANCE } from '../core/system-prompt.js';
 import { ThreadViewModel } from '../core/ThreadViewModel.js';
-import { makeApiHarness } from '../harnesses/api-harness.js';
+import type { LocalEngine } from '../core/LocalEngine.js';
+import { TurnRunner } from '../core/TurnRunner.js';
+import { executeToolCall, makeApiHarness } from '../harnesses/api-harness.js';
+import {
+    estimateTokens, getToolResultBudget, limitToolResult, MAX_TOOL_RESULT_TOKENS,
+} from '../harnesses/tool-result-limit.js';
 import { makeAnthropicProvider } from '../providers/anthropic.js';
 import { makeOpenAIProvider } from '../providers/openai.js';
 import { readSseEvents } from '../providers/sse.js';
 import { makeIndexedDBStore } from '../store/indexeddb-store.js';
 import { makeMemoryStore } from '../store/memory-store.js';
 import { makeMemorySettingsStorage, SettingsStore } from '../store/settings-store.js';
+import { getToolCalls, getTurnText } from '../turns.js';
 import type {
     AgentHarness,
     AgentRunRequest,
@@ -27,8 +33,9 @@ import type {
     ToolDefinition,
     ToolPlugin,
     TurnMetrics,
-    WorkspaceAdapter,
+    WorkspaceTools,
 } from '../types.js';
+import { getQuestions, makeTextTurn, summarizeTurn } from './turn-helpers.js';
 
 afterEach(() => {
     localStorage.clear();
@@ -422,7 +429,7 @@ describe('model lists', () => {
 
 describe('buildSystemPrompt', () => {
     it('assembles default callout guidance, plugin fragments, native overrides, and user prompt', () => {
-        const fakeWorkspace = { mode: 'browser' } as WorkspaceAdapter;
+        const fakeWorkspace = { mode: 'browser' } as WorkspaceTools;
         const plugins: ToolPlugin[] = [
             { id: 'p1', tools: [], systemPromptFragment: 'Use search wisely.' },
             {
@@ -432,7 +439,7 @@ describe('buildSystemPrompt', () => {
             },
         ];
 
-        const defaultPrompt = buildSystemPrompt(undefined, plugins, fakeWorkspace);
+        const defaultPrompt = buildSystemPrompt(undefined, plugins, { workspace: fakeWorkspace });
         expect(defaultPrompt).toContain(DEFAULT_CALLOUT_GUIDANCE);
         expect(defaultPrompt).toContain('[!TIP]');
         expect(defaultPrompt).toContain('[!WARNING]');
@@ -443,7 +450,7 @@ describe('buildSystemPrompt', () => {
         expect(defaultPrompt).toContain('Use search wisely.');
         expect(defaultPrompt).toContain('Workspace mode: browser.');
 
-        const withUser = buildSystemPrompt({ user: 'Speak concisely.' }, plugins, fakeWorkspace);
+        const withUser = buildSystemPrompt({ user: 'Speak concisely.' }, plugins, { workspace: fakeWorkspace });
         expect(withUser.endsWith('\n\nSpeak concisely.')).toBe(true);
 
         const customString = buildSystemPrompt({ native: 'Custom native.', user: 'User part.' }, plugins);
@@ -530,10 +537,10 @@ describe('ArcViewModel', () => {
         ]);
 
         expect(thread.turns).toHaveLength(4);
-        expect(thread.turns[1].parts?.map(part => part.kind)).toEqual(['reasoning', 'toolCalls', 'content']);
-        expect(thread.turns[1].toolCalls?.[0].result?.text).toBe('5');
-        expect(thread.turns[1].content).toBe('The sum is 5.');
-        expect(thread.turns[3].content).toBe('Doubled is 10.');
+        expect(thread.turns[1].parts.map(part => part.kind)).toEqual(['reasoning', 'tool', 'text']);
+        expect(getToolCalls(thread.turns[1])[0].result?.text).toBe('5');
+        expect(getTurnText(thread.turns[1])).toBe('The sum is 5.');
+        expect(getTurnText(thread.turns[3])).toBe('Doubled is 10.');
         expect(thread.contextUsage).toEqual({ usedTokens: 107, maxTokens: 8192 });
         expect(thread.vm.catalog.threads[0].contextTokens).toBe(107);
     });
@@ -819,7 +826,7 @@ describe('ArcViewModel', () => {
             yield { kind: 'tool_call', id: 'c1', name: 'probe', arguments: {} };
             throw new Error('Connection reset');
         }], [makeToolPlugin('probe', async () => ({ ok: true, text: 'probed' }))]);
-        expect(thread.turns[1].toolCalls).toEqual([]);
+        expect(getToolCalls(thread.turns[1])).toEqual([]);
         expect(thread.turns[1].parts).toEqual([]);
 
         await thread.retry(thread.turns[1].id);
@@ -841,12 +848,13 @@ describe('ArcViewModel', () => {
         const thread = await startChat({ provider, autoTitle: false, plugins: [noop] });
         await thread.send('go');
         expect(calls).toHaveLength(rounds + 1);
-        expect(thread.turns.at(-1)?.content).toBe('Finished');
+        expect(getTurnText(thread.turns.at(-1)!)).toBe('Finished');
         expect(thread.turns.some(turn => turn.notice)).toBe(false);
     });
 
     it('Regression_2026_12_14 answers an async question answered while its tool runs', async () => {
         const gate = makeGate();
+        const store = makeMemoryStore();
         const { provider, calls } = makeScriptedProvider(async function* (_request, call) {
             if (call === 1) {
                 yield { kind: 'tool_call', id: 'c1', name: 'ask', arguments: {} };
@@ -858,17 +866,23 @@ describe('ArcViewModel', () => {
         let questionId = '';
         const ask = makeToolPlugin('ask', async (_args, ctx) => {
             questionId = (await ctx.askUser({ question: 'Where?', async: true })).id;
+            ctx.emitInlineHtml('<p>Still running</p>');
             await gate.promise;
             return { ok: true, text: 'asked' };
         });
-        const thread = await startChat({ provider, autoTitle: false, plugins: [ask] });
+        const thread = await startChat({ provider, store, autoTitle: false, plugins: [ask] });
         const run = thread.send('go');
         await vi.waitFor(() => expect(questionId).not.toBe(''));
+        const before = thread.turns[1].parts;
         await thread.answerQuestion(questionId, 'Staging');
+        expect(getQuestions({ ...thread.turns[1], parts: before })[0].status).toBe('pending');
+        expect(getQuestions(thread.turns[1])[0]).toMatchObject({ status: 'answered', answer: 'Staging' });
+        expect((await store.loadAllTurns(thread.id))[1].parts.at(-1)?.kind).toBe('inline-html');
         gate.open();
         await run;
         await vi.waitFor(() => expect(calls).toHaveLength(2));
         expect(calls[1].messages.at(-1)?.content).toContain('Staging');
+        expect(getQuestions(thread.turns[1])[0]).toMatchObject({ status: 'answered', answer: 'Staging' });
     });
 
     it('Regression_2026_12_15 lets every tool of a round finish before a Send soon message', async () => {
@@ -919,6 +933,8 @@ describe('ArcViewModel', () => {
                         yield { kind: 'content', text: 'Listed.' };
                         yield { kind: 'tool_end', id: 't1', result: { ok: true, text: 'a.ts' } };
                         yield { kind: 'step_end' };
+                        yield { kind: 'content', text: '' };
+                        yield { kind: 'reasoning', text: '' };
                         yield { kind: 'content', text: 'Done.' };
                         yield { kind: 'metrics', metrics: { promptTokens: 10, outputTokens: 5 } };
                         yield { kind: 'notice', text: 'Note' };
@@ -939,14 +955,14 @@ describe('ArcViewModel', () => {
         expect(sessions).toHaveLength(1);
         expect(sessions[0].tools.map(tool => tool.name)).toEqual(['probe']);
         expect(sessions[0].systemPrompt).toContain('Be brief.');
-        expect(requests[1].history.map(turn => turn.content)).toEqual(['List files', 'Listed.\n\nDone.', 'Again']);
-        expect(thread.turns[1]).toMatchObject({
-            content: 'Listed.\n\nDone.',
+        expect(requests[1].history.map(getTurnText)).toEqual(['List files', 'Listed.\n\nDone.', 'Again']);
+        expect(summarizeTurn(thread.turns[1])).toMatchObject({
+            text: 'Listed.\n\nDone.',
             reasoning: 'Hmm',
             notice: 'Note',
             toolCalls: [{ id: 't1', name: 'Bash', running: false, result: { text: 'a.ts' } }],
         });
-        expect(thread.turns[1].parts?.map(part => part.kind)).toEqual(['reasoning', 'toolCalls', 'content']);
+        expect(thread.turns[1].parts.map(part => part.kind)).toEqual(['reasoning', 'tool', 'text', 'text']);
         expect(thread.contextUsage.usedTokens).toBe(15);
         await vi.waitFor(() => expect(thread.vm.catalog.threads[0].title).toBe('Listing files'));
     });
@@ -995,7 +1011,7 @@ describe('ArcViewModel', () => {
                     // Wait a tick so the question record is stored on the turn.
                     await Promise.resolve();
                     const lastTurn = thread.turns[thread.turns.length - 1];
-                    const qId = lastTurn.questions?.[lastTurn.questions.length - 1]?.id;
+                    const qId = getQuestions(lastTurn).at(-1)?.id;
                     if (qId && timeoutMs > 100) {
                         questionCreated(qId);
                     }
@@ -1113,8 +1129,8 @@ describe('ArcViewModel', () => {
         const turnsBeforeAnswer = thread.turns.length;
         await thread.answerQuestion(askedIds[1], 'Ship to prod');
         expect(thread.turns.length).toBe(turnsBeforeAnswer + 2);
-        expect(thread.turns[thread.turns.length - 2].content).toContain('Ship to prod');
-        expect(thread.turns[thread.turns.length - 1].content).toBe('Follow-up processed idle answer.');
+        expect(getTurnText(thread.turns[thread.turns.length - 2])).toContain('Ship to prod');
+        expect(getTurnText(thread.turns[thread.turns.length - 1])).toBe('Follow-up processed idle answer.');
     });
 
     it('guards deleting a busy thread and supports panes, archive/search, and deletion', async () => {
@@ -1204,6 +1220,7 @@ describe('ArcViewModel', () => {
         expect(t1.hasEarlierTurns).toBe(false);
 
         const t2 = await t1.vm.newThread();
+        t2.setDraftText('Unsent');
         await t1.vm.catalog.setSettled(t2.id, true);
         expect(getThreadIds(t1.vm)).toEqual([t1.id, t2.id]);
     });
@@ -1270,7 +1287,6 @@ describe('ArcViewModel', () => {
         await a.send('a');
         const b = await a.vm.newThread();
         await b.send('b');
-        await a.vm.newThread();
 
         const loadGate = makeGate();
         const loadWindow = store.loadWindow.bind(store);
@@ -1379,7 +1395,7 @@ describe('conversation isolation', () => {
             workingFolder: '/current', createdAt: 0, updatedAt: 0, turnCount: 1,
         });
         await store.saveTurns('old', [{
-            id: 'prompt', createdAt: 0, role: 'user', content: 'Test', workingFolder: '/earlier',
+            ...makeTextTurn('user', 'Test', 'prompt'), workingFolder: '/earlier',
         }]);
         const vm = new ArcViewModel({
             provider: makeIdleProvider(), store, settingsStorage: makeMemorySettingsStorage(),
@@ -1435,7 +1451,7 @@ describe('conversation isolation', () => {
         expect(signals[0].aborted).toBe(false);
         await vm.select(first.id);
         expect(vm.active?.isBusy).toBe(true);
-        expect(vm.active?.turns.at(-1)?.content).toBe('waiting');
+        expect(getTurnText(vm.active!.turns.at(-1)!)).toBe('waiting');
         first.stop();
         await a;
     });
@@ -1452,11 +1468,11 @@ describe('conversation isolation', () => {
         const thread = await startChat({ provider, autoTitle: false });
         const vm = thread.vm;
         const run = thread.send('go');
-        await vi.waitFor(() => expect(thread.turns.at(-1)?.content).toBe('Partial'));
+        await vi.waitFor(() => expect(getTurnText(thread.turns.at(-1)!)).toBe('Partial'));
         const other = await vm.newThread();
 
         gates[0].open();
-        await vi.waitFor(() => expect(thread.turns.at(-1)?.content).toBe('Partial more'));
+        await vi.waitFor(() => expect(getTurnText(thread.turns.at(-1)!)).toBe('Partial more'));
         expect(vm.activeId).toBe(other.id);
         expect(other.turns).toEqual([]);
         expect(vm.getThreadStatus(thread.id)).toBe('working');
@@ -1476,12 +1492,12 @@ describe('conversation isolation', () => {
         });
         const thread = await startChat({ provider, autoTitle: false });
         const vm = thread.vm;
-        expect(vm.findConversation(thread.id)).toBeUndefined();
+        expect(vm.engine.getActivity(thread.id)).toBeUndefined();
         const run = thread.send('go');
-        expect(vm.findConversation(thread.id)?.isBusy).toBe(true);
+        expect(vm.engine.getActivity(thread.id)?.isBusy).toBe(true);
         gate.open();
         await run;
-        expect(vm.findConversation(thread.id)).toBeUndefined();
+        expect(vm.engine.getActivity(thread.id)).toBeUndefined();
         expect(summarizeTurns(thread.turns)).toEqual(['go', 'A:Done']);
     });
 });
@@ -1519,7 +1535,7 @@ describe('thread status', () => {
         const vm = thread.vm;
         const sent = thread.send('Go');
         await vi.waitFor(() => expect(vm.getThreadStatus(thread.id)).toBe('question'));
-        const question = thread.turns.at(-1)!.questions![0];
+        const question = getQuestions(thread.turns.at(-1)!)[0];
         await thread.answerQuestion(question.id, 'Yes');
         await sent;
         expect(vm.getThreadStatus(thread.id)).toBeUndefined();
@@ -1555,7 +1571,20 @@ describe('thread status', () => {
             catalog.update(thread.id, { snoozedUntil: 5 }),
             catalog.update(thread.id, meta => ({ title: `${meta.title}!` })),
         ]);
-        expect(catalog.threads[0]).toMatchObject({ unread: true, snoozedUntil: 5, title: 'New chat!' });
+        expect(catalog.getMeta(thread.id)).toMatchObject({ unread: true, snoozedUntil: 5, title: 'New chat!' });
+    });
+
+    it('Bug_2026_12_patchDeleted keeps a conversation deleted while a change to it is written', async () => {
+        const store = makeMemoryStore();
+        const thread = await startChat({ provider: makeReplyProvider(), store });
+        await thread.send('Hi');
+        const catalog = thread.vm.catalog;
+        const during = catalog.patch(thread.id, { title: 'During' });
+        const deleting = catalog.delete(thread.id);
+        const after = catalog.patch(thread.id, { title: 'After' });
+        await Promise.all([during, deleting, after]);
+        expect(catalog.getMeta(thread.id)).toBeUndefined();
+        expect(await store.getThreadMeta(thread.id)).toBeUndefined();
     });
 
     it('marks a thread read if its run finishes while it is being selected', async () => {
@@ -1661,7 +1690,7 @@ describe('thread metadata', () => {
             id: 't', title: 'T', createdAt: 0, updatedAt: 5, turnCount: 1, workingFolder: '/old',
         });
         let finishLookup: ((branch: string) => void) | undefined;
-        const workspace: WorkspaceAdapter = {
+        const workspace: WorkspaceTools = {
             mode: 'folder',
             getBranch: () => new Promise(resolve => { finishLookup = resolve; }),
             listFiles: async () => [], readFiles: async () => ({}), writeFiles: async () => ({}),
@@ -1681,7 +1710,7 @@ describe('thread metadata', () => {
         const store = makeMemoryStore();
         await store.saveThreadMeta({ id: 't', title: 'T', createdAt: 0, updatedAt: 5, turnCount: 1, workingFolder: '/w' });
         let branch: () => Promise<string | undefined> = async () => 'main';
-        const workspace: WorkspaceAdapter = {
+        const workspace: WorkspaceTools = {
             mode: 'folder',
             getBranch: folder => (folder === '/w' ? branch() : Promise.resolve(undefined)),
             listFiles: async () => [],
@@ -1710,7 +1739,7 @@ describe('thread metadata', () => {
                 : folder === '/w' && path === 'app/icon.svg' ? { content: '<svg/>', encoding: 'utf8' as const }
                     : { content: '', error: 'File not found' },
         ])));
-        const workspace: WorkspaceAdapter = {
+        const workspace: WorkspaceTools = {
             mode: 'folder', listFiles: async () => [], readFiles, writeFiles: async () => ({}),
         };
         const { catalog } = new ArcViewModel({
@@ -1826,22 +1855,65 @@ describe('navigation', () => {
 });
 
 describe('conversations kept across leaving them and restarts', () => {
-    it('saves a new conversation at once, and deletes it when left empty but not with an unsent prompt',
-        async () => {
+    it('lists a new chat once its prompt is started, unlists it if the prompt is cleared, and deletes '
+        + 'it when left empty', async () => {
         const first = await startChat({ provider: makeIdleProvider() });
         const vm = first.vm;
-        expect(vm.catalog.threads.map(meta => [meta.id, meta.title])).toEqual([[first.id, 'New chat']]);
+        expect(vm.catalog.getMeta(first.id)?.title).toBe('New chat');
+        expect(getThreadIds(vm)).toEqual([]);
+        first.setDraftText('u');
+        expect(getThreadIds(vm)).toEqual([first.id]);
+        first.setDraftText('');
+        expect(getThreadIds(vm)).toEqual([]);
+        expect(vm.active).toBe(first);
 
         const second = await vm.newThread();
-        await vi.waitFor(() => expect(getThreadIds(vm)).toEqual([second.id]));
+        await vi.waitFor(() => expect(vm.catalog.getMeta(first.id)).toBeUndefined());
         expect(vm.findThread(first.id)).toBeUndefined();
 
         second.setDraftText('unsent');
         const third = await vm.newThread();
-        expect(getThreadIds(vm).sort()).toEqual([second.id, third.id].sort());
+        expect(getThreadIds(vm)).toEqual([second.id]);
         await vm.select(second.id);
-        await vi.waitFor(() => expect(getThreadIds(vm)).toEqual([second.id]));
+        await vi.waitFor(() => expect(vm.catalog.getMeta(third.id)).toBeUndefined());
         expect(vm.catalog.getMeta(second.id)?.draftPreview).toBe('unsent');
+    });
+
+    it('lists a new chat while its first prompt runs', async () => {
+        const gate = makeGate();
+        const { provider } = makeScriptedProvider(async function* () {
+            await gate.promise;
+            yield* reply('Reply');
+        });
+        const thread = await startChat({ provider, autoTitle: false });
+        const run = thread.send('Hi');
+        expect(getThreadIds(thread.vm)).toEqual([thread.id]);
+        gate.open();
+        await run;
+        expect(getThreadIds(thread.vm)).toEqual([thread.id]);
+    });
+
+    it('forgets an empty chat that was selected when the app closed', async () => {
+        const options = makeRestartableOptions({ provider: makeSimpleProvider({}, () => 'Hi'), autoTitle: false });
+        const first = await startChat(options);
+        await first.send('Hi');
+        const empty = await first.vm.newThread();
+        const restarted = await restartChat(empty, options);
+        expect(restarted.id).toBe(first.id);
+        expect(await options.store!.getThreadMeta(empty.id)).toBeUndefined();
+    });
+
+    it('keeps an empty chat while an unlisted conversation shows, and deletes it on leaving that for '
+        + 'another chat', async () => {
+        const store = makeMemoryStore();
+        const first = await startChat({ provider: makeIdleProvider(), store });
+        const vm = first.vm;
+        first.setDraftText('first');
+        const empty = await vm.newThread();
+        await vm.openUnlisted({ id: 'page', title: 'Page', type: 'page' });
+        expect(vm.catalog.getMeta(empty.id)).toBeDefined();
+        await vm.select(first.id);
+        await vi.waitFor(async () => expect(await store.getThreadMeta(empty.id)).toBeUndefined());
     });
 
     it('keeps follow-ups and the unsent prompt across Stop and a restart, and resume() delivers them',
@@ -1880,6 +1952,48 @@ describe('conversations kept across leaving them and restarts', () => {
         expect(restarted.draftText).toBe('unsent');
     });
 
+    it('keeps most of a turn that was cut off by closing the app, and ends it when it resumes', async () => {
+        const store = makeMemoryStore();
+        const gate = makeGate();
+        const { provider } = makeScriptedProvider(async function* () {
+            yield { kind: 'content', text: 'Let me look.' };
+            yield { kind: 'tool_call', id: 'c1', name: 'look', arguments: {} };
+            yield { kind: 'done', finish: 'tool_calls', metrics: {} };
+        });
+        const look = makeToolPlugin('look', async () => {
+            await gate.promise;
+            return { ok: true, text: 'Seen' };
+        });
+        class EagerRunner extends TurnRunner {
+            protected override readonly saveDelayMs = 1;
+        }
+        const thread = await startChat({
+            provider, store, autoTitle: false, plugins: [look], make: { turnRunner: engine => new EagerRunner(engine) },
+        });
+        void thread.send('Go');
+        await vi.waitFor(async () => {
+            const [, turn] = await store.loadAllTurns(thread.id);
+            expect(turn && summarizeTurn(turn)).toMatchObject({ text: 'Let me look.', toolCalls: [{ running: true }] });
+        });
+
+        // As if the app was closed here and opened again
+        const { provider: next, calls } = makeScriptedProvider(async function* () {
+            yield { kind: 'content', text: 'Continuing.' };
+            yield { kind: 'done', finish: 'stop', metrics: {} };
+        });
+        const restarted = await startChat({ provider: next, store, autoTitle: false });
+        expect(restarted.isResumable).toBe(true);
+        await restarted.resume();
+        expect(calls[0].messages.map(message => message.content))
+            .toEqual([expect.any(String), 'Go', 'Let me look.', 'Ended without a result.']);
+        expect(summarizeTurn(restarted.turns[1])).toMatchObject({
+            completedAt: expect.any(Number), toolCalls: [{ running: false }],
+        });
+        expect(getTurnText(restarted.turns[2])).toBe('Continuing.');
+        await thread.vm.dispose();
+        gate.open();
+    });
+
     it('continues a run that was cut off by closing the app', async () => {
         const { provider, calls } = makeScriptedProvider(async function* ({ signal }, call) {
             if (call === 1) {
@@ -1892,7 +2006,7 @@ describe('conversations kept across leaving them and restarts', () => {
         const options = makeRestartableOptions({ provider, autoTitle: false });
         const closed = await startChat(options);
         const run = closed.send('go');
-        await vi.waitFor(() => expect(closed.turns.at(-1)?.content).toBe('Cut'));
+        await vi.waitFor(() => expect(getTurnText(closed.turns.at(-1)!)).toBe('Cut'));
 
         const restarted = await restartChat(closed, options);
         expect(restarted.id).toBe(closed.id);
@@ -2018,6 +2132,117 @@ describe('switching harnesses', () => {
     });
 });
 
+describe('tool results that would fill the context window', () => {
+    const lines = (count: number) => Array.from({ length: count }, (_, i) => `line ${i}`).join('\n');
+
+    it('leaves results within the budget alone', () => {
+        const result = { ok: true, text: 'short' };
+        expect(limitToolResult(result, { maxTokens: 100 })).toBe(result);
+    });
+
+    it('keeps the start and end of a long text and says what it left out', () => {
+        const text = lines(10_000);
+        const limited = limitToolResult({ ok: true, text }, { maxTokens: 500 });
+        expect(limited.truncated).toBe(true);
+        expect(estimateTokens(limited.text)).toBeLessThanOrEqual(500);
+        expect(limited.text).toMatch(/^line 0\nline 1\n/);
+        expect(limited.text).toMatch(/\nline 9999$/);
+        expect(limited.text).toMatch(/\n\[\d+ of \d+ characters omitted here to keep your context window from filling/);
+    });
+
+    it('keeps the first pictures that fit in half the budget', () => {
+        const pictures = Array.from({ length: 5 }, (_, i) => ({ url: `data:image/png;base64,${i}` }));
+        const limited = limitToolResult({ ok: true, text: 'Screenshots', pictures }, { maxTokens: 4000 });
+        expect(limited.pictures).toEqual([pictures[0]]);
+        expect(limited.text).toMatch(/^Screenshots\n\[4 pictures omitted here/);
+    });
+
+    it('Bug_2026_12_toolNotice fits omission notices inside small and exhausted budgets', () => {
+        for (const maxTokens of [0, 1, 10, 50, 100]) {
+            const limited = limitToolResult({ ok: true, text: 'x'.repeat(1000) }, { maxTokens });
+            expect(limited.truncated).toBe(true);
+            expect(estimateTokens(limited.text)).toBeLessThanOrEqual(maxTokens);
+        }
+    });
+
+    it('Bug_2026_12_pictureNotice counts the notice when only pictures need omitting', () => {
+        const limited = limitToolResult({
+            ok: true, text: 'x'.repeat(4800), pictures: [{ url: 'https://example.test/image.png' }],
+        }, { maxTokens: 1600 });
+        expect(limited.truncated).toBe(true);
+        expect(limited.pictures).toBeUndefined();
+        expect(estimateTokens(limited.text)).toBeLessThanOrEqual(1600);
+        expect(limited.text).toContain('1 picture');
+    });
+
+    it('Bug_2026_12_responseReserve keeps room for the response, up to half the window', () => {
+        expect(getToolResultBudget(8000, 4500, 3000)).toEqual({ maxTokens: 500 });
+        expect(getToolResultBudget(8000, 1000, 8000)).toEqual({ maxTokens: 1000 });
+    });
+
+    it('budgets 25K tokens or an eighth of the context window per result, or a share of what is left', () => {
+        expect(getToolResultBudget(undefined, 0, undefined)).toEqual({ maxTokens: MAX_TOOL_RESULT_TOKENS });
+        expect(getToolResultBudget(1_000_000, 10_000, 4000)).toEqual({ maxTokens: MAX_TOOL_RESULT_TOKENS });
+        expect(getToolResultBudget(100_000, 10_000, 4000)).toEqual({ maxTokens: 12_500 });
+        expect(getToolResultBudget(100_000, 80_000, 4000, 2)).toEqual({ maxTokens: 8000 });
+        expect(getToolResultBudget(100_000, 99_000, 4000)).toEqual({ maxTokens: 0 });
+    });
+
+    it('limits every tool result even when the context window is unknown', async () => {
+        const plugin = makeToolPlugin('dump', async () => ({ ok: true, text: 'x'.repeat(1_000_000) }));
+        const ctx = {} as Parameters<ToolDefinition['execute']>[1];
+        const result = await executeToolCall(plugin.tools[0], { name: 'dump', arguments: {} }, ctx);
+        expect(result.truncated).toBe(true);
+        expect(estimateTokens(result.text)).toBeLessThanOrEqual(MAX_TOOL_RESULT_TOKENS);
+    });
+
+    it('Bug_2026_12_unknownTool limits missing-tool errors too', async () => {
+        const ctx = {} as Parameters<ToolDefinition['execute']>[1];
+        const result = await executeToolCall(undefined, { name: 'missing'.repeat(100), arguments: {} }, ctx,
+            { maxTokens: 10 });
+        expect(result.ok).toBe(false);
+        expect(result.truncated).toBe(true);
+        expect(estimateTokens(result.text)).toBeLessThanOrEqual(10);
+    });
+
+    it('shows the model a result that fits its context window, as the transcript shows it', async () => {
+        const { provider, calls } = makeToolCallingProvider(['t1'], {});
+        const thread = await startChat({
+            provider: { ...provider, getCapabilities: () => ({ maxContext: 8000 }) },
+            autoTitle: false,
+            plugins: [makeToolPlugin('dump', async () => ({ ok: true, text: lines(100_000) }))],
+        });
+        await thread.send('Go');
+        const sent = calls[1].messages.find(message => message.role === 'tool')!;
+        expect(estimateTokens(sent.content)).toBeLessThanOrEqual(1000);
+        expect(getToolCalls(thread.turns[1])[0].result).toMatchObject({ truncated: true, text: sent.content });
+    });
+
+    it('shares what is left of a nearly full context window among the results', async () => {
+        const { provider, calls } = makeToolCallingProvider(['t1', 't2'], { promptTokens: 3000, outputTokens: 0 });
+        const thread = await startChat({
+            provider: { ...provider, getCapabilities: () => ({ maxContext: 8000 }) },
+            autoTitle: false,
+            plugins: [makeToolPlugin('dump', async () => ({ ok: true, text: lines(100_000) }))],
+        });
+        await thread.send('Go');
+        // Then the conversation is compacted
+        const sent = calls[1].messages.filter(message => message.role === 'tool').map(message => message.content);
+        expect(estimateTokens(sent[0]) + estimateTokens(sent[1])).toBeLessThanOrEqual(1000);
+    });
+
+    /** A provider that first calls the tool `dump` once per id in `ids`, reporting `metrics`, then
+     *  replies 'Done'. */
+    function makeToolCallingProvider(ids: string[], metrics: TurnMetrics) {
+        return makeScriptedProvider((_request, call) => (call > 1 ? reply('Done') : (async function* () {
+            for (const id of ids) {
+                yield { kind: 'tool_call', id, name: 'dump', arguments: {} } satisfies InferenceEvent;
+            }
+            yield { kind: 'done', metrics, finish: 'tool_calls' } satisfies InferenceEvent;
+        })()));
+    }
+});
+
 describe('subagents', () => {
     it('runs a spawned subagent in a fresh session, in a conversation of its own', async () => {
         const { provider, calls } = makeSpawningProvider(() => reply('Report'));
@@ -2028,15 +2253,15 @@ describe('subagents', () => {
         expect(calls[1].tools).toBeUndefined();
         expect(calls[1].messages.map(message => message.role)).toEqual(['system', 'user']);
         expect(calls[1].messages[1].content).toBe('Find x');
-        expect(thread.turns[1]).toMatchObject({
-            content: 'Final',
+        expect(summarizeTurn(thread.turns[1])).toMatchObject({
+            text: 'Final',
             toolCalls: [{
                 id: 's1', result: { ok: true, text: 'Report' },
                 agent: { id: 's1', name: 'helper', status: 'done' },
             }],
         });
         const parentId = thread.id;
-        const { threadId } = thread.turns[1].toolCalls![0].agent!;
+        const { threadId } = getToolCalls(thread.turns[1])[0].agent!;
         expect(getThreadIds(thread.vm)).toEqual([parentId]);
         expect(thread.subagents).toMatchObject([
             { id: threadId, title: 'helper', parentId, agent: { id: 's1', status: 'done' } },
@@ -2056,7 +2281,7 @@ describe('subagents', () => {
         await thread.send('steer');
         gate.open();
         await run;
-        expect(thread.turns[1].toolCalls?.[0]).toMatchObject({ result: { ok: true }, agent: { status: 'done' } });
+        expect(getToolCalls(thread.turns[1])[0]).toMatchObject({ result: { ok: true }, agent: { status: 'done' } });
         expect(summarizeTurns(thread.turns).slice(2)).toEqual(['steer', 'A:Final']);
 
         const stopped = makeSpawningProvider(async function* ({ signal }) {
@@ -2068,7 +2293,7 @@ describe('subagents', () => {
         await vi.waitFor(() => expect(thread2.runningSubagents).toBe(1));
         thread2.stop();
         await run2;
-        expect(thread2.turns[1].toolCalls?.[0]).toMatchObject({
+        expect(getToolCalls(thread2.turns[1])[0]).toMatchObject({
             result: { ok: false, text: 'The subagent stopped: the user stopped the agent. Its partial report: (none)' },
             agent: { status: 'stopped' },
         });
@@ -2085,7 +2310,7 @@ describe('subagents', () => {
         await thread.send('steer');
         thread.stop();
         await run;
-        expect(thread.turns[1].toolCalls?.[0].agent?.status).toBe('stopped');
+        expect(getToolCalls(thread.turns[1])[0].agent?.status).toBe('stopped');
         expect(thread.followups.map(followup => followup.text)).toEqual(['steer']);
         expect(thread.turns).toHaveLength(2);
     });
@@ -2109,9 +2334,9 @@ describe('subagents', () => {
             autoTitle: false, followupMode: 'now', plugins: [ask],
         });
         const run = thread.send('go');
-        await vi.waitFor(() => expect(thread.turns.at(-1)?.questions).toHaveLength(1));
+        await vi.waitFor(() => expect(getQuestions(thread.turns.at(-1)!)).toHaveLength(1));
         await thread.send('steer');
-        expect(thread.turns[1].questions?.[0].status).toBe('pending');
+        expect(getQuestions(thread.turns[1])[0].status).toBe('pending');
         thread.stopAgent('s1');
         await run;
         expect(records.map(record => record.status)).toEqual(['cancelled']);
@@ -2133,14 +2358,14 @@ describe('subagents', () => {
         const store = makeMemoryStore();
         const thread = await startChat({ harnesses: [harness], store, autoTitle: false });
         await thread.send('go');
-        const { threadId } = thread.turns[1].toolCalls![0].agent!;
+        const { threadId } = getToolCalls(thread.turns[1])[0].agent!;
         const subagent = await loadSubagent(thread.vm, threadId);
-        expect(subagent.turns[0].toolCalls).toMatchObject([
+        expect(getToolCalls(subagent.turns[0])).toMatchObject([
             { id: 'c1', running: false, result: { ok: false, text: 'Ended without a result.' } },
         ]);
 
         const reloaded = await restartChat(thread, { harnesses: [harness], store, autoTitle: false });
-        expect(reloaded.turns[1].toolCalls?.[0].agent).toMatchObject({ id: 't1', status: 'stopped' });
+        expect(getToolCalls(reloaded.turns[1])[0].agent).toMatchObject({ id: 't1', status: 'stopped' });
         expect(reloaded.vm.catalog.getMeta(threadId)?.agent?.status).toBe('stopped');
     });
 
@@ -2152,14 +2377,14 @@ describe('subagents', () => {
         });
         const thread = await startSubagentChat(provider);
         const run = thread.send('go');
-        await vi.waitFor(() => expect(thread.turns.at(-1)?.toolCalls?.[0]?.agent).toBeDefined());
-        const { threadId } = thread.turns.at(-1)!.toolCalls![0].agent!;
+        await vi.waitFor(() => expect(getToolCalls(thread.turns.at(-1)!)[0]?.agent).toBeDefined());
+        const { threadId } = getToolCalls(thread.turns.at(-1)!)[0].agent!;
         const subagent = await loadSubagent(thread.vm, threadId);
-        await vi.waitFor(() => expect(subagent.turns.at(-1)?.content).toBe('Half'));
+        await vi.waitFor(() => expect(getTurnText(subagent.turns.at(-1)!)).toBe('Half'));
         thread.stopAgent('s1');
         await run;
-        expect(thread.turns[1]).toMatchObject({
-            content: 'Final',
+        expect(summarizeTurn(thread.turns[1])).toMatchObject({
+            text: 'Final',
             toolCalls: [{
                 result: { text: 'The subagent stopped: the user stopped this subagent. Its partial report: Half' },
             }],
@@ -2187,12 +2412,29 @@ describe('subagents', () => {
 });
 
 describe('subagents in the background and turns the agent starts on its own', () => {
+    it('Regression_2026_12_subagentSteps separates responses despite empty stream events', async () => {
+        const { thread, session } = await startBackgroundChat();
+        await thread.send('go');
+        const { threadId } = getToolCalls(thread.turns[1])[0].agent!;
+        const onEvent = session.options!.onEvent!;
+        onEvent({ kind: 'content', text: 'First', agentId: 'b1' });
+        onEvent({ kind: 'step_end', agentId: 'b1' });
+        onEvent({ kind: 'content', text: '', agentId: 'b1' });
+        onEvent({ kind: 'reasoning', text: '', agentId: 'b1' });
+        onEvent({ kind: 'content', text: 'Second', agentId: 'b1' });
+        onEvent({ kind: 'agent_end', status: 'done', agentId: 'b1' });
+        await vi.waitFor(async () => {
+            expect(await summarizeSubagent(thread.vm, threadId))
+                .toEqual(['Favorite color?', 'A:First\n\nSecond']);
+        });
+    });
+
     it('Bug_2026_12_agentWake shows a turn the agent started on its own after the notice that woke it', async () => {
         const { thread, session } = await startBackgroundChat();
         const vm = thread.vm;
         await thread.send('go');
-        const { threadId } = thread.turns[1].toolCalls![0].agent!;
-        expect(thread.turns[1].toolCalls![0].agent).toMatchObject({ status: 'running', background: true });
+        const { threadId } = getToolCalls(thread.turns[1])[0].agent!;
+        expect(getToolCalls(thread.turns[1])[0].agent).toMatchObject({ status: 'running', background: true });
         expect(vm.getThreadStatus(threadId)).toBe('working');
 
         session.options!.onEvent!({ kind: 'content', text: 'Blue', agentId: 'b1' });
@@ -2218,7 +2460,7 @@ describe('subagents in the background and turns the agent starts on its own', ()
         ]);
         expect(thread.turns[2].sender).toBe('harness');
         expect(turnIds).toEqual([[thread.turns[2].id, thread.turns[3].id]]);
-        await vi.waitFor(() => expect(thread.turns[1].toolCalls![0].agent?.status).toBe('done'));
+        await vi.waitFor(() => expect(getToolCalls(thread.turns[1])[0].agent?.status).toBe('done'));
         expect(await summarizeSubagent(vm, threadId)).toEqual(['Favorite color?', 'A:Blue']);
         expect(vm.catalog.getMeta(threadId)).toMatchObject({ agent: { status: 'done' }, preview: 'Blue' });
     });
@@ -2239,8 +2481,8 @@ describe('subagents in the background and turns the agent starts on its own', ()
         });
         await vi.waitFor(() => expect(thread.isBusy).toBe(false));
 
-        const first = thread.turns[1].toolCalls![0].agent!;
-        expect(thread.turns[2].toolCalls![0].agent).toMatchObject({ threadId: first.threadId, status: 'done' });
+        const first = getToolCalls(thread.turns[1])[0].agent!;
+        expect(getToolCalls(thread.turns[2])[0].agent).toMatchObject({ threadId: first.threadId, status: 'done' });
         expect(thread.subagents).toHaveLength(1);
         expect(await summarizeSubagent(thread.vm, first.threadId)).toEqual([
             'Favorite color?', 'A:', 'And why?', 'A:Asked why',
@@ -2258,8 +2500,8 @@ describe('subagents in the background and turns the agent starts on its own', ()
         await thread.send('go');
         await vm.deleteThread(thread.id);
         expect(vm.catalog.getSubagents(thread.id)).toEqual([]);
-        // Only the new conversation that took the deleted one's place is left
-        expect((await store.listThreads()).map(meta => meta.id)).toEqual([vm.activeId]);
+        // The new conversation that took the deleted one's place is empty, so it isn't stored
+        expect(await store.listThreads()).toEqual([]);
     });
 
     it('Bug_2026_12_lateChildStatus persists a completion during the parent\'s final metadata write', async () => {
@@ -2276,23 +2518,22 @@ describe('subagents in the background and turns the agent starts on its own', ()
         };
         await thread.send('go');
         await thread.vm.catalog.settleWrites();
-        expect((await store.loadAllTurns(thread.id))[1].toolCalls![0].agent?.status).toBe('done');
+        expect(getToolCalls((await store.loadAllTurns(thread.id))[1])[0].agent?.status).toBe('done');
     });
 
-    it('Bug_2026_12_reloadedChildTranscript records a running subagent\'s events after reloading', async () => {
+    it('marks a subagent that ran when the app was closed as stopped', async () => {
         const store = makeMemoryStore();
         const first = await startBackgroundChat(store);
         await first.thread.send('go');
-        const parentId = first.thread.id;
-        const { threadId } = first.thread.turns[1].toolCalls![0].agent!;
+        const { id } = first.thread;
+        const { threadId } = getToolCalls(first.thread.turns[1])[0].agent!;
         await first.thread.vm.catalog.settleWrites();
-        const second = await startBackgroundChat(store, false);
-        await second.thread.vm.select(parentId);
-        // Open the replacement browser's session without starting the same subagent again.
-        await second.thread.vm.active!.send('back');
-        second.session.options!.onEvent!({ kind: 'content', text: 'Blue', agentId: 'b1' });
-        second.session.options!.onEvent!({ kind: 'agent_end', status: 'done', agentId: 'b1' });
-        expect(await summarizeSubagent(second.thread.vm, threadId)).toEqual(['Favorite color?', 'A:Blue']);
+        const { thread } = await startBackgroundChat(store, false);
+        const { catalog } = thread.vm;
+        await vi.waitFor(() => expect(catalog.getMeta(threadId)?.agent?.status).toBe('stopped'));
+        await catalog.settleWrites();
+        expect(getToolCalls((await store.loadAllTurns(id))[1])[0].agent?.status).toBe('stopped');
+        expect((await store.loadAllTurns(threadId)).at(-1)?.completedAt).toEqual(expect.any(Number));
     });
 
     /** Starts a chat whose harness's first run starts the background subagent 'b1' and whose later
@@ -2323,6 +2564,49 @@ describe('subagents in the background and turns the agent starts on its own', ()
         const thread = await startChat({ harnesses: [harness], store, autoTitle: false });
         return { thread, session };
     }
+});
+
+it('Bug_2026_12_strictModeDisposal keeps owned harnesses alive when initialization immediately resumes', async () => {
+    const dispose = vi.fn();
+    const harness: AgentHarness = {
+        ...makeApiHarness({ id: 'p', async *streamChat() {} }), dispose,
+    };
+    const vm = new ArcViewModel({ harnesses: [harness], store: makeMemoryStore(), autoTitle: false });
+    const first = vm.init();
+    const disposing = vm.dispose();
+    await vm.init();
+    await Promise.all([first, disposing]);
+    expect(dispose).not.toHaveBeenCalled();
+    await vm.dispose();
+    expect(dispose).toHaveBeenCalledOnce();
+});
+
+it('Bug_2026_12_disposedInitialization does not select a conversation after the view is disposed', async () => {
+    const gate = makeGate();
+    const vm = new ArcViewModel({
+        provider: { id: 'p', async *streamChat() {}, listModels: async () => { await gate.promise; return []; } },
+        store: makeMemoryStore(), autoTitle: false,
+    });
+    const initializing = vm.init();
+    await vm.dispose();
+    gate.open();
+    await initializing;
+    expect(vm.activeId).toBeUndefined();
+});
+
+it('Bug_2026_12_strictModeEvents still shows replies after dispose and init, as React\'s StrictMode does', async () => {
+    const provider: InferenceProvider = {
+        id: 'p',
+        async *streamChat() {
+            yield { kind: 'content', text: 'Hello' };
+        },
+    };
+    const vm = new ArcViewModel({ provider, store: makeMemoryStore(), autoTitle: false });
+    void vm.init();
+    void vm.dispose();
+    await vm.init();
+    await vm.active!.send('Hi');
+    expect(vm.active!.turns.map(getTurnText)).toEqual(['Hi', 'Hello']);
 });
 
 describe('settings of runs the user didn\'t start from the picker', () => {
@@ -2421,7 +2705,7 @@ describe('follow-ups sent while the agent works', () => {
             })],
         });
         const run = thread.send('go');
-        await vi.waitFor(() => expect(thread.turns.at(-1)?.toolCalls?.[0]?.running).toBe(true));
+        await vi.waitFor(() => expect(getToolCalls(thread.turns.at(-1)!)[0]?.running).toBe(true));
         await thread.send('steer');
         thread.setFollowupSoon(thread.followups[0].id, true);
         expect(thread.followups[0].soon).toBe(true);
@@ -2492,11 +2776,11 @@ describe('follow-ups sent while the agent works', () => {
             plugins: [makeToolPlugin('probe', async () => ({ ok: true, text: 'probed' }))],
         });
         const run = thread.send('go');
-        await vi.waitFor(() => expect(thread.turns.at(-1)?.toolCalls).toHaveLength(1));
+        await vi.waitFor(() => expect(getToolCalls(thread.turns.at(-1)!)).toHaveLength(1));
         thread.stop();
         await run;
         const notRun = 'Not run: the user stopped the agent.';
-        expect(thread.turns[1].toolCalls).toMatchObject([{ id: 'c1', running: false, result: { text: notRun } }]);
+        expect(getToolCalls(thread.turns[1])).toMatchObject([{ id: 'c1', running: false, result: { text: notRun } }]);
 
         await thread.send('next');
         expect(calls[1].messages.slice(-3)).toMatchObject([
@@ -2524,7 +2808,7 @@ describe('follow-ups sent while the agent works', () => {
             })],
         });
         const run = thread.send('go');
-        await vi.waitFor(() => expect(thread.turns.at(-1)?.toolCalls?.[0]?.running).toBe(true));
+        await vi.waitFor(() => expect(getToolCalls(thread.turns.at(-1)!)[0]?.running).toBe(true));
         await thread.send('do this instead');
         await run;
 
@@ -2559,7 +2843,7 @@ describe('follow-ups sent while the agent works', () => {
 
         thread.setDraftText('draft');
         thread.setDraftPictures([{ url: 'data:image/png;base64,BBBB' }]);
-        thread.editFollowup(thread.followups[0].id);
+        await thread.editFollowup(thread.followups[0].id);
         expect(thread.draftText).toBe('two\n\ndraft');
         expect(thread.draftPictures.map(pic => pic.url)).toEqual([
             'data:image/png;base64,AAAA', 'data:image/png;base64,BBBB',
@@ -2591,7 +2875,7 @@ describe('follow-ups sent while the agent works', () => {
             plugins: [makeToolPlugin('noop', async () => ({ ok: true, text: 'ok' }))],
         });
         const run = thread.send('go');
-        await vi.waitFor(() => expect(thread.turns.at(-1)?.content).toBe('Partial'));
+        await vi.waitFor(() => expect(getTurnText(thread.turns.at(-1)!)).toBe('Partial'));
         await thread.send('steer');
         await run;
         expect(calls[2].messages.slice(-2)).toEqual([
@@ -2615,7 +2899,7 @@ describe('follow-ups sent while the agent works', () => {
         gate.open();
         await run;
         expect(calls[1]).toMatchObject({ effort: 'high', temperature: 0.8 });
-        expect(thread.turns[2]).toMatchObject({ content: 'two', effort: 'high' });
+        expect(summarizeTurn(thread.turns[2])).toMatchObject({ text: 'two', effort: 'high' });
     });
 
     it('ignores Interrupt for a follow-up that is no longer queued', async () => {
@@ -2645,7 +2929,7 @@ describe('writes that race with each other', () => {
             await gate.promise;
             return save(meta);
         };
-        const conversation = thread.vm.getConversation(thread.id);
+        const conversation = (thread.vm.engine as LocalEngine).getConversation(thread.id);
         conversation.queueFollowup('f1', undefined, {}, 'queue');
         await thread.vm.catalog.refresh();
         conversation.queueFollowup('f2', undefined, {}, 'queue');
@@ -2684,7 +2968,7 @@ describe('writes that race with each other', () => {
     it('Regression_2026_12_I keeps a follow-up queued if saving it as a turn fails', async () => {
         const store = makeMemoryStore();
         const thread = await startChat({ provider: makeIdleProvider(), store });
-        thread.vm.getConversation(thread.id).queueFollowup('later', undefined, thread.captureRunSettings(), 'queue');
+        (thread.vm.engine as LocalEngine).getConversation(thread.id).queueFollowup('later', undefined, thread.captureRunSettings(), 'queue');
         store.saveTurns = async () => {
             throw new Error('disk full');
         };
@@ -2724,7 +3008,7 @@ describe('writes that race with each other', () => {
             }
             return loadWindow(id, options);
         };
-        const view = new ThreadViewModel(thread.vm, thread.id);
+        const view = new ThreadViewModel(thread.vm, 'stored');
         await expect(view.load()).rejects.toThrow('offline');
         isOffline = false;
         await view.load();
@@ -2882,5 +3166,5 @@ async function summarizeSubagent(vm: ArcViewModel, threadId: string): Promise<st
 }
 
 function summarizeTurns(turns: readonly ChatTurn[]): string[] {
-    return turns.map(turn => (turn.role === 'user' ? turn.content : `A:${turn.content}`));
+    return turns.map(turn => (turn.role === 'user' ? getTurnText(turn) : `A:${getTurnText(turn)}`));
 }

@@ -1,4 +1,4 @@
-import type { WorkspaceAdapter } from '../types.js';
+import type { WorkspaceTools } from '../types.js';
 
 /** Where projects usually keep their favicons, most likely first. */
 export const FOLDER_ICON_CANDIDATES: readonly string[] = [
@@ -9,7 +9,7 @@ export const FOLDER_ICON_CANDIDATES: readonly string[] = [
 ];
 
 /** Finds a working folder's favicon and returns its data URL, or `undefined` if none is found. */
-export async function findFolderIconUrl(workspace: WorkspaceAdapter, folder: string): Promise<string | undefined> {
+export async function findFolderIconUrl(workspace: WorkspaceTools, folder: string): Promise<string | undefined> {
     const files = await workspace.readFiles(FOLDER_ICON_CANDIDATES, folder);
     for (const path of FOLDER_ICON_CANDIDATES) {
         const file = files[path];

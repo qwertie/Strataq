@@ -1,3 +1,6 @@
+import type {} from '@loyc/hydral-html';
+import { getNodeText } from '@loyc/hydral/impl';
+import { c, e, m } from '@loyc/hydral/react';
 import React, { useEffect, useId, useState, type ReactNode } from 'react';
 
 import { cx } from '../styles.js';
@@ -28,19 +31,24 @@ export interface SettingRowProps extends SettingRowBaseProps {
  *  `Setting*` components below use it; use it directly for rows with several controls. */
 export function SettingRow(p: SettingRowProps) {
     return (
-        <div className={cx('arc-setting', p.className)}>
+        <c.Div className={cx('arc-setting', p.className)}>
             {(p.label || p.description || p.info || p.hint) && (
-                <div className="arc-setting-text">
-                    <span className="arc-setting-label">
-                        {p.label && <label htmlFor={p.controlId}>{p.label}</label>}
+                <c.Div className="arc-setting-text">
+                    <c.Div className="arc-setting-label">
+                        {p.label && (
+                            // A click on an HTML label works its control
+                            <c.Html fallback={<m.Span>{p.label}</m.Span>}>
+                                <label htmlFor={p.controlId}>{p.label}</label>
+                            </c.Html>
+                        )}
                         {p.info && <InfoTip>{p.info}</InfoTip>}
-                    </span>
-                    {p.description && <span className="arc-setting-description">{p.description}</span>}
-                    {p.hint && <span className="arc-setting-hint">{p.hint}</span>}
-                </div>
+                    </c.Div>
+                    {p.description && <m.Span className="arc-setting-description">{p.description}</m.Span>}
+                    {p.hint && <m.Span className="arc-setting-hint">{p.hint}</m.Span>}
+                </c.Div>
             )}
-            <div className="arc-setting-controls">{p.children}</div>
-        </div>
+            <c.Div className="arc-setting-controls">{p.children}</c.Div>
+        </c.Div>
     );
 }
 
@@ -55,7 +63,7 @@ export function SettingToggle(p: SettingToggleProps) {
     const id = useId();
     return (
         <SettingRow {...p} controlId={id}>
-            <Toggle id={id} checked={p.checked} onChange={p.onChange} />
+            <Toggle id={id} checked={p.checked} onChange={p.onChange} ariaLabel={getNodeText(p.label)} />
         </SettingRow>
     );
 }
@@ -65,6 +73,7 @@ export interface SettingSelectProps<T extends string> extends SettingRowBaseProp
     value: T;
     options: readonly { value: T; label: ReactNode }[];
     onChange(value: T): void;
+    className?: string;
 }
 
 /** A setting with a drop-down list. */
@@ -72,15 +81,10 @@ export function SettingSelect<T extends string>(p: SettingSelectProps<T>) {
     const id = useId();
     return (
         <SettingRow {...p} controlId={id}>
-            <select id={id} className="arc-select" value={p.value}
-                onChange={e => {
-                    const option = p.options.find(item => item.value === e.target.value);
-                    if (option) {
-                        p.onChange(option.value);
-                    }
-                }}>
-                {p.options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-            </select>
+            <e.Select id={id} className="arc-select" label={p.label} labelPlacement="none"
+                value={{ get: () => p.value, set: p.onChange }}
+                list={p.options.map(option => option.value)}
+                getLabel={value => p.options.find(option => option.value === value)?.label ?? value} />
         </SettingRow>
     );
 }
@@ -88,7 +92,8 @@ export function SettingSelect<T extends string>(p: SettingSelectProps<T>) {
 /** Props for `SettingTextField`. */
 export interface SettingTextFieldProps extends SettingRowBaseProps {
     value: string;
-    /** The input's `type` (default: `text`); `password` hides what is typed, e.g. an API key. */
+    /** The input's `type` (default: `text`); `password` hides what is typed, e.g. an API key
+     *  (only on HTML heads, for now). */
     type?: 'text' | 'password' | 'url';
     placeholder?: string;
     /** Called with the text when the field loses focus or the user presses Enter. */
@@ -102,20 +107,15 @@ export function SettingTextField(p: SettingTextFieldProps) {
     useEffect(() => setDraft(p.value), [p.value]);
     return (
         <SettingRow {...p} controlId={id}>
-            <input
-                id={id}
-                type={p.type ?? 'text'}
-                className="arc-setting-input"
-                value={draft}
-                placeholder={p.placeholder}
-                onChange={e => setDraft(e.target.value)}
+            <e.TextBox id={id} className="arc-setting-input" label={p.label} labelPlacement="none"
+                value={{ get: () => draft, set: setDraft }} placeholder={p.placeholder}
+                htmlInput={{ type: p.type ?? 'text' }}
                 onBlur={() => p.onCommit(draft)}
-                onKeyDown={e => {
-                    if (e.key === 'Enter') {
+                onKeyDown={event => {
+                    if (event.key === 'Enter') {
                         p.onCommit(draft);
                     }
-                }}
-            />
+                }} />
         </SettingRow>
     );
 }

@@ -1,9 +1,10 @@
-import { TreeList, type TreeItemProps } from 'datatable-tree';
-import React, { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import type {} from '@loyc/hydral-html';
+import { c, e, m, type MenuItem } from '@loyc/hydral/react';
+import React, { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 
-import { useChatConfig } from '../config.js';
+import { Slot, useChatConfig } from '../config.js';
 import type { ArcViewModel } from '../core/ArcViewModel.js';
-import { t } from '../i18n.js';
+import { ScrollArea } from '../layout/ScrollArea.js';
 import {
     makeDefaultThreadListPlugins,
     type ThreadCornerAction,
@@ -13,9 +14,10 @@ import {
     type ThreadRowStatus,
     type ThreadSection,
 } from '../plugins/thread-list-plugin.js';
-import { Observer, reactive } from '../reactivity.js';
+import { reactive } from '../reactivity.js';
 import { findSearchMatches } from '../store/thread-search.js';
 import { cx, makePartProps } from '../styles.js';
+import { t } from '../translation.js';
 import type { ThreadMeta, ThreadSearchHit, ThreadStatus } from '../types.js';
 import { placePopover } from '../widgets/place-popover.js';
 import { formatCompactTokens } from './ContextMeter.js';
@@ -25,12 +27,9 @@ import { getEffortLabel, HarnessIcon } from './ModelPicker.js';
 export interface ThreadListProps {
     vm: ArcViewModel;
     className?: string;
-    style?: React.CSSProperties;
+    style?: CSSProperties;
     /** Add sections, menu items and statuses (default: `makeDefaultThreadListPlugins()`). */
     plugins?: readonly ThreadListPlugin[];
-    /** Builds the footer tray from its built-in items (default: just those, i.e. the Back
-     *  button). */
-    renderFooter?: (defaultItems: ReactNode) => ReactNode;
 }
 
 /** A row of the thread tree: the header of a section other than the main one (whose threads
@@ -72,19 +71,19 @@ interface TipState {
     anchor: DOMRect;
 }
 
-/** Sidebar listing threads with full-conversation search, inline rename, a right-click context
- *  menu (Mark as unread, plugins' items, Rename, Delete) and a Back button. Threads go in the
- *  main section or the sections of `plugins` (under headers that show their thread counts and
- *  collapse them when clicked). One `TreeList` holds the headers and threads as siblings,
- *  grouping threads under working folders (each with a button for a new chat in it) if
- *  `vm.groupByFolder`. Its selection is the active thread (none if it is unlisted).
- *  Each thread row shows its working folder
- *  (unless grouped), status, title, preview and harness (just the title and status in a compact
- *  section, e.g. Settled), and is tinted if it has an unsent prompt. A search lists matching
- *  threads by relevance, and shows up to three snippets in place of each preview (even in a
- *  compact section), with the matches in bold. While the pointer is on a thread, a plugin's button (e.g. Settle) replaces
- *  its status, and a tooltip beside it shows its folder, branch, model and subagents.
- *  Clicking the selected thread shows or hides its
+/** Lists threads, with inline rename and a right-click context menu (Mark as unread, plugins'
+ *  items, Rename, Delete); `LeftSidebar` puts it between the search box and the
+ *  `SettingsToolbar`. Threads go in the main section or the sections of `plugins` (under
+ *  headers that show their thread counts and collapse them when clicked). One tree holds
+ *  the headers and threads as siblings, grouping threads under working folders (each with a
+ *  button for a new chat in it) if `vm.groupByFolder`. The active thread is marked as current
+ *  (none if it is unlisted). Each thread row shows its working folder (unless grouped), status, title,
+ *  preview and harness (just the title and status in a compact section, e.g. Settled), and is
+ *  tinted if it has an unsent prompt. A search (`catalog.searchQuery`) lists matching threads by
+ *  relevance, and shows up to three snippets in place of each preview (even in a compact
+ *  section), with the matches in bold. While the pointer is on a thread, a plugin's button (e.g.
+ *  Settle) replaces its status, and (on HTML heads) a tooltip beside it shows its folder, branch,
+ *  model and subagents. Clicking the selected thread shows or hides its
  *  subagents' conversations under it. Holding Ctrl numbers the first threads of the main
  *  section, which Ctrl+1, Ctrl+2... open. */
 export const ThreadList = reactive(function ThreadList(p: ThreadListProps) {
@@ -101,7 +100,6 @@ export const ThreadList = reactive(function ThreadList(p: ThreadListProps) {
     const [collapsedFolders, setCollapsedFolders] = useState<ReadonlySet<string>>(new Set());
     /** The thread whose subagents are shown, until another thread is selected. */
     const [expandedThreadId, setExpandedThreadId] = useState<string | undefined>(undefined);
-    const menuRef = useRef<HTMLDivElement>(null);
     const renameInputRef = useRef<HTMLInputElement>(null);
     const renameCancelledRef = useRef(false);
     const [tip, setTip] = useState<TipState | undefined>(undefined);
@@ -139,9 +137,7 @@ export const ThreadList = reactive(function ThreadList(p: ThreadListProps) {
         const nodes = isCollapsed ? [] : makeThreadNodes(threads, vm.groupByFolder, section.id);
         return { section, count: threads.length, isCollapsed, nodes };
     });
-    // One set for the TreeList's lifetime, since a new one would remount all its rows
-    const [expandedKeys] = useState(() => new Set<string>());
-    expandedKeys.clear();
+    const expandedKeys = new Set<string>();
     for (const node of sectionNodes.flatMap(({ nodes }) => nodes)) {
         if (node.kind === 'folder' && !collapsedFolders.has(getNodeKey(node))) {
             expandedKeys.add(getNodeKey(node));
@@ -171,9 +167,6 @@ export const ThreadList = reactive(function ThreadList(p: ThreadListProps) {
         }
     }, [vm.activeId, timeTick]);
 
-    const selectedKey = vm.activeId;
-    const selection = useMemo(() => new Set(selectedKey === undefined ? [] : [selectedKey]), [selectedKey]);
-
     const [isCtrlHeld, setCtrlHeld] = useState(false);
     const hotkeyNodes = sectionNodes.flatMap(({ section, nodes }) => (section.hasHotkeys ? nodes : []));
     const hotkeyThreadIds = getHotkeyThreadIds(hotkeyNodes, expandedKeys);
@@ -181,6 +174,10 @@ export const ThreadList = reactive(function ThreadList(p: ThreadListProps) {
     hotkeyThreadIdsRef.current = hotkeyThreadIds;
 
     useEffect(() => {
+        // Only browsers have keyboard events on the window
+        if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
+            return;
+        }
         window.addEventListener('keydown', handleKeyDown);
         window.addEventListener('keyup', updateCtrlHeld);
         window.addEventListener('blur', handleBlur);
@@ -211,34 +208,6 @@ export const ThreadList = reactive(function ThreadList(p: ThreadListProps) {
     }, [vm]);
 
     useEffect(() => {
-        if (!menu) {
-            return;
-        }
-        document.addEventListener('mousedown', handlePointerDown);
-        document.addEventListener('keydown', handleEscape);
-        return () => {
-            document.removeEventListener('mousedown', handlePointerDown);
-            document.removeEventListener('keydown', handleEscape);
-        };
-
-        function handlePointerDown(event: MouseEvent) {
-            if (
-                menuRef.current
-                && event.target instanceof Node
-                && !menuRef.current.contains(event.target)
-            ) {
-                setMenu(undefined);
-            }
-        }
-
-        function handleEscape(event: KeyboardEvent) {
-            if (event.key === 'Escape') {
-                setMenu(undefined);
-            }
-        }
-    }, [menu]);
-
-    useEffect(() => {
         if (renamingId && renameInputRef.current) {
             renameInputRef.current.focus();
             renameInputRef.current.select();
@@ -257,89 +226,47 @@ export const ThreadList = reactive(function ThreadList(p: ThreadListProps) {
     });
     // Free space goes above the compact sections (e.g. Settled), keeping them at the bottom
     const firstCompactNode = treeNodes.find(node => node.kind === 'section' && node.section.isCompact);
-    const menuItems = menuThread && getMenuItems(menuThread);
-    const backButton = (
-        <button
-            type="button"
-            className="arc-icon-btn arc-back-btn"
-            title={t('Back')}
-            aria-label={t('Back')}
-            disabled={!vm.canGoBack}
-            onClick={() => void vm.goBack()}
-        >
-            {icons.back}
-        </button>
-    );
 
     return (
-        <aside {...makePartProps(p, 'arc-thread-list')} aria-label={t('Conversations')}>
-            <div className="arc-thread-list-head">
-                <input
-                    className="arc-thread-search"
-                    type="search"
-                    value={catalog.searchQuery}
-                    placeholder={t('Search chats...')}
-                    aria-label={t('Search chats')}
-                    onChange={e => void catalog.setSearchQuery(e.target.value)}
-                />
-                <button
-                    type="button"
-                    className="arc-icon-btn"
-                    title={t('New chat')}
-                    aria-label={t('New chat')}
-                    onClick={() => void vm.newThread()}
-                >
-                    {icons.newChat}
-                </button>
-            </div>
-
-            <div className="arc-thread-items" role="list" onScroll={hideTip}>
+        <>
+            <ScrollArea {...makePartProps(p, 'arc-thread-items')} role="list" htmlDiv={{ onScroll: hideTip }}>
                 {visibleThreads.length === 0 ? (
-                    <div className="arc-thread-meta" style={{ padding: '12px 8px' }}>
+                    <c.Div className="arc-thread-meta" style={{ padding: '12px 8px' }}>
                         {hasSearch ? t('No matching chats') : t('No chats yet')}
-                    </div>
+                    </c.Div>
                 ) : (
-                    <TreeList<ThreadNode, string>
-                        className="arc-thread-tree"
-                        style={{ overflow: 'visible' }}
-                        list={treeNodes}
-                        getChildren={getChildNodes}
-                        getKey={getNodeKey}
-                        getSelKey={getNodeKey}
-                        selection={selection}
-                        selMode="noSelect"
-                        expandedParents={expandedKeys}
-                        renderTreeIndent={renderIndent}
-                        itemProps={node => (node.item === firstCompactNode
-                            ? { className: 'arc-thread-push-down' }
-                            : undefined)}
-                        onClickItem={node => handleClickNode(node.item)}
-                        renderItem={(node, props) => (
-                            // TreeList draws items in its own components, which aren't reactive
-                            <Observer>{() => renderNode(node.item, Boolean(props.isSelected))}</Observer>
-                        )}
-                    />
+                    <c.Div className="arc-thread-tree">
+                        {flattenTree(treeNodes, 0).map(({ node, depth }) => (
+                            <c.Div key={getNodeKey(node)}
+                                className={cx('arc-thread-tree-row', node === firstCompactNode && 'arc-thread-push-down')}
+                                onClick={() => handleClickNode(node)}>
+                                {depth > 0 && (
+                                    <m.Span className="arc-thread-indent" style={{ '--arc-depth': String(depth) }} />
+                                )}
+                                {renderNode(node, node.kind === 'thread' && node.thread.id === vm.activeId)}
+                            </c.Div>
+                        ))}
+                    </c.Div>
                 )}
-            </div>
+            </ScrollArea>
 
-            <div className="arc-thread-list-foot">
-                {p.renderFooter ? p.renderFooter(backButton) : backButton}
-            </div>
-
-            {menu && menuItems && (
-                <div
-                    ref={menuRef}
-                    className="arc-context-menu"
-                    role="menu"
-                    aria-label={t('Thread actions')}
-                    style={{ left: menu.x, top: menu.y }}
-                >
-                    {renderMenuItems(menuItems)}
-                </div>
+            {menuThread && (
+                <m.Menu className="arc-context-menu" aria-label={t('Thread actions')} items={getMenuItems(menuThread)}
+                    open={{ get: () => true, set: isOpen => !isOpen && setMenu(undefined) }}
+                    anchor={{ x: menu!.x, y: menu!.y }} />
             )}
-            {tipThread && renderThreadTip(tipThread)}
-        </aside>
+            {tipThread && <c.Html>{renderThreadTipHtml(tipThread)}</c.Html>}
+        </>
     );
+
+    /** Lists the rows of `nodes` and, under the expanded ones, their children's, with their depths
+     *  (subagents and threads in folders are indented). */
+    function flattenTree(nodes: readonly ThreadNode[], depth: number): { node: ThreadNode; depth: number }[] {
+        return nodes.flatMap(node => [
+            { node, depth },
+            ...expandedKeys.has(getNodeKey(node)) ? flattenTree(getChildNodes(node) ?? [], depth + 1) : [],
+        ]);
+    }
 
     /** Finds the section that `thread` goes in: the one with the highest priority that includes
      *  it. */
@@ -349,9 +276,9 @@ export const ThreadList = reactive(function ThreadList(p: ThreadListProps) {
         ), MAIN_SECTION);
     }
 
-    function getMenuItems(thread: ThreadMeta): ThreadMenuItem[] {
-        const isBusy = !!vm.findConversation(thread.id)?.isBusy;
-        return [
+    function getMenuItems(thread: ThreadMeta): MenuItem[] {
+        const isBusy = !!vm.engine.getActivity(thread.id)?.isBusy;
+        return toMenuItems([
             {
                 label: thread.unread ? t('Mark as read') : t('Mark as unread'),
                 onSelect: () => void catalog.update(thread.id, { unread: !thread.unread || undefined }),
@@ -362,33 +289,7 @@ export const ThreadList = reactive(function ThreadList(p: ThreadListProps) {
                 label: t('Delete'), disabled: isBusy, isDangerous: true,
                 onSelect: () => void vm.deleteThread(thread.id),
             },
-        ];
-    }
-
-    function renderMenuItems(items: readonly ThreadMenuItem[]): ReactNode {
-        return items.map(item => (item.submenu ? (
-            <div key={item.label} className="arc-context-menu-sub">
-                <button type="button" role="menuitem" aria-haspopup="menu" className="arc-context-menu-item"
-                    disabled={!hasSubmenu(item)}>
-                    {item.label}
-                    <span aria-hidden="true">▸</span>
-                </button>
-                {hasSubmenu(item) && (
-                    <div className="arc-context-menu arc-context-submenu" role="menu" aria-label={item.label}>
-                        {renderMenuItems(item.submenu)}
-                    </div>
-                )}
-            </div>
-        ) : (
-            <button key={item.label} type="button" role="menuitem"
-                className={cx('arc-context-menu-item', item.isDangerous && 'arc-danger')} disabled={item.disabled}
-                onClick={() => {
-                    setMenu(undefined);
-                    item.onSelect?.();
-                }}>
-                {item.label}
-            </button>
-        )));
+        ]);
     }
 
     function getChildNodes(node: ThreadNode): ThreadNode[] | undefined {
@@ -414,23 +315,22 @@ export const ThreadList = reactive(function ThreadList(p: ThreadListProps) {
             const name = getBaseName(node.path) || t('No folder');
             const newChatLabel = t('New chat in {folder}', { folder: name });
             return (
-                <div className="arc-thread-folder-row">
-                    <button type="button" className="arc-thread-folder" title={node.path || undefined}
-                        aria-expanded={isExpanded}>
+                <c.Div className="arc-thread-folder-row">
+                    <m.Button className="arc-thread-folder" title={node.path || undefined} aria-expanded={isExpanded}>
                         {node.path && <FolderIcon path={node.path} url={catalog.getFolderIconUrl(node.path)} />}
-                        <span className="arc-thread-title">{name}</span>
-                        <span className="arc-thread-folder-arrow">{isExpanded ? '▾' : '▸'}</span>
-                        <span className="arc-thread-meta">{node.threads.length}</span>
-                    </button>
-                    <button type="button" className="arc-icon-btn arc-thread-folder-new"
-                        title={newChatLabel} aria-label={newChatLabel}
-                        onClick={e => {
-                            e.stopPropagation();
+                        <m.Span className="arc-thread-title">{name}</m.Span>
+                        <m.Span className="arc-thread-folder-arrow">{isExpanded ? '▾' : '▸'}</m.Span>
+                        <m.Span className="arc-thread-meta">{node.threads.length}</m.Span>
+                    </m.Button>
+                    <m.Button className="arc-icon-btn arc-thread-folder-new" title={newChatLabel}
+                        aria-label={newChatLabel}
+                        onClick={event => {
+                            event.stopPropagation();
                             void vm.newThread({ workingFolder: node.path || undefined });
                         }}>
                         {icons.newChat}
-                    </button>
-                </div>
+                    </m.Button>
+                </c.Div>
             );
         }
         return null;
@@ -440,12 +340,12 @@ export const ThreadList = reactive(function ThreadList(p: ThreadListProps) {
      *  on its row collapses or expands it). */
     function renderSectionHeader(section: ThreadSection, count: number, isCollapsed: boolean) {
         return (
-            <button type="button" className="arc-thread-divider" aria-expanded={!isCollapsed} disabled={hasSearch}>
-                <span className="arc-thread-divider-label">{t(section.label)}</span>
+            <m.Button className="arc-thread-divider" aria-expanded={!isCollapsed} disabled={hasSearch}>
+                <m.Span className="arc-thread-divider-label">{t(section.label)}</m.Span>
                 {' '}
-                <span className="arc-thread-divider-count">({count})</span>
-                <span className="arc-thread-folder-arrow" aria-hidden="true">{isCollapsed ? '▸' : '▾'}</span>
-            </button>
+                <m.Span className="arc-thread-divider-count">({count})</m.Span>
+                <m.Span className="arc-thread-folder-arrow" aria-hidden="true">{isCollapsed ? '▸' : '▾'}</m.Span>
+            </m.Button>
         );
     }
 
@@ -478,25 +378,21 @@ export const ThreadList = reactive(function ThreadList(p: ThreadListProps) {
         }
     }
 
-    /** Renders the row of a subagent's conversation, which opens it in the right panel. */
+    /** Renders the row of a subagent's conversation, which opens it in the right sidebar. */
     function renderSubagentRow(thread: ThreadMeta) {
         return (
-            <div
-                role="listitem"
-                tabIndex={0}
-                data-thread-id={thread.id}
-                className="arc-thread-item arc-thread-subagent"
-                onKeyDown={e => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
+            <c.Div role="listitem" className="arc-thread-item arc-thread-subagent"
+                htmlDiv={{ tabIndex: 0, ...{ 'data-thread-id': thread.id } }}
+                onKeyDown={event => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault();
                         void vm.openSubagent(thread.id);
                     }
-                }}
-            >
-                <div className="arc-thread-title">{thread.title}</div>
-                {thread.preview && <div className="arc-thread-meta"><span>{thread.preview}</span></div>}
+                }}>
+                <c.Div className="arc-thread-title">{thread.title}</c.Div>
+                {thread.preview && <c.Div className="arc-thread-meta"><m.Span>{thread.preview}</m.Span></c.Div>}
                 {renderCorner(thread)}
-            </div>
+            </c.Div>
         );
     }
 
@@ -509,13 +405,10 @@ export const ThreadList = reactive(function ThreadList(p: ThreadListProps) {
         const folder = vm.groupByFolder || section.isCompact ? undefined : thread.workingFolder;
 
         return (
-            <div
-                key={thread.id}
+            <c.Div
                 role="listitem"
-                tabIndex={isRenaming ? undefined : 0}
                 aria-current={isActive ? 'true' : undefined}
                 aria-describedby={tipThread?.id === thread.id ? tipId : undefined}
-                data-thread-id={thread.id}
                 className={cx(
                     'arc-thread-item',
                     isActive && 'arc-active',
@@ -523,55 +416,57 @@ export const ThreadList = reactive(function ThreadList(p: ThreadListProps) {
                     section.isCompact && 'arc-compact',
                     !!thread.draftPreview && 'arc-has-draft',
                 )}
-                onKeyDown={e => {
-                    if (!isRenaming && e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
-                        e.preventDefault();
-                        handleSelectThread(thread.id);
-                    }
+                htmlDiv={{
+                    tabIndex: isRenaming ? undefined : 0,
+                    ...{ 'data-thread-id': thread.id },
+                    onKeyDown: event => {
+                        if (!isRenaming && event.target === event.currentTarget
+                            && (event.key === 'Enter' || event.key === ' ')) {
+                            event.preventDefault();
+                            handleSelectThread(thread.id);
+                        }
+                    },
+                    onMouseEnter: event => showTipSoon(thread.id, event.currentTarget),
+                    onMouseLeave: hideTip,
                 }}
-                onContextMenu={e => {
-                    e.preventDefault();
-                    setMenu({ threadId: thread.id, x: e.clientX, y: e.clientY });
+                onContextMenu={event => {
+                    event.preventDefault();
+                    setMenu({ threadId: thread.id, x: event.clientX, y: event.clientY });
                 }}
-                onMouseEnter={e => showTipSoon(thread.id, e.currentTarget)}
-                onMouseLeave={hideTip}
             >
-                {folder && renderFolderPath(folder, catalog.getFolderIconUrl(folder))}
+                {folder && renderFolderPath(folder, catalog.getFolderIconUrl(folder), thread.openFolders?.length)}
                 {isRenaming ? (
-                    <input
-                        ref={renameInputRef}
-                        type="text"
-                        className="arc-thread-search"
-                        aria-label={t('Rename chat')}
-                        value={renameDraft}
-                        onClick={e => e.stopPropagation()}
-                        onChange={e => setRenameDraft(e.target.value)}
+                    <e.TextBox className="arc-thread-search" label={t('Rename chat')} labelPlacement="none"
+                        value={{ get: () => renameDraft, set: setRenameDraft }}
+                        htmlInput={{ ref: renameInputRef }}
+                        onClick={event => event.stopPropagation()}
                         onBlur={() => commitRename(thread.id)}
-                        onKeyDown={e => {
-                            if (e.key === 'Enter') {
-                                e.preventDefault();
+                        onKeyDown={event => {
+                            if (event.key === 'Enter') {
+                                event.preventDefault();
                                 commitRename(thread.id);
-                            } else if (e.key === 'Escape') {
-                                e.preventDefault();
+                            } else if (event.key === 'Escape') {
+                                event.preventDefault();
                                 renameCancelledRef.current = true;
                                 setRenamingId(undefined);
                             }
                         }}
                     />
                 ) : (
-                    <div className="arc-thread-title">{renderHighlighted(thread.title)}</div>
+                    <c.Div className="arc-thread-title">{renderHighlighted(thread.title)}</c.Div>
                 )}
                 {snippets.map((snippet, i) => (
-                    <div key={i} className="arc-thread-snippet">{renderHighlighted(snippet)}</div>
+                    <c.Div key={i} className="arc-thread-snippet">{renderHighlighted(snippet)}</c.Div>
                 ))}
                 {(previewText || harness) && (
-                    <div className="arc-thread-meta">
-                        {previewText && <span>{previewText}</span>}
+                    <c.Div className="arc-thread-meta">
+                        {previewText && <m.Span>{previewText}</m.Span>}
                         {harness && renderHarnessBadge(harness, thread.model)}
-                    </div>
+                    </c.Div>
                 )}
                 {renderCorner(thread, section)}
-            </div>
+                <Slot name="threadList.item" context={{ meta: thread }} />
+            </c.Div>
         );
     }
 
@@ -583,7 +478,7 @@ export const ThreadList = reactive(function ThreadList(p: ThreadListProps) {
         const nodes: ReactNode[] = [];
         let pos = 0;
         for (const [start, end] of findSearchMatches(text, catalog.searchQuery)) {
-            nodes.push(text.slice(pos, start), <strong key={start}>{text.slice(start, end)}</strong>);
+            nodes.push(text.slice(pos, start), <m.Span key={start} class="b">{text.slice(start, end)}</m.Span>);
             pos = end;
         }
         nodes.push(text.slice(pos));
@@ -596,25 +491,25 @@ export const ThreadList = reactive(function ThreadList(p: ThreadListProps) {
         const hotkeyIndex = isCtrlHeld ? hotkeyThreadIds.indexOf(thread.id) : -1;
         if (hotkeyIndex >= 0) {
             return (
-                <span className="arc-thread-corner arc-thread-hotkey">
+                <m.Span className="arc-thread-corner arc-thread-hotkey">
                     {t('Ctrl+{n}', { n: hotkeyIndex + 1 })}
-                </span>
+                </m.Span>
             );
         }
         const action = section && findCornerAction(thread, section);
         return (
             <>
                 {action && (
-                    <button type="button" disabled={action.disabled}
+                    <m.Button disabled={action.disabled}
                         aria-label={action.icon && action.label} title={action.icon && action.label}
                         className={cx('arc-thread-corner arc-thread-action', action.icon && 'arc-thread-action-icon',
                             action.isDangerous && 'arc-danger')}
-                        onClick={e => {
-                            e.stopPropagation();
+                        onClick={event => {
+                            event.stopPropagation();
                             action.onSelect?.();
                         }}>
                         {action.icon ? icons[action.icon] : action.label}
-                    </button>
+                    </m.Button>
                 )}
                 {renderStatus(getRowStatus(thread), 'arc-thread-corner')}
             </>
@@ -630,7 +525,9 @@ export const ThreadList = reactive(function ThreadList(p: ThreadListProps) {
     }
 
     function renderStatus(status: ThreadRowStatus | undefined, className?: string) {
-        return status && <span className={cx(className, 'arc-thread-status', status.className)}>{status.label}</span>;
+        return status && (
+            <m.Span className={cx(className, 'arc-thread-status', status.className)}>{status.label}</m.Span>
+        );
     }
 
     function getRowStatus(thread: ThreadMeta): ThreadRowStatus | undefined {
@@ -659,7 +556,7 @@ export const ThreadList = reactive(function ThreadList(p: ThreadListProps) {
     /** Renders the tooltip of `thread`, beside its row: its title, folder, branch, harness, model
      *  and effort, its running subagents with their statuses and tokens used in context, and the
      *  number of the others. */
-    function renderThreadTip(thread: ThreadMeta) {
+    function renderThreadTipHtml(thread: ThreadMeta) {
         const model = thread.harness && thread.model
             ? vm.models.findModelInfo(thread.harness, thread.model)?.name ?? thread.model
             : thread.model;
@@ -674,12 +571,15 @@ export const ThreadList = reactive(function ThreadList(p: ThreadListProps) {
             <div id={tipId} role="tooltip" className="arc-infotip-bubble arc-thread-tip"
                 ref={bubble => placePopover(bubble, tip!.anchor, { beside: true })}>
                 <div className="arc-thread-tip-title">{thread.title}</div>
-                {renderTipLine(t('in'), thread.workingFolder)}
-                {renderTipLine(t('Branch'), thread.lastKnownBranch)}
+                {renderTipLineHtml(t('in'), thread.workingFolder)}
+                {thread.openFolders?.map(({ name, folder }) => (
+                    <React.Fragment key={name}>{renderTipLineHtml(t('+ {name}', { name }), folder)}</React.Fragment>
+                ))}
+                {renderTipLineHtml(t('Branch'), thread.lastKnownBranch)}
                 {(runSettings || thread.contextTokens !== undefined) && (
                     <div className="arc-thread-tip-row">
                         <span>{runSettings}</span>
-                        {renderContextSize(thread)}
+                        {renderContextSizeHtml(thread)}
                     </div>
                 )}
                 {subagents.length > 0 && (
@@ -690,7 +590,7 @@ export const ThreadList = reactive(function ThreadList(p: ThreadListProps) {
                                 <li key={subagent.id} className="arc-thread-tip-row">
                                     <span>{subagent.title}</span>
                                     {renderStatus(getRowStatus(subagent))}
-                                    {renderContextSize(subagent)}
+                                    {renderContextSizeHtml(subagent)}
                                 </li>
                             ))}
                             {idleCount > 0 && (
@@ -713,10 +613,10 @@ export const ThreadList = reactive(function ThreadList(p: ThreadListProps) {
         const icon = harnessIcons?.[harnessId]
             ?? (harness?.icon ? <HarnessIcon harness={harness} /> : name.slice(0, 2).toUpperCase());
         return (
-            <span className={cx('arc-thread-harness', typeof icon !== 'string' && 'arc-thread-harness-icon')}
+            <m.Span className={cx('arc-thread-harness', typeof icon !== 'string' && 'arc-thread-harness-icon')}
                 title={model ? `${name} · ${model}` : name}>
                 {icon}
-            </span>
+            </m.Span>
         );
     }
 
@@ -754,7 +654,7 @@ function findPluginResult<T>(
 }
 
 /** Renders a line of a thread's tooltip, if it has a `value`. */
-function renderTipLine(label: string, value: string | undefined) {
+function renderTipLineHtml(label: string, value: string | undefined) {
     return value && (
         <>
             <span className="arc-thread-tip-label">{label}</span>
@@ -764,7 +664,7 @@ function renderTipLine(label: string, value: string | undefined) {
 }
 
 /** Renders the tokens used in `thread`'s context, if known, at the right of a tooltip row. */
-function renderContextSize(thread: ThreadMeta) {
+function renderContextSizeHtml(thread: ThreadMeta) {
     return thread.contextTokens !== undefined && (
         <span className="arc-thread-tip-context"
             title={t('{used} tokens in context', { used: thread.contextTokens.toLocaleString() })}>
@@ -817,12 +717,14 @@ function getNodeKey(node: ThreadNode): string {
     return node.thread.id;
 }
 
-/** Indents threads inside folders and subagents under their threads, without leaving room for
- *  expander buttons (folder rows show their own arrows). Each level adds `--arc-thread-indent`. */
-function renderIndent(this: TreeItemProps<ThreadNode, string>) {
-    const depth = this.item.depth;
-    const style = { '--arc-depth': depth } as React.CSSProperties;
-    return depth > 0 ? <span className="arc-thread-indent" style={style} /> : null;
+/** Converts plugins' menu items to `m.Menu`'s, disabling those with an empty submenu. */
+function toMenuItems(items: readonly ThreadMenuItem[]): MenuItem[] {
+    return items.map(item => ({
+        label: item.isDangerous ? <m.Span className="arc-danger">{item.label}</m.Span> : item.label,
+        disabled: item.disabled || (!!item.submenu && !hasSubmenu(item)),
+        submenu: hasSubmenu(item) ? toMenuItems(item.submenu) : undefined,
+        run: item.onSelect,
+    }));
 }
 
 /** Whether `item` opens a submenu: it isn't disabled and its submenu has items. */
@@ -834,20 +736,24 @@ function isCtrlOnly(event: KeyboardEvent): boolean {
     return event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey;
 }
 
-/** Shows a ThreadList folder's favicon, falling back to a tile with the first and last
- *  words' initials and a color based on the folder path. */
+/** Shows a ThreadList folder's favicon (on HTML heads), falling back to a tile with the first and
+ *  last words' initials and a color based on the folder path. */
 function FolderIcon({ path, url }: { path: string; url: string | undefined }) {
     const [failedUrl, setFailedUrl] = useState<string | undefined>(undefined);
-    if (url && url !== failedUrl) {
-        return <img className="arc-folder-icon" src={url} alt="" onError={() => setFailedUrl(url)} />;
-    }
     const letters = getBaseName(path).split(/[^\p{L}\p{N}]+|(?<=\p{Ll})(?=\p{Lu})/u)
         .filter(Boolean).map(word => [...word][0]);
-    const initials = letters.length > 1 ? letters[0] + letters[letters.length - 1] : (letters[0] ?? '');
-    const style = { '--arc-folder-hue': getStringHash(path) % 360 } as React.CSSProperties;
-    // The initials are drawn by CSS so that they stay out of the row's text
-    return <span className="arc-folder-icon arc-folder-monogram" data-initials={initials.toUpperCase()}
-        style={style} aria-hidden="true" />;
+    const initials = (letters.length > 1 ? letters[0] + letters[letters.length - 1] : (letters[0] ?? '')).toUpperCase();
+    const style = { '--arc-folder-hue': String(getStringHash(path) % 360) };
+    const className = 'arc-folder-icon arc-folder-monogram';
+    return (
+        <c.Html fallback={<m.Span className={className} style={style} aria-hidden="true">{initials}</m.Span>}>
+            {url && url !== failedUrl
+                ? <img className="arc-folder-icon" src={url} alt="" onError={() => setFailedUrl(url)} />
+                // The initials are drawn by CSS so that they stay out of the row's text
+                : <span className={className} data-initials={initials} style={style as CSSProperties}
+                    aria-hidden="true" />}
+        </c.Html>
+    );
 }
 
 /** Hashes folder paths so ThreadList can assign stable monogram colors. */
@@ -866,17 +772,22 @@ function getBaseName(path: string): string {
 /** Renders `path` on one line after its folder's icon, eliding the middle if needed so its last
  *  folder stays visible (CSS can only elide the end of a text, so the head is elided before the
  *  last folder). */
-function renderFolderPath(path: string, iconUrl: string | undefined) {
+function renderFolderPath(path: string, iconUrl: string | undefined, openCount = 0) {
     const trimmed = path.replace(/(?<=[^\\/:])[\\/]+$/, '');
     const [, head, tail] = /^(.*?)([\\/]?[^\\/]*)$/.exec(trimmed)!;
     return (
-        <div className="arc-thread-path" title={path}>
+        <c.Div className="arc-thread-path" title={path}>
             <FolderIcon path={path} url={iconUrl} />
-            <span className="arc-thread-path-text">
-                <span className="arc-thread-path-head">{head}</span>
-                <span className="arc-thread-path-tail">{tail}</span>
-            </span>
-        </div>
+            <m.Span className="arc-thread-path-text">
+                <m.Span className="arc-thread-path-head">{head}</m.Span>
+                <m.Span className="arc-thread-path-tail">{tail}</m.Span>
+            </m.Span>
+            {openCount > 0 && (
+                <m.Span className="arc-thread-path-more" title={t('Other folders that the agent opened')}>
+                    {`+${openCount}`}
+                </m.Span>
+            )}
+        </c.Div>
     );
 }
 

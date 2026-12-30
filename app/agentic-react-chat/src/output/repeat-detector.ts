@@ -1,5 +1,7 @@
-import { t } from '../i18n.js';
-import type { PostProcessSpan, TextPostProcessor } from '../types.js';
+import { t } from '../translation.js';
+import { getTurnText } from '../turns.js';
+import type { ChatTurn, TextDecoration, TranscriptDecorationContext, TranscriptDecorator } from '../types.js';
+import { extractWords, type IndexedWord } from '../words.js';
 
 /** Configuration options for `makeRepeatDetector`. */
 export interface RepeatDetectorOptions {
@@ -11,139 +13,154 @@ export interface RepeatDetectorOptions {
     className?: string;
 }
 
-interface IndexedWord {
-    norm: string;
-    start: number;
-    end: number;
+/** What the detector found in a conversation's loaded turns. */
+interface ThreadState {
+    firstTurnIndex: number;
+    /** The turns read so far: a prefix of the loaded turns. */
+    readTurns: { id: string; text: string }[];
+    /** The index in the conversation of the first assistant turn with each run of `minWords`
+     *  words, by the run's hash. */
+    firstTurnOfRun: Map<number, number>;
+    /** Numbers standing for words, to hash runs of words quickly. */
+    wordIds: Map<string, number>;
+    marks: Map<string, readonly TextDecoration[]>;
 }
 
-type PriorTurns = readonly { id: string; index: number; content: string }[];
+/** How many conversations' indexes are kept, e.g. for a conversation and its subagents' tabs. */
+const MAX_THREADS = 8;
 
-const WORD_RE = /[\p{L}\p{N}]+(?:['’_-][\p{L}\p{N}]+)*/gu;
-const NON_WORD_RE = /[^\p{L}\p{N}]+/gu;
-
-/** Creates a fast O(words) k-word shingle post-processor that marks text repeated from earlier
- *  assistant turns in the same thread. */
-export function makeRepeatDetector(options: RepeatDetectorOptions = {}): TextPostProcessor {
+/** Makes a decorator that marks text repeated from earlier assistant turns of the conversation.
+ *
+ *  It hashes every run of `minWords` consecutive words (ignoring case, punctuation and Markdown
+ *  syntax) into one index per conversation, which records the first turn of each run. It reads
+ *  each turn once, as it arrives: it marks the runs of the turn already in the index, then adds
+ *  those of the turn. It starts over when an earlier turn changes, e.g. after a rewind or when
+ *  earlier turns are loaded. It skips the turn being written. */
+export function makeRepeatDetector(options: RepeatDetectorOptions = {}): TranscriptDecorator {
     const minWords = Math.max(1, options.minWords ?? 7);
     const minChars = Math.max(1, options.minChars ?? 35);
     const className = options.className ?? 'arc-repeat';
-    const indexCache = new WeakMap<PriorTurns, Map<string, number>>();
+    const threads = new Map<string, ThreadState>();
 
     return {
         id: 'repeat-detector',
-        process(ctx): PostProcessSpan[] {
-            if (ctx.priorAssistantTurns.length === 0 || ctx.text.length < minChars) {
-                return [];
+        decorateTranscript(ctx) {
+            const state = getThreadState(ctx);
+            const turns = ctx.turns;
+            for (let i = state.readTurns.length; i < turns.length; i++) {
+                const turn = turns[i];
+                if (ctx.isStreaming && i === turns.length - 1) {
+                    break;
+                }
+                if (turn.role === 'assistant') {
+                    readTurn(state, turn, state.firstTurnIndex + i);
+                }
+                state.readTurns.push({ id: turn.id, text: getTurnText(turn) });
             }
-            const words = extractWords(ctx.text);
-            if (words.length < minWords) {
-                return [];
-            }
-            const shingles = getShingleIndex(ctx.priorAssistantTurns, minWords, indexCache);
-            if (shingles.size === 0) {
-                return [];
-            }
-            return findRepeatSpans(words, shingles, minWords, minChars, className);
+            return state.marks;
         },
     };
-}
 
-function getShingleIndex(
-    priorTurns: PriorTurns,
-    k: number,
-    cache: WeakMap<PriorTurns, Map<string, number>>,
-): Map<string, number> {
-    const cached = cache.get(priorTurns);
-    if (cached) {
-        return cached;
-    }
-    const index = new Map<string, number>();
-    for (const turn of priorTurns) {
-        const words = extractWords(turn.content);
-        if (words.length < k) {
-            continue;
+    /** Gets the state of the conversation, starting over if the turns read before changed. */
+    function getThreadState(ctx: TranscriptDecorationContext): ThreadState {
+        let state = threads.get(ctx.threadId);
+        threads.delete(ctx.threadId);
+        if (!state || state.firstTurnIndex !== ctx.firstTurnIndex || !isPrefix(state.readTurns, ctx.turns)) {
+            state = {
+                firstTurnIndex: ctx.firstTurnIndex,
+                readTurns: [],
+                firstTurnOfRun: new Map(),
+                wordIds: new Map(),
+                marks: new Map(),
+            };
         }
-        for (let i = 0; i <= words.length - k; i++) {
-            const key = buildShingleKey(words, i, k);
-            const existing = index.get(key);
-            if (existing === undefined || turn.index < existing) {
-                index.set(key, turn.index);
-            }
-        }
-    }
-    cache.set(priorTurns, index);
-    return index;
-}
-
-function findRepeatSpans(
-    words: readonly IndexedWord[],
-    shingles: ReadonlyMap<string, number>,
-    k: number,
-    minChars: number,
-    className: string,
-): PostProcessSpan[] {
-    const spans: PostProcessSpan[] = [];
-    const maxStart = words.length - k;
-    let i = 0;
-
-    while (i <= maxStart) {
-        const firstTurn = shingles.get(buildShingleKey(words, i, k));
-        if (firstTurn === undefined) {
-            i++;
-            continue;
-        }
-        let earliestTurn = firstTurn;
-        let endWord = i + k - 1;
-        let next = i + 1;
-        while (next <= maxStart) {
-            const nextTurn = shingles.get(buildShingleKey(words, next, k));
-            if (nextTurn === undefined) {
+        threads.set(ctx.threadId, state);
+        for (const id of threads.keys()) {
+            if (threads.size <= MAX_THREADS) {
                 break;
             }
-            if (nextTurn < earliestTurn) {
-                earliestTurn = nextTurn;
+            threads.delete(id);
+        }
+        return state;
+    }
+
+    function readTurn(state: ThreadState, turn: ChatTurn, turnIndex: number) {
+        const words = extractWords(getTurnText(turn));
+        const hashes = hashRuns(words, minWords, state.wordIds);
+        const marks = findRepeats(words, hashes, state.firstTurnOfRun);
+        if (marks.length > 0) {
+            state.marks.set(turn.id, marks);
+        }
+        for (const hash of hashes) {
+            if (!state.firstTurnOfRun.has(hash)) {
+                state.firstTurnOfRun.set(hash, turnIndex);
             }
-            endWord = next + k - 1;
-            next++;
-        }
-
-        const start = words[i].start;
-        const end = words[endWord].end;
-        if (end - start >= minChars) {
-            spans.push({
-                start,
-                end,
-                className,
-                title: t('Repeated from turn {n}', { n: earliestTurn + 1 }),
-                kind: 'repeat',
-            });
-            i = endWord + 1;
-        } else {
-            i = next;
         }
     }
-    return spans;
+
+    /** Marks the longest stretches of runs found in `firstTurnOfRun`. */
+    function findRepeats(
+        words: readonly IndexedWord[],
+        hashes: readonly number[],
+        firstTurnOfRun: ReadonlyMap<number, number>,
+    ): TextDecoration[] {
+        const marks: TextDecoration[] = [];
+        let i = 0;
+        while (i < hashes.length) {
+            const firstTurn = firstTurnOfRun.get(hashes[i]);
+            if (firstTurn === undefined) {
+                i++;
+                continue;
+            }
+            let earliestTurn = firstTurn;
+            let next = i + 1;
+            while (next < hashes.length) {
+                const nextTurn = firstTurnOfRun.get(hashes[next]);
+                if (nextTurn === undefined) {
+                    break;
+                }
+                earliestTurn = Math.min(earliestTurn, nextTurn);
+                next++;
+            }
+            const start = words[i].start;
+            const end = words[next - 1 + minWords - 1].end;
+            if (end - start >= minChars) {
+                marks.push({ start, end, className, title: t('Repeated from turn {n}', { n: earliestTurn + 1 }) });
+                i = next + minWords - 1;
+            } else {
+                i = next;
+            }
+        }
+        return marks;
+    }
 }
 
-function extractWords(text: string): IndexedWord[] {
-    const out: IndexedWord[] = [];
-    WORD_RE.lastIndex = 0;
-    let match = WORD_RE.exec(text);
-    while (match !== null) {
-        const norm = match[0].toLowerCase().replace(NON_WORD_RE, '');
-        if (norm.length > 0) {
-            out.push({ norm, start: match.index, end: match.index + match[0].length });
-        }
-        match = WORD_RE.exec(text);
-    }
-    return out;
+function isPrefix(read: readonly { id: string; text: string }[], turns: readonly ChatTurn[]): boolean {
+    return read.length <= turns.length
+        && read.every((turn, i) => turn.id === turns[i].id && turn.text === getTurnText(turns[i]));
 }
 
-function buildShingleKey(words: readonly IndexedWord[], start: number, count: number): string {
-    let key = words[start].norm;
-    for (let i = 1; i < count; i++) {
-        key += ' ' + words[start + i].norm;
+/** Hashes each run of `k` consecutive words into a number of 53 bits, so that runs of different
+ *  words are very unlikely to collide. */
+function hashRuns(words: readonly IndexedWord[], k: number, wordIds: Map<string, number>): number[] {
+    const ids = words.map(word => {
+        let id = wordIds.get(word.norm);
+        if (id === undefined) {
+            id = wordIds.size + 1;
+            wordIds.set(word.norm, id);
+        }
+        return id;
+    });
+    const hashes: number[] = [];
+    for (let start = 0; start + k <= ids.length; start++) {
+        let a = 0x811c9dc5;
+        let b = 0x9747b28c;
+        for (let i = start; i < start + k; i++) {
+            a = Math.imul(a ^ ids[i], 0x01000193);
+            b = Math.imul(b ^ ids[i], 0x5bd1e995);
+            b ^= b >>> 15;
+        }
+        hashes.push((a >>> 0) * 0x200000 + ((b >>> 0) & 0x1fffff));
     }
-    return key;
+    return hashes;
 }

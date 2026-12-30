@@ -1,29 +1,26 @@
+import { c, m } from '@loyc/hydral/react';
+import type {} from '@loyc/hydral-html';
 import React, { type ReactNode } from 'react';
 
+import { Slot } from '../config.js';
 import { makeHtmlPane } from '../core/panes.js';
 import type { ThreadViewModel } from '../core/ThreadViewModel.js';
-import { t } from '../i18n.js';
+import { t } from '../translation.js';
+import { getTurnText } from '../turns.js';
 import type {
     BlockAnnotation, ChatTurn, HtmlFileLink, ImageAttachment, MarginNote, MarkdownRenderers, OutputPlugin,
-    SubagentRecord, TextPostProcessor, ToolCallRecord,
+    SubagentRecord, TextDecoration, ToolCallRecord,
 } from '../types.js';
 import type { BlockPlugins } from '../widgets/BlockList.js';
 import { BlockGutter, measureTextSize } from './BlockGutter.js';
 import { InlineHtmlFrame } from './InlineHtmlFrame.js';
 import { MarginNotes } from './MarginNotes.js';
-import { MarkdownView } from './MarkdownView.js';
+import { DecoratedText, MarkdownView } from './MarkdownView.js';
 import { QuestionCard } from './QuestionCard.js';
 import { SubagentHeader } from './SubagentHeader.js';
 import { ToolCallCard } from './ToolCallCard.js';
 import type { TurnBlock } from './turn-blocks.js';
 import { formatWorkDuration } from './work-groups.js';
-
-/** An earlier assistant turn, which `MarkdownView` compares with to spot repeated text. */
-export interface PriorTurnEntry {
-    id: string;
-    index: number;
-    content: string;
-}
 
 /** What the renderers of `makeTurnPlugins` draw turn blocks with. */
 export interface TurnRenderContext {
@@ -31,10 +28,9 @@ export interface TurnRenderContext {
     thread: ThreadViewModel;
     /** Whether the conversation only shows, e.g. a subagent's: no rewinding or retrying. */
     isReadOnly: boolean;
-    /** The earlier assistant turns of each assistant turn, by turn id. */
-    priorTurns: ReadonlyMap<string, readonly PriorTurnEntry[]>;
+    /** The decorations of each turn's text, by turn id (see `TranscriptDecorator`). */
+    decorations: ReadonlyMap<string, readonly TextDecoration[]>;
     markdownRenderers?: MarkdownRenderers;
-    postProcessors?: readonly TextPostProcessor[];
     outputPlugins: readonly OutputPlugin[];
     /** Custom renderers of tool cards, by tool name (`ToolDefinition.renderCard`). */
     toolRenderers: ReadonlyMap<string, (record: ToolCallRecord) => ReactNode>;
@@ -51,16 +47,17 @@ export function makeTurnPlugins(): BlockPlugins<TurnBlock, TurnRenderContext> {
         renderers: {
             user: (block, ctx) => <UserTurnView turn={block.turn} ctx={ctx} />,
             handoff: block => (
-                <div className="arc-handoff" role="separator">
+                <c.FlexRow className="arc-handoff" gap={8} role="separator">
                     {t('Model handoff: {from} → {to}', { from: block.from, to: block.to })}
-                </div>
+                </c.FlexRow>
             ),
             'harness-notice': block => (
-                <div className="arc-turn arc-harness-notice" data-turn-id={block.turn.id} role="note">
-                    <span className="arc-harness-notice-label">{t('Harness')}</span>
-                    <span className="arc-harness-notice-text">{block.turn.content}</span>
-                    <span className="arc-harness-notice-time">{formatTurnTimestamp(block.turn.createdAt)}</span>
-                </div>
+                <c.FlexRow className="arc-turn arc-harness-notice" gap={8} role="note"
+                    htmlDiv={{ ['data-turn-id' as string]: block.turn.id }}>
+                    <m.Span className="arc-harness-notice-label">{t('Harness')}</m.Span>
+                    <m.Span className="arc-harness-notice-text">{getTurnText(block.turn)}</m.Span>
+                    <m.Span className="arc-harness-notice-time">{formatTurnTimestamp(block.turn.createdAt)}</m.Span>
+                </c.FlexRow>
             ),
             reasoning: (block, ctx) => {
                 const { turn, annotationKey } = block;
@@ -69,7 +66,7 @@ export function makeTurnPlugins(): BlockPlugins<TurnBlock, TurnRenderContext> {
                 const collapsed = annotation?.collapsed ?? !block.isThinking;
                 // Harnesses don't send reasoning to models of another harness
                 const label = turn.harness !== undefined && turn.harness !== thread.harness.id
-                    ? <span className="arc-unseen" title={t("This isn't visible to the agent")}>{t('Reasoning')}</span>
+                    ? <m.Span className="arc-unseen" title={t("This isn't visible to the agent")}>{t('Reasoning')}</m.Span>
                     : t('Reasoning');
                 return (
                     <BlockGutter
@@ -82,9 +79,26 @@ export function makeTurnPlugins(): BlockPlugins<TurnBlock, TurnRenderContext> {
                         onAddNote={() => thread.addMarginNote(turn.id, annotationKey, '')}
                         marginNotes={renderNotes(ctx, turn, annotationKey)}
                     >
-                        <div className="arc-reasoning">{block.text}</div>
+                        <c.Div className="arc-reasoning">{block.text}</c.Div>
                     </BlockGutter>
                 );
+            },
+            compaction: ({ turn, summary, isRunning, annotationKey }, ctx) => {
+                const collapsed = getAnnotation(ctx, turn, annotationKey)?.collapsed ?? true;
+                const label = isRunning
+                    ? t('Compacting: the agent is summarizing the conversation...')
+                    : t('Compacted: the agent now has only a summary of what came before');
+                return summary ? (
+                    <BlockGutter
+                        collapsed={collapsed}
+                        collapsedPreview={label}
+                        header={label}
+                        hiddenSize={collapsed ? measureTextSize(summary) : undefined}
+                        onChangeAnnotation={patch => ctx.thread.setBlockAnnotation(turn.id, annotationKey, patch)}
+                    >
+                        <c.Div className="arc-reasoning">{summary}</c.Div>
+                    </BlockGutter>
+                ) : <c.FlexRow className="arc-handoff" gap={8} role="separator">{label}</c.FlexRow>;
             },
             markdown: (block, ctx) => {
                 const thread = ctx.thread;
@@ -97,9 +111,9 @@ export function makeTurnPlugins(): BlockPlugins<TurnBlock, TurnRenderContext> {
                         streaming={block.isStreaming}
                         turnId={turnId}
                         turnIndex={block.turnIndex}
-                        priorAssistantTurns={ctx.priorTurns.get(turnId) ?? NO_PRIOR_TURNS}
                         renderers={ctx.markdownRenderers}
-                        postProcessors={ctx.postProcessors}
+                        decorations={ctx.decorations.get(turnId)}
+                        decorationOffset={block.textStart}
                         annotations={thread.annotations.blocks}
                         notes={thread.annotations.notes}
                         onSetAnnotation={actions.setAnnotation}
@@ -135,9 +149,9 @@ export function makeTurnPlugins(): BlockPlugins<TurnBlock, TurnRenderContext> {
                     onAnswer={(id, answer, options) => void ctx.thread.answerQuestion(id, answer, options)} />
             ),
             'html-link': (block, ctx) => (
-                <button type="button" className="arc-html-link" onClick={() => openHtmlLink(ctx, block.link)}>
-                    <span>{block.link.title ?? block.link.path}</span>
-                </button>
+                <m.Button className="arc-html-link" onClick={() => openHtmlLink(ctx, block.link)}>
+                    <m.Span>{block.link.title ?? block.link.path}</m.Span>
+                </m.Button>
             ),
             'inline-html': block => <InlineHtmlFrame html={block.html.html} title={block.html.title} />,
             work: (block, _ctx, row) => {
@@ -159,20 +173,20 @@ export function makeTurnPlugins(): BlockPlugins<TurnBlock, TurnRenderContext> {
                 );
             },
             notice: block => (
-                <div className="arc-callout arc-callout-warning" role="status"
+                <c.Div className="arc-callout arc-callout-warning" role="status"
                     style={{ marginLeft: 'var(--arc-gutter-width)' }}>
                     {block.turn.notice}
-                </div>
+                </c.Div>
             ),
             error: (block, ctx) => (
-                <div className="arc-error arc-turn-error" role="alert">
-                    <span>{block.turn.error}</span>
+                <c.FlexRow className="arc-error arc-turn-error" gap={10} role="alert">
+                    <m.Span>{block.turn.error}</m.Span>
                     {block.canRetry && !ctx.isReadOnly && !ctx.thread.isBusy && (
-                        <button type="button" className="arc-btn" onClick={() => void ctx.thread.retry(block.turn.id)}>
+                        <m.Button className="arc-btn" onClick={() => void ctx.thread.retry(block.turn.id)}>
                             {t('Retry')}
-                        </button>
+                        </m.Button>
                     )}
-                </div>
+                </c.FlexRow>
             ),
             'turn-end': (block, ctx) => <TurnEnd turn={block.turn} ctx={ctx} />,
         },
@@ -181,41 +195,50 @@ export function makeTurnPlugins(): BlockPlugins<TurnBlock, TurnRenderContext> {
 }
 
 /** A user message's pictures and text bubble, as shown in the transcript. */
-export function UserMessageContent(p: { text: string; pictures?: readonly ImageAttachment[] }) {
+export function UserMessageContent(p: {
+    text: string;
+    pictures?: readonly ImageAttachment[];
+    decorations?: readonly TextDecoration[];
+}) {
     return (
         <>
             {p.pictures && p.pictures.length > 0 && (
-                <div className="arc-pictures-row">
-                    {p.pictures.map((pic, idx) => (
-                        <div key={pic.name ? `${pic.name}-${idx}` : idx} className="arc-picture-thumb">
-                            <img src={pic.url} alt={pic.name ?? t('Attached picture {n}', { n: idx + 1 })} />
-                        </div>
-                    ))}
-                </div>
+                <c.FlexRow className="arc-pictures-row" gap={8}>
+                    {p.pictures.map((pic, idx) => {
+                        const alt = pic.name ?? t('Attached picture {n}', { n: idx + 1 });
+                        return (
+                            <c.Div key={pic.name ? `${pic.name}-${idx}` : idx} className="arc-picture-thumb">
+                                <c.Html fallback={<m.Span>{alt}</m.Span>}><img src={pic.url} alt={alt} /></c.Html>
+                            </c.Div>
+                        );
+                    })}
+                </c.FlexRow>
             )}
-            {p.text && <div className="arc-user-bubble">{p.text}</div>}
+            {p.text && (
+                <c.Div className="arc-user-bubble"><DecoratedText text={p.text} decorations={p.decorations} /></c.Div>
+            )}
         </>
     );
 }
 
-const NO_PRIOR_TURNS: readonly PriorTurnEntry[] = [];
-
 function UserTurnView(p: { turn: ChatTurn; ctx: TurnRenderContext }) {
     const { turn, ctx } = p;
     return (
-        <div className="arc-turn arc-turn-user" data-turn-id={turn.id}>
-            <UserMessageContent text={turn.content} pictures={turn.pictures} />
-            <div className="arc-user-actions">
-                <span>{formatTurnTimestamp(turn.createdAt)}</span>
+        <c.FlexCol className="arc-turn arc-turn-user" gap={6} htmlDiv={{ ['data-turn-id' as string]: turn.id }}>
+            <UserMessageContent text={getTurnText(turn)} pictures={turn.pictures}
+                decorations={ctx.decorations.get(turn.id)} />
+            <Slot name="turn.user" context={{ turn }} />
+            <c.FlexRow className="arc-user-actions" gap={6}>
+                <m.Span>{formatTurnTimestamp(turn.createdAt)}</m.Span>
                 {!ctx.isReadOnly && (
-                    <button type="button" className="arc-icon-btn" title={t('Rewind to here')}
+                    <m.Button className="arc-icon-btn" title={t('Rewind to here')}
                         aria-label={t('Rewind to here')} disabled={ctx.thread.isBusy}
                         onClick={() => void ctx.thread.rewindTo(turn.id)}>
                         {ctx.rewindIcon}
-                    </button>
+                    </m.Button>
                 )}
-            </div>
-        </div>
+            </c.FlexRow>
+        </c.FlexCol>
     );
 }
 
@@ -235,11 +258,12 @@ function TurnEnd(p: { turn: ChatTurn; ctx: TurnRenderContext }) {
             {ctx.outputPlugins.map(plugin => (
                 <React.Fragment key={plugin.id}>{plugin.renderTurnExtras?.(turn, pluginCtx)}</React.Fragment>
             ))}
-            <div className="arc-turn-footer">
-                <span>{formatTurnTimestamp(turn.completedAt ?? turn.createdAt)}</span>
-                {tokens !== undefined && <span>{t('{n} tokens', { n: tokens })}</span>}
-                {speed !== undefined && <span>{t('{s} tok/s', { s: speed.toFixed(1) })}</span>}
-            </div>
+            <Slot name="turn.agent" context={{ turn }} />
+            <c.FlexRow className="arc-turn-footer" gap={10}>
+                <m.Span>{formatTurnTimestamp(turn.completedAt ?? turn.createdAt)}</m.Span>
+                {tokens !== undefined && <m.Span>{t('{n} tokens', { n: tokens })}</m.Span>}
+                {speed !== undefined && <m.Span>{t('{s} tok/s', { s: speed.toFixed(1) })}</m.Span>}
+            </c.FlexRow>
         </>
     );
 }
@@ -249,13 +273,13 @@ function TurnEnd(p: { turn: ChatTurn; ctx: TurnRenderContext }) {
 function SubagentChip(p: { agent: SubagentRecord; thread: ThreadViewModel }) {
     const { agent, thread } = p;
     return (
-        <div className={`arc-subagent arc-subagent-${agent.status}`}
+        <c.FlexRow className={`arc-subagent arc-subagent-${agent.status}`} gap={8}
             title={t("Only the subagent's report reaches the agent")}>
             <SubagentHeader agent={agent} onStop={() => thread.stopAgent(agent.id)} />
-            <button type="button" className="arc-btn" onClick={() => void thread.vm.openSubagent(agent.threadId)}>
+            <m.Button className="arc-btn" onClick={() => void thread.vm.openSubagent(agent.threadId)}>
                 {t('Open')}
-            </button>
-        </div>
+            </m.Button>
+        </c.FlexRow>
     );
 }
 
@@ -316,7 +340,7 @@ function estimateTurnBlockHeight(block: TurnBlock): number | false {
         return 24 + 22 * Math.ceil(block.text.length / 90);
     }
     if (block.kind === 'user') {
-        return 48 + 22 * Math.ceil(block.turn.content.length / 70);
+        return 48 + 22 * Math.ceil(getTurnText(block.turn).length / 70);
     }
     return block.kind === 'inline-html' ? 300 : 40;
 }

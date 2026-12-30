@@ -1,8 +1,9 @@
+import { c, e } from '@loyc/hydral/react';
 import React, { useId } from 'react';
 
 import type { HarnessModel, ModelCatalog } from '../core/ModelCatalog.js';
-import { t } from '../i18n.js';
 import { reactive } from '../reactivity.js';
+import { t } from '../translation.js';
 import { InfoTip } from '../widgets/InfoTip.js';
 import { Toggle } from '../widgets/Toggle.js';
 import { getEffortLabel } from './ModelPicker.js';
@@ -31,13 +32,13 @@ export const ModelSettings = reactive(function ModelSettings(p: ModelSettingsPro
                     options={defaultChoices.map(model => ({ value: model.id, label: model.name ?? model.id }))}
                     onChange={model => catalog.setDefaultModel(p.harnessId, model)} />
             )}
-            <h3 className="arc-settings-subtitle">
+            <c.Div className="arc-settings-subtitle" role="heading" aria-level={3}>
                 {t('Models to show')}
                 <InfoTip>
                     {t('The model picker offers the models turned on here. A conversation starts with its '
                         + "model's default effort level, and so does switching models.")}
                 </InfoTip>
-            </h3>
+            </c.Div>
             {models.map(model => <ModelSettingRow key={model.id} catalog={catalog} model={model} />)}
         </>
     );
@@ -54,16 +55,15 @@ const ModelSettingRow = reactive(function ModelSettingRow(p: { catalog: ModelCat
     return (
         <SettingRow label={name} controlId={id}>
             {shown && efforts.length > 0 && (
-                <select className="arc-select" aria-label={t('Default effort of {model}', { model: name })}
-                    value={catalog.getDefaultEffort(harnessId, model) ?? ''}
-                    onChange={e => catalog.setDefaultEffort(harnessId, model,
-                        efforts.find(effort => effort === e.target.value))}>
-                    {choices.map(effort => (
-                        <option key={effort ?? ''} value={effort ?? ''}>{getEffortLabel(effort)}</option>
-                    ))}
-                </select>
+                <e.Select className="arc-select" label={t('Default effort of {model}', { model: name })}
+                    labelPlacement="none" list={choices} getLabel={getEffortLabel}
+                    value={{
+                        get: () => catalog.getDefaultEffort(harnessId, model),
+                        set: effort => catalog.setDefaultEffort(harnessId, model, effort),
+                    }} />
             )}
-            <Toggle id={id} checked={shown} onChange={checked => catalog.setModelShown(harnessId, model, checked)} />
+            <Toggle id={id} ariaLabel={name} checked={shown}
+                onChange={checked => catalog.setModelShown(harnessId, model, checked)} />
         </SettingRow>
     );
 });

@@ -206,7 +206,7 @@ type AnthropicContentBlock =
     | { type: 'text'; text: string }
     | { type: 'image'; source: { type: 'base64'; media_type: string; data: string } | { type: 'url'; url: string } }
     | { type: 'tool_use'; id: string; name: string; input: Record<string, unknown> }
-    | { type: 'tool_result'; tool_use_id: string; content: string };
+    | { type: 'tool_result'; tool_use_id: string; content: string | { type: 'text'; text: string }[] };
 
 interface AnthropicMessageWire {
     role: 'user' | 'assistant';
@@ -296,7 +296,9 @@ function convertMessagesToAnthropic(
             const block: AnthropicContentBlock = {
                 type: 'tool_result',
                 tool_use_id: msg.toolCallId ?? '',
-                content: msg.content,
+                content: msg.note
+                    ? [{ type: 'text', text: msg.content }, { type: 'text', text: msg.note }]
+                    : msg.content,
             };
             pushMergedMessage(out, 'user', [block]);
         } else {

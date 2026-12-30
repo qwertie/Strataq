@@ -1,10 +1,11 @@
+import { m } from '@loyc/hydral/react';
 import React from 'react';
 
-import { useChatConfig } from '../config.js';
+import { Slot, useChatConfig } from '../config.js';
 import type { ThreadViewModel } from '../core/ThreadViewModel.js';
-import { t } from '../i18n.js';
 import { reactive } from '../reactivity.js';
 import { cx } from '../styles.js';
+import { t } from '../translation.js';
 import type { PaneTabBarProps } from '../types.js';
 import type { PaneKinds } from './pane-kinds.js';
 import { PaneGroup } from './PaneGroup.js';
@@ -25,11 +26,12 @@ export const BottomTray = reactive(function BottomTray(p: BottomTrayProps) {
     return (
         <PaneGroup thread={p.thread} placement="bottom" paneKinds={p.paneKinds} renderTabs={p.renderPaneTabs}
             className={cx('arc-bottom-tray', p.className)}
-            actions={(
-                <button type="button" className="arc-icon-btn" aria-label={t('Hide bottom tray')}
+            actions={<>
+                <Slot name="bottomTray.toolbar" context={{ thread: p.thread }} />
+                <m.Button className="arc-icon-btn" aria-label={t('Hide bottom tray')}
                     title={t('Hide bottom tray')} onClick={() => p.thread.setBottomTrayOpen(false)}>
                     {config.icons.close}
-                </button>
-            )} />
+                </m.Button>
+            </>} />
     );
 });

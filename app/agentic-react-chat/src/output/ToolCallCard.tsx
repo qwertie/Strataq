@@ -1,11 +1,13 @@
+import { c, m } from '@loyc/hydral/react';
 import React, { useMemo, useState, type ReactNode } from 'react';
 
-import { useChatConfig } from '../config.js';
-import { t } from '../i18n.js';
+import { Slot, useChatConfig } from '../config.js';
 import { reactive } from '../reactivity.js';
 import { cx, makePartProps } from '../styles.js';
+import { t } from '../translation.js';
 import type { BlockAnnotation, PartStyle, ToolCallRecord } from '../types.js';
 import { BlockGutter, type HiddenSize } from './BlockGutter.js';
+import { Preformatted } from './Preformatted.js';
 
 /** Props for `ToolCallCard`. */
 export interface ToolCallCardProps extends PartStyle {
@@ -46,16 +48,17 @@ export const ToolCallCard = reactive(function ToolCallCard(p: ToolCallCardProps)
     const title = (
         <>
             {icons.toolCall}
-            <span className="arc-tool-name">{p.record.name}</span>
-            <span className={cx('arc-tool-status', `arc-tool-status-${status.kind}`)}>{status.label}</span>
-            {durationText && <span className="arc-tool-duration">{durationText}</span>}
+            <m.Span className="arc-tool-name">{p.record.name}</m.Span>
+            <Slot name="toolCall.header" context={{ toolName: p.record.name }} />
+            <m.Span className={cx('arc-tool-status', `arc-tool-status-${status.kind}`)}>{status.label}</m.Span>
+            {durationText && <m.Span className="arc-tool-duration">{durationText}</m.Span>}
         </>
     );
     const collapsedPreview = (
-        <span className="arc-tool-summary">
+        <c.FlexRow className="arc-tool-summary" gap={8}>
             {title}
-            {summaryText && <span className="arc-tool-snippet">{summaryText}</span>}
-        </span>
+            {summaryText && <m.Span className="arc-tool-snippet">{summaryText}</m.Span>}
+        </c.FlexRow>
     );
 
     return (
@@ -65,10 +68,10 @@ export const ToolCallCard = reactive(function ToolCallCard(p: ToolCallCardProps)
             hiddenSize={isCollapsed ? totalSize : undefined}
             collapsedPreview={collapsedPreview}
             header={(
-                <span className="arc-tool-summary">
+                <c.FlexRow className="arc-tool-summary" gap={8}>
                     {title}
-                    {p.record.result?.truncated && <span className="arc-tool-truncated">{t('Truncated')}</span>}
-                </span>
+                    {p.record.result?.truncated && <m.Span className="arc-tool-truncated">{t('Truncated')}</m.Span>}
+                </c.FlexRow>
             )}
             annotation={p.annotation}
             onToggleCollapse={handleToggleCollapse}
@@ -77,9 +80,9 @@ export const ToolCallCard = reactive(function ToolCallCard(p: ToolCallCardProps)
             onAddNote={p.onAddNote}
             canWordWrap
         >
-            <div className="arc-tool-expanded">
+            <c.Div className="arc-tool-expanded">
                 {p.renderCard ? p.renderCard(p.record) : renderDefaultToolBody(p.record)}
-            </div>
+            </c.Div>
         </BlockGutter>
     );
 
@@ -110,36 +113,34 @@ export function measureToolSize(record: ToolCallRecord): HiddenSize {
 function renderDefaultToolBody(record: ToolCallRecord): ReactNode {
     const formattedArgs = formatArguments(record.arguments);
     return (
-        <div className="arc-tool-body">
-            {formattedArgs && (
-                <pre className="arc-tool-args"><code>{formattedArgs}</code></pre>
-            )}
+        <c.Div className="arc-tool-body">
+            {formattedArgs && <Preformatted className="arc-tool-args">{formattedArgs}</Preformatted>}
 
             {record.running && (
-                <div className="arc-tool-running">{t('Running...')}</div>
+                <c.Div className="arc-tool-running">{t('Running...')}</c.Div>
             )}
 
             {record.result && (
-                <div className="arc-tool-section">
-                    <div className="arc-tool-section-label">{t('Result')}</div>
-                    {record.result.text && (
-                        <pre className="arc-tool-result"><code>{record.result.text}</code></pre>
-                    )}
+                <c.Div className="arc-tool-section">
+                    <c.Div className="arc-tool-section-label">{t('Result')}</c.Div>
+                    {record.result.text && <Preformatted className="arc-tool-result">{record.result.text}</Preformatted>}
+                    {record.result.note && <c.Div className="arc-tool-note">{record.result.note}</c.Div>}
                     {record.result.pictures && record.result.pictures.length > 0 && (
-                        <div className="arc-tool-pictures">
-                            {record.result.pictures.map((pic, idx) => (
-                                <img
-                                    key={pic.name ? `${pic.name}-${idx}` : idx}
-                                    className="arc-tool-picture"
-                                    src={pic.url}
-                                    alt={pic.name ?? t('Tool output image {n}', { n: idx + 1 })}
-                                />
-                            ))}
-                        </div>
+                        <c.Div className="arc-tool-pictures">
+                            {record.result.pictures.map((pic, idx) => {
+                                const alt = pic.name ?? t('Tool output image {n}', { n: idx + 1 });
+                                return (
+                                    <c.Html key={pic.name ? `${pic.name}-${idx}` : idx}
+                                        fallback={<m.Span className="arc-tool-picture">{alt}</m.Span>}>
+                                        <img className="arc-tool-picture" src={pic.url} alt={alt} />
+                                    </c.Html>
+                                );
+                            })}
+                        </c.Div>
                     )}
-                </div>
+                </c.Div>
             )}
-        </div>
+        </c.Div>
     );
 }
 

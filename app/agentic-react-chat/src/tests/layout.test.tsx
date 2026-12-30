@@ -1,14 +1,16 @@
 import '@testing-library/jest-dom/vitest';
+import { initUi } from '@loyc/hydral/react';
+import { htmlHead } from '@loyc/hydral-html';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { chooseLanguage, mergeCatalogs, setTranslations, setTranslator, t, translate } from '../i18n.js';
+import { SettingToggle } from '../components/SettingControls.js';
 import { computeOverhangGeometry, OverhangSplitPane } from '../layout/OverhangSplitPane.js';
 import { SplitPane } from '../layout/SplitPane.js';
 import { legendReactivityAdapter } from '../adapters/legend-adapter.js';
 import { mobxReactivityAdapter } from '../adapters/mobx-adapter.js';
 import {
-    makeReactiveState, plainReactivityAdapter, reactive, runInAction, setReactivityAdapter, type ReactivityAdapter,
+    makeReactiveState, simpleReactivityAdapter, reactive, runInAction, setReactivityAdapter, type ReactivityAdapter,
 } from '../reactivity.js';
 import { makePartProps } from '../styles.js';
 import { darkTheme, lightTheme, themeToCssVars } from '../theme.js';
@@ -16,9 +18,7 @@ import { placePopover } from '../widgets/place-popover.js';
 
 afterEach(() => {
     cleanup();
-    setTranslator(undefined);
-    setTranslations({}, 'en');
-    setReactivityAdapter(plainReactivityAdapter);
+    setReactivityAdapter(simpleReactivityAdapter);
 });
 
 describe('computeOverhangGeometry', () => {
@@ -84,6 +84,19 @@ describe('placePopover', () => {
 });
 
 describe('OverhangSplitPane & SplitPane', () => {
+    it('Regression_2026_12_native_split skips browser focus listeners on other heads', () => {
+        initUi({ heads: [htmlHead, { rendersHtml: false }] });
+        const addListener = vi.spyOn(window, 'addEventListener');
+        try {
+            render(<OverhangSplitPane rightOpen left="ChatPane" right="RightPane" />);
+            expect(addListener.mock.calls.some(([event]) => event === 'blur')).toBe(false);
+        } finally {
+            cleanup();
+            addListener.mockRestore();
+            initUi({ heads: htmlHead });
+        }
+    });
+
     it('brings clicked pane to front without resizing', () => {
         const onFocus = vi.fn();
         render(
@@ -112,15 +125,10 @@ describe('OverhangSplitPane & SplitPane', () => {
     });
 });
 
-describe('i18n, styles, theme, and reactivity', () => {
-    it('translates via catalog and custom translator plugin', () => {
-        const catalog = mergeCatalogs([{ Send: { de: 'Senden' }, 'Ask {m}': { de: 'Frag {m}' } }]);
-        expect(translate(catalog, 'de', 'Send')).toBe('Senden');
-        expect(translate(catalog, 'de', 'Ask {m}', { m: 'Qwen' })).toBe('Frag Qwen');
-        expect(chooseLanguage(['fr-CA', 'en-US'])).toBe('fr');
-
-        setTranslator(en => `[custom:${en}]`);
-        expect(t('Archive')).toBe('[custom:Archive]');
+describe('styles, theme, and reactivity', () => {
+    it('Regression_2026_12_native_toggle names a setting switch independently of HTML labels', () => {
+        render(<SettingToggle label="Group by folder" checked={false} onChange={() => {}} />);
+        expect(screen.getByRole('switch')).toHaveAttribute('aria-label', 'Group by folder');
     });
 
     it('appends className by default and replaces only when replaceClass is true', () => {
@@ -136,7 +144,7 @@ describe('i18n, styles, theme, and reactivity', () => {
 
 describe('reactive state', () => {
     const adapters: [string, ReactivityAdapter][] = [
-        ['plain', plainReactivityAdapter],
+        ['simple', simpleReactivityAdapter],
         ['MobX', mobxReactivityAdapter],
         ['Legend', legendReactivityAdapter],
     ];

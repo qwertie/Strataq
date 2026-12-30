@@ -1,9 +1,11 @@
+import { c } from '@loyc/hydral/react';
 import { DataTable, SortDirection, useWatched, WatchableArray, type DataTableColumn } from 'datatable-tree';
 import React, { useMemo, useRef, useState } from 'react';
 
-import { t } from '../i18n.js';
 import { makePartProps } from '../styles.js';
+import { t } from '../translation.js';
 import type { ParsedMarkdownTable, PartStyle } from '../types.js';
+import { PlainTable } from './PlainTable.js';
 
 /** Props for `MarkdownTable`. */
 export interface MarkdownTableProps extends PartStyle {
@@ -28,8 +30,17 @@ const MAX_WORD_CHARS = 24;
 
 /** Renders a parsed Markdown table with `datatable-tree`'s `DataTable`, so users can sort, unsort
  *  and resize its columns. Pass it as `markdownRenderers.table`, and import
- *  'datatable-tree/datatable.css' once alongside 'agentic-react-chat/chat.css'. */
+ *  'datatable-tree/datatable.css' once alongside 'agentic-react-chat/chat.css'. Heads that cannot
+ *  render HTML show a `PlainTable`. */
 export function MarkdownTable(p: MarkdownTableProps) {
+    return (
+        <c.Html fallback={<PlainTable table={p.table} className={p.className} style={p.style} />}>
+            <MarkdownTableHtml {...p} />
+        </c.Html>
+    );
+}
+
+function MarkdownTableHtml(p: MarkdownTableProps) {
     const [sortBy] = useState(() => new WatchableArray<[string, SortDirection]>());
     useWatched(sortBy);
     // Widths the user dragged, which outlast new suggestions as a streaming table grows

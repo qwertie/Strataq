@@ -272,7 +272,8 @@ function convertMessageToOpenAI(msg: ProviderMessage): OpenAIMessageWire {
         return {
             role: 'tool',
             tool_call_id: msg.toolCallId ?? '',
-            content: msg.content,
+            // Some servers accept only a string here
+            content: msg.note ? `${msg.content}\n✂ ${msg.note}` : msg.content,
         };
     }
 

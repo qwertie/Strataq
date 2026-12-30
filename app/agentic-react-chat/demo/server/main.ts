@@ -1,19 +1,21 @@
-// Starts the demo: `npm start -- [--port 8787] [--data DIR] [--folder DIR] [--open]` in `demo/`.
+// Starts the demo: `npm start -- [arguments]` in `demo/`. Its README lists the arguments.
 import { spawn } from 'node:child_process';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
-import { makeClaudeCodeHarness, makeCodexHarness } from 'agentic-react-chat/harness-node';
 import { createServer as createViteServer, type ViteDevServer } from 'vite';
 
 import { makeDemoServer } from './demo-server.js';
+import { makeCliHarnesses } from './demo-settings.js';
 
 const demoDir = fileURLToPath(new URL('..', import.meta.url));
 const { values: args } = parseArgs({
     options: {
         port: { type: 'string', default: '8787' },
+        host: { type: 'string', default: '127.0.0.1' },
+        name: { type: 'string' },
         data: { type: 'string', default: path.join(demoDir, 'data') },
         folder: { type: 'string' },
         open: { type: 'boolean', default: false },
@@ -24,15 +26,21 @@ const defaultFolder = path.resolve(args.folder ?? path.join(dataDir, 'workspace'
 await mkdir(defaultFolder, { recursive: true });
 
 let vite: ViteDevServer | undefined;
-const demo = makeDemoServer({
+const demo = await makeDemoServer({
     dataDir,
     defaultFolder,
-    harnesses: [makeClaudeCodeHarness({ cwd: defaultFolder }), makeCodexHarness({ cwd: defaultFolder })],
+    name: args.name,
+    cliHarnesses: makeCliHarnesses(defaultFolder),
     servePage: (req, res) => vite?.middlewares(req, res),
 });
 vite = await createViteServer({
     configFile: path.join(demoDir, 'vite.config.ts'),
-    server: { middlewareMode: true, ws: { server: demo.server } },
+    server: {
+        middlewareMode: true,
+        ws: { server: demo.server },
+        // Other devices reach it by names that Vite can't know
+        allowedHosts: args.host === '127.0.0.1' ? undefined : true,
+    },
     appType: 'spa',
 });
 
@@ -49,9 +57,12 @@ demo.server.on('error', (error: NodeJS.ErrnoException) => {
     }
     void vite?.close().finally(() => process.exit(1));
 });
-demo.server.listen(port, '127.0.0.1', () => {
+demo.server.listen(port, args.host, () => {
     console.log(`agentic-react-chat demo: ${url}`);
     console.log(`Data: ${dataDir}`);
+    if (args.host !== '127.0.0.1') {
+        console.log(`Code to pair a device: ${demo.backend.makePairingCode()}`);
+    }
     console.log(`Default working folder: ${defaultFolder}`);
     if (args.open) {
         openInBrowser(url);

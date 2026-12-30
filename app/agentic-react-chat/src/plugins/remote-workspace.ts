@@ -1,13 +1,19 @@
+import { decodeBase64 } from '../store/encoding.js';
 import type {
     FileContextAction,
     ToolCallResult,
     ToolDefinition,
     ToolExecutionContext,
     ToolPlugin,
-    WorkspaceAdapter,
+    WorkspaceTools,
     WorkspaceFileEntry,
     WorkspaceSearchHit,
 } from '../types.js';
+import { makeFileTools, makeRunTool, type RunCodeOptions, type RunLanguage } from './run-tools.js';
+import { describeWorkingFolder } from '../core/folders.js';
+import { parseFolder } from '../folder-ref.js';
+import { makeFolderTools } from './folder-tools.js';
+import { makeHelperScript, makeHelpersPrompt } from './workspace-helpers.js';
 
 /** Result returned by a remote Node/desktop script execution endpoint. */
 export interface RemoteScriptResult {
@@ -45,6 +51,28 @@ export interface RemoteWorkspaceTransport {
     resolveHtmlPreview?(path: string, workingFolder?: string): Promise<{ html?: string; url?: string; error?: string }>;
     getBranch?(workingFolder?: string): Promise<string | undefined>;
     runScript?(input: RemoteScriptInput): Promise<RemoteScriptResult>;
+
+    // For the `copy` tool:
+    /** Tells what is at `path`, or `undefined` if nothing is. */
+    stat?(path: string, workingFolder?: string): Promise<FileStat | undefined>;
+    /** Lists all files below the folder `path`, with paths relative to it. */
+    listTree?(path: string, workingFolder?: string): Promise<(FileStat & { path: string })[]>;
+    /** Reads up to `length` bytes, as base64. */
+    readChunk?(path: string, offset: number, length: number, workingFolder?: string): Promise<string>;
+    /** Writes bytes as base64 to a transfer's staging file. Reuse `id` for its chunks; `finish`
+     *  replaces the destination, while `cancel` removes the staging file. */
+    writeChunk?(
+        path: string, offset: number, data: string,
+        options: { id: string; finish?: boolean; cancel?: boolean; mode?: number }, workingFolder?: string,
+    ): Promise<void>;
+}
+
+/** Properties of a file or folder. */
+export interface FileStat {
+    isFolder?: boolean;
+    size: number;
+    /** Its Unix permissions, on systems that have them. */
+    mode?: number;
 }
 
 /** Configuration options for `makeRemoteWorkspacePlugin`. */
@@ -57,41 +85,62 @@ export interface RemoteWorkspaceOptions {
     fetch?: typeof fetch;
     /** Optional per-operation callbacks that take precedence over `baseUrl` HTTP calls. */
     transport?: Partial<RemoteWorkspaceTransport>;
+    /** Tells which machines a folder may be on (`parseFolder`), if the transport can use others. */
+    machines?: { ownName: string; list(): readonly string[] };
     /** Optional OS folder picker callback (e.g. Tauri dialog) for choosing a working folder. */
     pickFolder?: (current?: string) => Promise<string | undefined>;
     /** Host-provided context menu actions for workspace files. */
     fileContextActions?: readonly FileContextAction[];
-    /** Whether to register the `run_js` tool (default: true). */
+    /** Whether the `run` tool runs JavaScript (`js`) in Node with the workspace helpers (default:
+     *  true). Without it (and without `runLanguages`), only `write` and `edit` are available. */
     enableJsRunner?: boolean;
-    /** Whether `run_js` accepts TypeScript (`language: 'ts'`, default: true). */
+    /** Whether `run` also takes TypeScript (`ts`), which needs Node 22.13 or later (default: true). */
     allowTypeScript?: boolean;
+    /** More languages for the `run` tool (e.g. `py`), replacing built-in ones of the same name. */
+    runLanguages?: Readonly<Record<string, RunLanguage>>;
 }
+
+const FOLDERS_PROMPT = [
+    'Tools take the name of an open folder first, and reach only files in it. To use another folder (e.g. a',
+    'worktree or another repository), open it with `openFolder`, and close it when you no longer need it.',
+].join('\n');
 
 /** Creates a folder-backed workspace `ToolPlugin` delegating to custom callbacks or HTTP routes. */
 export function makeRemoteWorkspacePlugin(options: RemoteWorkspaceOptions): ToolPlugin {
     const enableJsRunner = options.enableJsRunner ?? true;
-    const allowTypeScript = options.allowTypeScript ?? true;
-    const adapter = makeRemoteWorkspaceAdapter(options);
-
-    const tools: ToolDefinition[] = [
-        makeReadFilesTool(adapter),
-        makeWriteFilesTool(adapter),
-        makeListFilesTool(adapter),
-    ];
-
+    const workspace = makeRemoteWorkspaceTools(options);
+    const languages: Record<string, RunLanguage> = {};
     if (enableJsRunner) {
-        tools.push(makeRunJsTool(options, allowTypeScript));
+        languages.js = makeNodeLanguage(options, false);
+        if (options.allowTypeScript ?? true) {
+            languages.ts = makeNodeLanguage(options, true);
+        }
     }
-
+    const helperLanguages = Object.keys(languages).filter(name => !Object.hasOwn(options.runLanguages ?? {}, name));
+    Object.assign(languages, options.runLanguages);
+    const tools: ToolDefinition[] = [...makeFileTools(workspace, true), ...makeFolderTools(options)];
+    if (Object.keys(languages).length > 0) {
+        tools.push(makeRunTool(languages, options.machines));
+    }
     return {
         id: 'remote-workspace',
         tools,
-        workspace: adapter,
-        systemPromptFragment: makeRemotePrompt(enableJsRunner, allowTypeScript),
+        workspace,
+        systemPromptFragment: ({ folders = [] }) => [
+            folders.length > 0 ? describeWorkingFolder(folders[0]) : '',
+            FOLDERS_PROMPT,
+            describeMachines(options.machines),
+            helperLanguages.length > 0
+                ? `For \`run\` with ${helperLanguages.map(name => `\`${name}\``).join(' or ')}:\n`
+                    + `${makeHelpersPrompt(true)}\nIn Node, \`fs\` is node:fs, and \`import\` works as in a `
+                    + 'module in the working folder (also for its .ts files).'
+                : 'Use the `write` and `edit` tools to change files.',
+        ].filter(Boolean).join('\n'),
     };
 }
 
-function makeRemoteWorkspaceAdapter(options: RemoteWorkspaceOptions): WorkspaceAdapter {
+/** Makes the workspace of a `makeRemoteWorkspacePlugin` with the same options. */
+export function makeRemoteWorkspaceTools(options: RemoteWorkspaceOptions): WorkspaceTools {
     const transport = options.transport;
 
     return {
@@ -141,6 +190,10 @@ function makeRemoteWorkspaceAdapter(options: RemoteWorkspaceOptions): WorkspaceA
             if (transport?.downloadFile) {
                 return transport.downloadFile(path, workingFolder);
             }
+            if (transport?.readFiles) {
+                const file = await readFile(path, workingFolder);
+                return new Blob([file.encoding === 'base64' ? decodeBase64(file.content) : file.content]);
+            }
             const url = buildFileRouteUrl(options.baseUrl, path, workingFolder);
             const fetchImpl = options.fetch ?? globalThis.fetch;
             const res = await fetchImpl(url, {
@@ -164,6 +217,9 @@ function makeRemoteWorkspaceAdapter(options: RemoteWorkspaceOptions): WorkspaceA
             if (transport?.resolveHtmlPreview) {
                 return transport.resolveHtmlPreview(path, workingFolder);
             }
+            if (transport?.readFiles) {
+                return { html: (await readFile(path, workingFolder)).content };
+            }
             return { url: buildFileRouteUrl(options.baseUrl, path, workingFolder) };
         },
 
@@ -174,144 +230,45 @@ function makeRemoteWorkspaceAdapter(options: RemoteWorkspaceOptions): WorkspaceA
             return (await postJson<{ branch?: string }>(options, '/branch', { workingFolder })).branch;
         },
     };
-}
 
-function makeReadFilesTool(adapter: WorkspaceAdapter): ToolDefinition {
-    return {
-        name: 'read_files',
-        description: 'Read one or more files from the active working folder in a single call.',
-        parameters: {
-            type: 'object',
-            properties: {
-                paths: {
-                    type: 'array',
-                    items: { type: 'string' },
-                    description: 'List of relative or workspace file paths to read.',
-                },
-            },
-            required: ['paths'],
-        },
-        execute: async (args, ctx) => {
-            const paths = parseStringArray(args.paths);
-            if (!paths || paths.length === 0) {
-                return { ok: false, text: 'read_files requires a non-empty "paths" array.' };
-            }
-            const result = await adapter.readFiles(paths, ctx.workingFolder);
-            return { ok: true, text: JSON.stringify(result) };
-        },
-    };
-}
-
-function makeWriteFilesTool(adapter: WorkspaceAdapter): ToolDefinition {
-    return {
-        name: 'write_files',
-        description: 'Create or overwrite one or more files in the active working folder in a single call.',
-        parameters: {
-            type: 'object',
-            properties: {
-                files: {
-                    type: 'array',
-                    items: {
-                        type: 'object',
-                        properties: {
-                            path: { type: 'string' },
-                            content: { type: 'string' },
-                            encoding: { type: 'string', enum: ['utf8', 'base64'] },
-                        },
-                        required: ['path', 'content'],
-                    },
-                    description: 'Files to write to the working folder.',
-                },
-            },
-            required: ['files'],
-        },
-        execute: async (args, ctx) => {
-            const files = parseWriteFileItems(args.files);
-            if (!files || files.length === 0) {
-                return { ok: false, text: 'write_files requires a non-empty "files" array.' };
-            }
-            const result = await adapter.writeFiles(files, ctx.workingFolder);
-            return { ok: true, text: JSON.stringify(result) };
-        },
-    };
-}
-
-function makeListFilesTool(adapter: WorkspaceAdapter): ToolDefinition {
-    return {
-        name: 'list_files',
-        description: 'List files in the active working folder, optionally filtered by a path prefix.',
-        parameters: {
-            type: 'object',
-            properties: {
-                prefix: {
-                    type: 'string',
-                    description: 'Optional subfolder or path prefix to filter results.',
-                },
-            },
-        },
-        execute: async (args, ctx) => {
-            const prefix = typeof args.prefix === 'string' ? args.prefix : undefined;
-            const entries = await adapter.listFiles(prefix, ctx.workingFolder);
-            return { ok: true, text: JSON.stringify(entries) };
-        },
-    };
-}
-
-function makeRunJsTool(options: RemoteWorkspaceOptions, allowTypeScript: boolean): ToolDefinition {
-    const languageProp = allowTypeScript
-        ? {
-            type: 'string',
-            enum: ['js', 'ts'],
-            description: 'Script language: "js" (default) or "ts" for TypeScript.',
+    async function readFile(path: string, workingFolder?: string) {
+        const file = (await transport?.readFiles?.([path], workingFolder))?.[path];
+        if (!file || file.error) {
+            throw new Error(file?.error ?? `File not found: ${path}`);
         }
-        : undefined;
-
-    const properties: Record<string, unknown> = {
-        code: {
-            type: 'string',
-            description: allowTypeScript
-                ? 'JavaScript or TypeScript source code to run in Node.'
-                : 'JavaScript source code to run in Node.',
-        },
-        timeout_ms: {
-            type: 'number',
-            description: 'Optional execution timeout in milliseconds.',
-        },
-    };
-    if (languageProp) {
-        properties.language = languageProp;
+        return file;
     }
+}
 
+/** Runs JavaScript, or TypeScript if `typescript`, in Node with the workspace helpers. The script
+ *  strips TypeScript's types itself, so it always goes to the server as JavaScript. */
+function makeNodeLanguage(options: RemoteWorkspaceOptions, typescript: boolean): RunLanguage {
+    const name = typescript ? 'TypeScript' : 'JavaScript';
     return {
-        name: 'run_js',
-        description: allowTypeScript
-            ? 'Run JavaScript or TypeScript in Node inside the working folder with `node:fs` and built-in `fetch`.'
-            : 'Run JavaScript in Node inside the working folder with `node:fs` and built-in `fetch`.',
-        parameters: {
-            type: 'object',
-            properties,
-            required: ['code'],
+        description: `${name} to run in Node in the working folder, with the workspace helpers.`,
+        run(code, runOptions, ctx) {
+            // A script can only reach the folders on its own machine
+            const { machine } = runOptions;
+            const folders = ctx.folders.map(({ name: key, folder }) => ({ key, folder, ...parseFolder(folder) }))
+                .filter(item => item.machine === machine);
+            if (folders.length === 0) {
+                const text = `No folder on ${machine ?? 'that machine'} is open. Open one first with openFolder.`;
+                return Promise.resolve({ ok: false, text });
+            }
+            const paths = Object.fromEntries(folders.map(({ key, path }) => [key, path || '.']));
+            const script = makeHelperScript(code, 'node', typescript, paths);
+            return executeRemoteScript(script, runOptions, { ...ctx, workingFolder: folders[0].folder }, options);
         },
-        execute: (args, ctx) => executeRemoteScript(args, ctx, options, allowTypeScript),
     };
 }
 
 async function executeRemoteScript(
-    args: Record<string, unknown>,
+    code: string,
+    { timeoutMs }: RunCodeOptions,
     ctx: ToolExecutionContext,
     options: RemoteWorkspaceOptions,
-    allowTypeScript: boolean,
 ): Promise<ToolCallResult> {
-    const code = typeof args.code === 'string' ? args.code : '';
-    if (!code.trim()) {
-        return { ok: false, text: 'run_js requires a non-empty "code" string.' };
-    }
-
-    const language: 'js' | 'ts' = allowTypeScript && args.language === 'ts' ? 'ts' : 'js';
-    const timeoutMs = typeof args.timeout_ms === 'number' && Number.isFinite(args.timeout_ms) && args.timeout_ms > 0
-        ? args.timeout_ms
-        : undefined;
-
+    const language = 'js';
     const started = Date.now();
     const input: RemoteScriptInput = {
         code,
@@ -367,21 +324,6 @@ function formatRemoteScriptResult(res: RemoteScriptResult, elapsedMs: number): T
     };
 }
 
-function makeRemotePrompt(enableJsRunner: boolean, allowTypeScript: boolean): string {
-    const parts = [
-        'You have access to the active working folder via `read_files`, `write_files`, and `list_files`.',
-        'Batch multiple paths in `read_files` and `write_files` to reduce round-trips.',
-    ];
-    if (enableJsRunner) {
-        parts.push(
-            allowTypeScript
-                ? 'Use `run_js` to run JavaScript or TypeScript in Node with `node:fs` and built-in `fetch`.'
-                : 'Use `run_js` to run JavaScript in Node with `node:fs` and built-in `fetch`.',
-        );
-    }
-    return parts.join(' ');
-}
-
 async function postRequest(
     options: RemoteWorkspaceOptions,
     route: string,
@@ -434,41 +376,19 @@ function buildFileRouteUrl(baseUrl: string | undefined, path: string, workingFol
     return `${base}?${params.toString()}`;
 }
 
-function parseStringArray(value: unknown): string[] | undefined {
-    if (!Array.isArray(value)) {
-        return undefined;
-    }
-    const items: string[] = [];
-    for (const item of value) {
-        if (typeof item === 'string') {
-            items.push(item);
-        }
-    }
-    return items;
-}
-
-function parseWriteFileItems(
-    value: unknown,
-): { path: string; content: string; encoding?: 'utf8' | 'base64' }[] | undefined {
-    if (!Array.isArray(value)) {
-        return undefined;
-    }
-    const items: { path: string; content: string; encoding?: 'utf8' | 'base64' }[] = [];
-    for (const raw of value) {
-        if (typeof raw === 'object' && raw !== null) {
-            const rec = raw as Record<string, unknown>;
-            if (typeof rec.path === 'string' && typeof rec.content === 'string') {
-                const encoding = rec.encoding === 'base64' ? 'base64' : 'utf8';
-                items.push({ path: rec.path, content: rec.content, encoding });
-            }
-        }
-    }
-    return items;
-}
-
 function formatError(err: unknown): string {
     if (err instanceof Error) {
         return err.message;
     }
     return String(err);
+}
+
+function describeMachines(machines: RemoteWorkspaceOptions['machines']): string {
+    const others = machines?.list() ?? [];
+    return others.length === 0 ? '' : [
+        `You run on the machine ${machines?.ownName}, and can also use folders on: ${others.join(', ')}.`,
+        '`run` runs code on the working folder\'s machine unless you pass `machine`, and reaches only the folders',
+        `there. If you have other tools for files and commands, they only reach ${machines?.ownName}.`,
+        'To copy files between machines, use `copy`.',
+    ].join('\n');
 }

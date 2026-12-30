@@ -74,47 +74,100 @@ entries last within each step.
 - **Open question:** two API harnesses get their id from `provider.id` ('openai' / 'anthropic'),
   so two OpenAI-compatible providers need distinct `id`s; the controller throws on duplicates.
 
-## Claude Code and Codex adapters, browser-to-Node link
+## The backend and its clients
 
-- **Layout.** `agentic-react-chat/harness-node` (Node only) has `makeClaudeCodeHarness`,
-  `makeCodexHarness` and `makeHarnessHost`. The browser side, `makeRemoteHarnesses`, is in the
-  main package. They speak JSON messages over **one WebSocket** (`harnesses/remote-protocol.ts`).
-  The library depends on no WebSocket package: the host takes any socket with `send`, `close` and
-  `addEventListener` (browser `WebSocket` and the `ws` package's both qualify), so the app picks
-  its server and does authentication. The README warns that `serve` does no authentication.
+- **Engine and view model.** `LocalEngine` keeps conversations and runs agents; `ArcViewModel` is what
+  one page shows of them. `RemoteEngine` is the same interface over a socket to a `LocalEngine` that
+  a backend serves (`serveEngine`). So an app can have its engine in the page, in its own process (a
+  terminal app) or in a backend, and nothing above the engine changes.
+- **A run lives in the backend**, so it goes on when the page closes. Tools run there too; a page has
+  the same plugins only to draw their cards and settings.
+- **What goes over the wire.** `rpc.ts` has calls (with cancellation) and events, on a named channel
+  of one WebSocket (terminals use another). The library depends on no WebSocket package: `serve` takes
+  any socket with `send`, `close` and `addEventListener`. A client mirrors all metadata, but gets
+  turns only of conversations that it loaded. A turn in progress is sent as what changed since the
+  client's last version, at most every 50 ms.
+- **Losing the connection.** The client reconnects, takes over the backend's state and loads the
+  windows it shows again. Calls made meanwhile wait; those cut off fail, and a prompt that may not
+  have arrived goes back in the prompt area.
+- **New chats** stay in the client's memory until their prompt is started, as nothing should be left
+  of ones that aren't used.
+
+## Several machines
+
+- **No named configurations.** Where a conversation runs and is stored is one machine: the backend it
+  was started on. Where its tools work is a property of each folder. Copies elsewhere are optional.
+  Every combination follows from these.
+- **A folder's name can include its machine** (`folder-ref.ts`): `C:\project @ Desktop`. So everything
+  that keeps or passes on a working folder works for other machines without a second field, and the
+  user can type it. Only `makeRoutedWorkspace` and the harnesses take it apart.
+- **Open folders.** Each tool call of a folder workspace names an open folder first, so an agent must
+  open a new tree (`openFolder`) before using it, and the sidebar can show where it works. The user
+  chooses the first folder. The scripts' helpers and the file tools enforce this; it is for clarity,
+  not safety, as scripts still have `fs`.
+- **`run` works on one machine per call**, by default the working folder's. Files get from one machine
+  to another with `copy`, a tool rather than a helper in scripts: a script is a process of its own on
+  one machine, so it would need a way to call the backend. The model sees only a count and size.
+- **Claude Code's and Codex's own tools** only reach the machine that they run on. If the working folder is
+  elsewhere, they start in the default folder and the system prompt sends them to the chat's tools.
+- **Trust.** A backend trusts devices that the user paired with a code (8 digits, one device, 5 minutes, 5
+  wrong tries). Only hashes of their tokens are stored. Another machine's backend is such a device.
+- **A machine has one name everywhere**, which it tells when it is paired, so folder names mean the same on
+  all machines.
+- **Reaching a machine through another.** A backend passes on a client's connection to a machine that it
+  is paired with, so a page needs only one address, and tokens stay with the backends.
+- **Not done:** one list with the conversations of several machines (the demo switches between them),
+  and terminals on other machines except through their own backends.
+
+## Mirroring
+
+- `makeMirror` keeps copies of conversations on machines that the user chose, when they change (once the
+  agent stops) and every five minutes. Any copy can be continued.
+- It remembers the version (a hash of the shared metadata) on which two machines last agreed. If one
+  side changed since, the other takes it over. If both did, the other machine's version becomes a
+  conversation of its own, with a note where they part. Only turns that differ are sent.
+- Deleting a copy leaves the others alone, and it comes back only if the conversation goes on.
+- While a copy is stored, no run can start in the conversation (`ActiveConversation.hold`).
+- Subagents of a version that was split off stay with the original conversation.
+- Harness sessions, follow-ups and drafts stay with their machine. The first prompt on another machine
+  starts a session there with a transcript.
+
+## Claude Code and Codex adapters
+
 - **Optional peers:** `@anthropic-ai/claude-agent-sdk` and `@modelcontextprotocol/sdk`, both
-  imported lazily, so `harness-node` loads without them (Codex needs no package).
-- **Tools stay in the browser.** The host turns the chat's tool specs into proxy tools that ask
-  the browser to run the real `ToolDefinition` with the real run context, and forwards `askUser`
-  the same way. Claude Code gets them as an in-process MCP server (`arc`, raw JSON Schema via
+  imported lazily, so `agentic-react-chat/backend` loads without them (Codex needs no package).
+- **The chat's tools.** Claude Code gets them as an in-process MCP server (`arc`, raw JSON Schema via
   `McpServer.server.setRequestHandler`, no zod); Codex gets them as `dynamicTools` (needs
-  `experimentalApi`). The chat's own tools are allowed in `canUseTool` without asking (using
-  `allowedTools` made the SDK warn that it shadows `canUseTool`).
+  `experimentalApi`), which a resumed thread keeps. The chat's own tools are allowed in `canUseTool`
+  without asking (using `allowedTools` made the SDK warn that it shadows `canUseTool`).
 - **Sessions.** Claude Code: one long-lived `query()` process per conversation in streaming-input
   mode, so later messages reuse it; model changes use `setModel`, effort changes use
   `applyFlagSettings`. Codex: one `codex app-server` process per harness, one Codex thread per
-  conversation; model and effort go on each `turn/start`. Host sessions outlive a browser
-  connection, so a reloaded page continues them (in-memory only: a host restart starts over).
+  conversation; model and effort go on each `turn/start`.
+- **Resuming.** `ThreadMeta.sessions` keeps the id of each harness's session, its folder (Claude Code
+  finds a session only from there) and the last turn it saw. After a restart, the session is resumed
+  if the conversation still has that turn at the same place. If the harness can't resume it, a new
+  session gets the transcript. Codex refuses to resume a thread that another Codex process has open,
+  so the backend waits for Codex to exit when it closes.
 - **Catching up (`planHarnessInput`).** Each session remembers the turn ids it has seen. If they
   are a prefix of the history, it sends only the new user messages, preceded by a plain-text
   transcript of any turns another harness did in between. Otherwise (first run, rewind, retry)
-  it starts a new session and sends the whole transcript. No resume
-  state is persisted (e.g. Claude session ids), since the history can always reseed a session.
+  it starts a new session and sends the whole transcript.
 - **Permission prompts** use `askUser` with `source: 'harness'` and `detail` (the command);
   `QuestionCard` draws them with a dashed warning border and a "Permission" badge. Options:
   Allow / Allow for this session / Deny; typing a reply denies with that reason (Claude Code
   passes the reason to the model; Codex's decline has no reason field).
 - **Steps.** Both adapters report `step_end` only when no tool is running, so Send soon never cuts
   a parallel tool short. Tools still running when a turn ends get a `Not run: <reason>` result.
-- **Subagent messages** (Claude Code messages with `parent_tool_use_id`) are skipped until subagent support lands.
 - **Smoke tests** (2026-12-14, real CLIs): Claude Code 0.3.346 SDK with `haiku` and Codex
   0.177.3 with `gpt-6-luna` both listed models, called the chat's `probe` tool, ran their own
-  tools (Bash) and continued the session for a second message.
+  tools (Bash) and continued the session for a second message. On 2026-12-25, Claude Code 2.1.354
+  (`haiku`) and Codex 0.179.0 also resumed their sessions after a restart of the backend, with the
+  chat's `run` tool, and compacted them on `/compact`.
 - **Open:** title generation skips Claude Code/Codex (no `generateText`; the controller uses
-  another harness that has one, or none). Codex's process isn't stopped by `host.close()`.
+  another harness that has one, or none).
   `item/tool/requestUserInput`, MCP elicitations and Codex's `turn/steer` are not handled.
-  Codex "decline" vs "cancel" semantics are unverified. Strataq's server would need to host the
-  harnesses to use them.
+  Codex "decline" vs "cancel" semantics are unverified.
 
 ## Subagents
 
@@ -125,7 +178,7 @@ entries last within each step.
   sees only the call's result (the report). The UI draws the nested turn under the tool card,
   with a tooltip saying only the report reaches the agent.
 - **Stopping.** `AgentSession.stopAgent(agentId)` stops one subagent (Stop button on its view).
-  The composer's Stop asks "Also stop N running subagent(s)?" first when any run. **Interrupt**
+  The prompt area's Stop asks "Also stop N running subagent(s)?" first when any run. **Interrupt**
   (a `FollowupInterrupt` abort reason, which survives the WebSocket) lets subagents finish: the
   main agent stops after the step that spawned them.
 - **API harness:** `makeApiHarness(provider, { subagents: true })` offers a `spawn_agent` tool
@@ -174,7 +227,7 @@ entries last within each step.
   calls become subagents: Claude Code also reports long-running Bash commands as tasks.
 - A failed `setModel`/`applyFlagSettings` now replaces the Claude Code query like any other
   failure. A finished subagent's (and the main turn's) tool cards that never got a result end
-  with "Ended without a result." The composer's Stop confirmation resets when the conversation
+  with "Ended without a result." The prompt area's Stop confirmation resets when the conversation
   changes or the run ends.
 
 ## Subagents as conversations, and turns the agent starts on its own
@@ -201,7 +254,7 @@ entries last within each step.
   with `sender: 'harness'`, since the model sees it. A wake makes the conversation busy like a
   send (messages sent meanwhile queue), and a wake that arrives while busy runs after the current
   turn. The Claude adapter reads each process's messages for its whole life (`startMessagePump`),
-  and a run ends at its own `result`, so the composer is free while background subagents work.
+  and a run ends at its own `result`, so the prompt area is free while background subagents work.
 - **Notice text.** Claude Code doesn't emit the text it injects; the adapter uses a
   `task-notification` user message if one comes, or else `Background agent "<name>" <status>:
   <summary>` from `task_notification`.
@@ -271,7 +324,7 @@ folder would ask first, e.g. in a `QuestionCard`: "Claude Code does not support 
 mid-conversation, so changing it will restart it and rebuild the conversation, which stops 2
 running sub-agents. [Switch and send] [Soft folder change and send] [Cancel]". Checking at send
 time, not when the folder is picked, avoids a race with subagents the agent starts in between.
-The composer's folder, context and attachment widgets would also take per-harness facts (e.g.
+The prompt area's folder, context and attachment widgets would also take per-harness facts (e.g.
 attachment limits) from that shared code, with one shared component drawing them.
 
 ## Terminals, the BottomTray and signing in
@@ -292,3 +345,104 @@ attachment limits) from that shared code, with one shared component drawing them
   > now occupies, not also right-sidebar space
 - Asked about lifetime (per conversation, starting in its working folder, kept by the server
   across reloads, vs. global): per conversation.
+
+## Tool results that would fill the context window
+
+- **One choke point.** Every harness runs the chat's tools through `executeToolCall`, which now
+  shortens each result with `limitToolResult` (`harnesses/tool-result-limit.ts`): it keeps the
+  start (2/3) and end (1/3) of the text, cut at line ends, and the first pictures that fit in half
+  the budget, and says in the text what it left out and how to see it (ask for less at a time).
+  The shortened text is what the transcript stores and shows, so the conversation still shows what
+  the model sees. The API harness preserves `truncated` for the tool card's "Truncated" badge;
+  native harnesses rebuild results from SDK events, which do not preserve that flag.
+- **Budgets.** A result may take at most 25K tokens, however big the window: a user who enlarges
+  the window shouldn't see it fill faster. Claude Code limits its file reads and MCP results to
+  25K tokens (Bash output to 30K characters); Codex limits shell and MCP output to 10K tokens.
+  That's all Claude Code and Codex get, since they don't tell ARC the window. `makeApiHarness` knows
+  it from `AgentRunRequest.maxContext` (the model's `ProviderCapabilities.maxContext`, which
+  `TurnRunner` passes, including over the remote protocol): a result may take no more than an
+  eighth of a window smaller than 200K tokens, nor more than its share of what is left after room
+  for the next response, split among the step's remaining calls. `spawn_agent` reports get the same
+  budget. The room kept for the response is `maxTokens` (4096 when unset), but at most half the
+  window, so that a `maxTokens` as big as the window can't squeeze every result to nothing.
+  Omission notices count toward the result budget; if even the notice cannot fit, it is shortened
+  or omitted too, while the API harness still marks the result `truncated`.
+- **Estimates.** Tokens are guessed at three characters each (code and JSON run denser than
+  prose's four) and 1600 per picture. The context in use is the provider's last reported prompt
+  plus output, plus estimates of the messages added since. (Anthropic's `input_tokens` excludes
+  cache reads, so this undercounts if prompt caching is ever turned on.)
+- **Limits of the guarantee.** Three characters per token and 1600 per picture are estimates,
+  not upper bounds. Message framing costs tokens too. Native harnesses control their own built-in
+  tools; ARC limits the tools registered by the chat. The fixed cap used without context usage
+  cannot ensure that a series of results fits in the remaining window. These limits reduce the
+  risk of context overflow but do not guarantee that every provider request fits.
+- **Not built:** saving the full output somewhere the agent can page through it (as Claude Code
+  does), since not every chat has a workspace.
+
+## Compaction
+
+Claude Code and Codex compact their own conversations. `makeApiHarness` does it for inference APIs
+(`harnesses/compaction.ts`):
+
+- **When:** before a request, once the context leaves less room than a response plus an eighth of the
+  window (so any one tool result still fits); or after the server says that a request was too long,
+  as ARC may not know the window, or misjudge tokens; or when the user sends `/compact`, which every
+  harness supports (`AgentRunRequest.compact`).
+- **How:** the request for a summary is the last request plus one message, so a server with a prefix
+  cache (e.g. Strata's) has little new to read. If it wouldn't fit, long messages are cut in their
+  middle, and then the oldest are left out.
+- **What stays:** the system prompt, the summary, and the user's latest messages. These come before
+  the summary if the agent was already working on them, so that it doesn't start over, and after it
+  otherwise. The transcript keeps everything and shows the summary where it was made.
+  `getTurnsSinceSummary` rebuilds the same messages from it later.
+- **Not used:** Anthropic's compaction on demand (beta). Its advantage over a summary of our own is
+  keeping recent turns with their thinking, but we replace the whole history and don't send thinking
+  back. OpenAI's needs the Responses API, and its result is encrypted, so the transcript couldn't
+  show what the model sees.
+
+## Workspace tools: `run`, `write`, `edit`
+
+The workspace plugins used to offer `read_files` (whole files as JSON, the cheapest call and the
+one most likely to flood the context), `write_files`, `list_files` and `run_js`. Now they offer:
+
+- **`run`** runs code; the code goes in an argument named after its language (`js`, `ts`, or one a
+  host adds with `runLanguages`, e.g. `py`). JavaScript gets helpers predefined by one JS source
+  (`plugins/workspace-helpers.ts`) that runs in both Node and QuickJS over three file operations
+  each runtime supplies: `ls`, `lsRec` (skipping `node_modules` and dot-names by default), `read`
+  (lines numbered `N<tab>text`, stopping at 32768 chars), `text`, `find` (rg-style, 50 matches),
+  `write` and `edit`. Cut output ends with a line starting with ✂ that gives the call to continue;
+  file content can't fake it, since content lines start with a line number (or a path). A program
+  that is one expression shows its value; statements `return` one or use `console.log`. The client
+  puts the helpers in front of the code, so servers' `/run-script` routes didn't change; TypeScript
+  is stripped inside the script (`node:module`'s `stripTypeScriptTypes`).
+- **Imports (Node).** The code always runs as a real ES module, loaded from a `data:` URL: its
+  leading `import`s stay at the top and the rest becomes the body of its default export, an async
+  function. (A `Function` body can't see a module's names, and the server writes the script to a
+  temp folder, so neither hoisting imports nor running the script as a module would have found the
+  project's files.) A resolve hook (`module.registerHooks`, Node 22.15+) resolves the module's
+  imports as if it were a file in the working folder, so built-ins, project files (`.ts` too, which
+  Node strips) and the project's packages all work, and a missing local `.js` file falls back to
+  the `.ts` one, as in TypeScript's NodeNext style. Module code is strict. QuickJS keeps compiling
+  a `Function` and refuses `import`.
+- **`write {path, content}`** and **`edit {path, old, new, all?}`** take literal text in flat string
+  arguments: XML-style tool-call formats (Qwen and DeepSeek on Strataq) send those raw, while
+  nested arguments are always JSON-escaped.
+
+The common moves (list, search, read a range, tail) take 9–16 tokens to call, as in a shell, and
+users can read them as code. Without a JS runner, a workspace can only write files.
+
+- Asked whether the API should stop a 250K-token tool result: no, OpenAI-style and Anthropic APIs
+  reject an oversized prompt but never shorten results; the agent loop must. Asked for a pit of
+  success for reading files:
+  > We're going to run in environments that don't have shells. And I don't like shells anyway
+  > because end users are less likely to understand what the shell commands mean than code. I want
+  > ARC to be a small library, but I want agents to minimize token spend.
+- On the helper API:
+  > rename files => filesIn; if you are thinking that it should scan the folder tree greedily, add
+  > args for what to skip (node_modules and dot-folders is an ok default) and whether to recurse at
+  > all [...] read should have an arg for total length limit so if there are many long lines it
+  > stops reading early; default 32 KB with an unmistakeable cutoff marker
+
+  and later "filesIn => ls, filesInRec => lsRec".
+- On the tool name: `run {"js": ...}` (the key names the language) instead of `run_js {"code": ...}`,
+  and "if we call it run, ARC should offer a hook for adding non-JS run languages".

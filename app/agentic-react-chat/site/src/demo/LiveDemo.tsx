@@ -1,18 +1,35 @@
-import { useEffect, useRef, useState } from 'react';
-import { AgentChat, autoTheme, makeApiHarness, makeIndexedDBStore } from 'agentic-react-chat';
+import {
+    ArcViewModel, ChatConfig, cx, makeApiHarness, makeIndexedDBStore, reactive, textIcons,
+    themeProps, type ChatConfigValue,
+} from 'agentic-react-chat';
+import { useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
 
+import { DemoControls } from './DemoControls.js';
+import { DemoMenuBar } from './DemoMenuBar.js';
+import { getWidgetSet, useDemoSettings, type ViewId, type WidgetSetId } from './demo-settings.js';
+import { makeEasterEggConfig } from './easter-eggs.js';
 import { makeFakeTerminals } from './fake-terminals.js';
+import { getBackendName, getPercent, ModelGate } from './ModelGate.js';
+import { DEMO_THEMES, flattenGradients } from './themes.js';
 import { makeTransformersProvider, type ModelStatus, type TransformersProvider } from './transformers-provider.js';
+import { CustomerServiceView } from './views/CustomerServiceView.js';
+import { DefaultView } from './views/DefaultView.js';
+import { PROJECTS, ProjectsView } from './views/ProjectsView.js';
+import type { DemoViewProps } from './views/view-parts.js';
+import { WizardView } from './views/WizardView.js';
+import { isHtmlSet, useWidgetSet, WidgetStage, WidgetTheme } from './widget-sets.js';
 
 const MODEL_NAME = 'Falcon-H1-Tiny-90M-Instruct';
 const SYSTEM_PROMPT = { native: '', user: 'You are a friendly, concise assistant.' };
 
 /**
- * A real `AgentChat` backed by Falcon-H1 Tiny running in the browser. The UI shows at once; the
- * ONNX runtime is prefetched when the demo scrolls into view, and the model loads when the user
- * clicks Load in an empty conversation or sends a message.
+ * A real ARC chat backed by Falcon-H1 Tiny running in the browser, assembled in one of several
+ * ways (`VIEWS`) from one shared `ArcViewModel`, with controls underneath that switch the view,
+ * the Hydral widget set, the theme and a few features. The UI shows at once; the ONNX runtime
+ * is prefetched when the demo scrolls into view, and the model loads when the user clicks Load in
+ * an empty conversation or sends a message.
  */
-export function LiveDemo() {
+export const LiveDemo = reactive(function LiveDemo() {
     const [status, setStatus] = useState<ModelStatus>({ phase: 'idle' });
     // The worker starts on the first prefetch() or load(), so creating the provider costs nothing.
     const [provider] = useState(() => makeTransformersProvider({
@@ -22,32 +39,72 @@ export function LiveDemo() {
         maxTokens: 512,
         onStatus: setStatus,
     }));
-    const [harnesses] = useState(() => [makeApiHarness(provider, { name: 'Transformers.js' })]);
-    const windowRef = useRef<HTMLDivElement>(null);
+    const [vm] = useState(() => new ArcViewModel({
+        harnesses: [makeApiHarness(provider, { name: 'Transformers.js' })],
+        store,
+        plugins: [],
+        systemPrompt: SYSTEM_PROMPT,
+        autoTitle: false,
+        terminals,
+        initialWorkingFolder: PROJECTS[0].folder,
+    }));
+    const [settings, changeSettings] = useDemoSettings();
+    const { set: widgets, error: widgetError } = useWidgetSet(settings.widgets);
+    const { platform, about } = getWidgetSet(widgets);
+    const active = vm.active;
+    useEffect(() => {
+        if (settings.view !== 'default' && active?.type === 'settings') {
+            void (vm.canGoBack ? vm.goBack() : vm.newThread());
+        }
+    }, [vm, settings.view, active]);
+    const demoRef = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+        void vm.init();
+        return () => void vm.dispose();
+    }, [vm]);
     useEffect(() => () => provider.dispose(), [provider]);
-    useEffect(() => prefetchWhenVisible(windowRef.current!, provider), [provider]);
+    useEffect(() => prefetchWhenVisible(demoRef.current!, provider), [provider]);
 
+    const config = useMemo(() => makeDemoConfig(widgets, settings.easterEggs), [widgets, settings.easterEggs]);
+    const View = VIEW_COMPONENTS[settings.view];
+    const theme = DEMO_THEMES[settings.theme][settings.mode];
+    const chatTheme = useMemo(() => (isHtmlSet(widgets) ? theme : flattenGradients(theme)), [widgets, theme]);
     return (
-        <div className="demo-window" ref={windowRef}>
-            <div className="demo-titlebar">
-                <span className="demo-dots" aria-hidden="true"><i /><i /><i /></span>
-                <span className="demo-title">{MODEL_NAME}</span>
-                <StatusPill status={status} />
-            </div>
-            <div className="demo-body">
-                <AgentChat
-                    harnesses={harnesses}
-                    store={store}
-                    plugins={[]}
-                    terminals={terminals}
-                    systemPrompt={SYSTEM_PROMPT}
-                    autoTitle={false}
-                    theme={autoTheme}
-                    initialSidebarOpen={!matchMedia('(max-width: 720px)').matches}
-                    placeholder="Ask Falcon-H1 Tiny something…"
-                    emptyState={<ModelGate status={status} onLoad={loadModel} />}
-                />
-            </div>
+        <div className={`demo demo-widgets-${widgets} demo-on-${platform}`} id="arc-demo" ref={demoRef}>
+            <WidgetTheme key={`window-${widgets}`} set={widgets} theme={theme}>
+                <div {...themeProps(theme, cx('demo-window', `demo-theme-${settings.theme}`))}>
+                    <div className="demo-titlebar">
+                        <span className="demo-titlebar-start">
+                            <span className="demo-dots" aria-hidden="true"><i /><i /><i /></span>
+                            {settings.showMenu && (
+                                <DemoMenuBar vm={vm} settings={settings} onChange={changeSettings}
+                                    onLoadModel={loadModel} />
+                            )}
+                        </span>
+                        <span className="demo-title">{platform === 'terminal' ? '$ my-agent' : MODEL_NAME}</span>
+                        <StatusPill status={status} />
+                    </div>
+                    <div className="demo-body">
+                        <WidgetStage set={widgets} theme={theme}>
+                            <ChatConfig theme={chatTheme} allowNotes={settings.allowNotes} {...config}>
+                                <View
+                                    vm={vm}
+                                    isPhone={platform === 'phone'}
+                                    placeholder="Ask Falcon-H1 Tiny something…"
+                                    gate={<ModelGate status={status} modelName={MODEL_NAME} onLoad={loadModel} />}
+                                />
+                            </ChatConfig>
+                        </WidgetStage>
+                    </div>
+                </div>
+            </WidgetTheme>
+            <p className="demo-hint">{about}</p>
+            {widgetError && (
+                <p className="demo-error" role="alert">
+                    Could not load the {getWidgetSet(settings.widgets).label} widgets; using HTML widgets. {widgetError}
+                </p>
+            )}
+            <DemoControls key={`controls-${widgets}`} settings={settings} onChange={changeSettings} />
         </div>
     );
 
@@ -55,49 +112,23 @@ export function LiveDemo() {
         // Failures arrive through onStatus.
         provider.load().catch(() => {});
     }
-}
+});
+
+const VIEW_COMPONENTS: Readonly<Record<ViewId, ComponentType<DemoViewProps>>> = {
+    default: DefaultView,
+    wizard: WizardView,
+    service: CustomerServiceView,
+    projects: ProjectsView,
+};
 
 const store = makeIndexedDBStore('arc-site-demo');
 const terminals = makeFakeTerminals(['README.md', 'package.json', 'src/']);
 
-/** Empty-conversation content: the Load button, then download progress, then a prompt idea. */
-function ModelGate(p: { status: ModelStatus; onLoad: () => void }) {
-    const status = p.status;
-    if (status.phase === 'ready') {
-        return (
-            <div className="demo-gate">
-                <h3>Falcon-H1 Tiny is ready</h3>
-                <p>Running on {getBackendName(status)}. Try “Write a haiku about React hooks.”</p>
-            </div>
-        );
-    }
-    return (
-        <div className="demo-gate">
-            <h3>Run a language model in this tab</h3>
-            <p>
-                About 100–140 MB downloads from Hugging Face the first time; afterwards your browser
-                caches it. Sending a message loads it too.
-            </p>
-            {status.phase === 'loading' ? (
-                <div
-                    className="progress"
-                    role="progressbar"
-                    aria-label="Downloading the model"
-                    aria-valuenow={status.total > 0 ? getPercent(status) : undefined}
-                >
-                    <div className="progress-bar" style={{ width: `${getPercent(status)}%` }} />
-                    <span className="progress-label">
-                        {status.total > 0 ? `${formatMB(status.loaded)} / ${formatMB(status.total)}` : 'Starting…'}
-                    </span>
-                </div>
-            ) : (
-                <button type="button" className="btn btn-primary" onClick={p.onLoad}>
-                    Load {MODEL_NAME}
-                </button>
-            )}
-            {status.phase === 'error' && <p className="demo-error">Could not load the model: {status.message}</p>}
-        </div>
-    );
+/** Makes the `ChatConfig` for a widget set, with text for icons in the terminal, which has no SVG. */
+function makeDemoConfig(widgets: WidgetSetId, easterEggs: boolean): ChatConfigValue {
+    const isTerminal = widgets === 'terminal';
+    const config = easterEggs ? makeEasterEggConfig(isTerminal) : {};
+    return isTerminal ? { ...config, icons: { ...textIcons, ...config.icons } } : config;
 }
 
 function StatusPill(p: { status: ModelStatus }) {
@@ -127,16 +158,4 @@ function prefetchWhenVisible(element: Element, provider: TransformersProvider) {
     }, { rootMargin: '100px' });
     observer.observe(element);
     return () => observer.disconnect();
-}
-
-function getBackendName(status: { device: string; dtype: string }): string {
-    return `${status.device === 'webgpu' ? 'WebGPU' : 'WASM'} · ${status.dtype}`;
-}
-
-function getPercent(status: { loaded: number; total: number }): number {
-    return status.total > 0 ? Math.round((status.loaded / status.total) * 100) : 0;
-}
-
-function formatMB(bytes: number): string {
-    return `${(bytes / 1e6).toFixed(1)} MB`;
 }

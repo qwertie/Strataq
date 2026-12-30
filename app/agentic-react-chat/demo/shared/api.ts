@@ -1,26 +1,21 @@
 // Types and constants that both the demo server and the demo page use. Keep code out of here.
 
-/** Paths of the demo server's API. */
-export const API_PATHS = {
-    /** POST: a `ThreadStoreRequest` (`makeRemoteStore`). */
-    threads: '/api/threads',
-    /** GET and PUT: the page's `DemoSettings`. */
-    settings: '/api/settings',
-    /** WebSocket of the harness host (`makeRemoteHarnesses`). */
-    harnesses: '/api/harnesses',
-    /** WebSocket of the terminal host (`makeRemoteTerminals`). */
-    terminals: '/api/terminals',
-    /** Base of the remote workspace routes (`makeRemoteWorkspacePlugin`'s `baseUrl`). */
-    workspace: '/api/agent',
-} as const;
+/** Path of the backend's WebSocket (`connectEngine`). */
+export const ENGINE_PATH = '/api/engine';
 
-/** The harnesses that the demo server hosts, by id, with their `AgentHarness.signInCommand`. */
-export const HOSTED_HARNESSES = [
-    { id: 'claude-code', name: 'Claude Code', signInCommand: 'claude auth login' },
-    { id: 'codex', name: 'Codex', signInCommand: 'codex login' },
+/** The methods that the demo adds to its backend (`RemoteEngine.call`). */
+export interface DemoMethods {
+    'demo.getSettings'(): DemoSettings;
+    'demo.setSettings'(settings: DemoSettings): Promise<void>;
+}
+
+/** The agent CLIs that the demo offers, by the id of their harness. */
+export const CLI_HARNESSES = [
+    { id: 'claude-code', name: 'Claude Code' },
+    { id: 'codex', name: 'Codex' },
 ] as const;
 
-/** The inference APIs that the page can call, by the id of their harness. */
+/** The inference APIs that the demo offers, by the id of their harness. */
 export const API_HARNESSES = [
     { id: 'openai', name: 'OpenAI-compatible API' },
     { id: 'anthropic', name: 'Anthropic API' },
@@ -39,16 +34,16 @@ export interface ApiSettings {
     subagents: boolean;
 }
 
-/** Settings of the demo page, which the server keeps in `settings.json` in its data folder. */
+/** Settings of the demo's agents, which the server keeps in `settings.json` in its data folder. */
 export interface DemoSettings extends Record<ApiHarnessId, ApiSettings> {
-    /** Ids of the harnesses (hosted and API) that the page offers. */
+    /** Ids of the harnesses that the page offers. */
     harnesses: string[];
 }
 
 const DEFAULT_API_SETTINGS: ApiSettings = { baseUrl: '', apiKey: '', model: '', subagents: true };
 
 export const DEFAULT_SETTINGS: DemoSettings = {
-    harnesses: HOSTED_HARNESSES.map(harness => harness.id),
+    harnesses: CLI_HARNESSES.map(harness => harness.id),
     openai: DEFAULT_API_SETTINGS,
     anthropic: DEFAULT_API_SETTINGS,
 };

@@ -3,6 +3,8 @@ import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 
+import { reactNativeWebAliases, webFirstExtensions } from './react-native-web.js';
+
 const librarySrc = fileURLToPath(new URL('../src/', import.meta.url));
 
 // The site imports the library straight from ../src (always current, no prebuild) and resolves
@@ -14,7 +16,9 @@ export default defineConfig({
         alias: [
             { find: /^agentic-react-chat\/chat\.css$/, replacement: `${librarySrc}chat.css` },
             { find: /^agentic-react-chat$/, replacement: `${librarySrc}index.ts` },
+            ...reactNativeWebAliases,
         ],
+        extensions: webFirstExtensions,
     },
     worker: { format: 'es' },
     server: { fs: { allow: ['..'] } },

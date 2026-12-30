@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentChat } from '../components/AgentChat.js';
 import { ArcViewModel, type ArcViewModelOptions } from '../core/ArcViewModel.js';
 import type { ThreadViewModel } from '../core/ThreadViewModel.js';
-import { makeTerminalHost, type Pty, type SpawnPty } from '../harness-node/terminal-host.js';
+import { makeTerminalHost, type Pty, type SpawnPty } from '../backend/terminal-host.js';
 import type { MessageSocket } from '../socket.js';
 import { makeMemoryStore } from '../store/memory-store.js';
 import { makeMemorySettingsStorage } from '../store/settings-store.js';
@@ -198,7 +198,7 @@ describe('ThreadViewModel terminals', () => {
 });
 
 describe('ChatToolbar, BottomTray and FreshRightSidebarMenu', () => {
-    it('toggles the BottomTray and the right panel, whose empty state offers subagents and a terminal',
+    it('toggles the BottomTray and the right sidebar, whose empty state offers subagents and a terminal',
         async () => {
         const harness: AgentHarness = {
             id: 'fake',
@@ -227,7 +227,7 @@ describe('ChatToolbar, BottomTray and FreshRightSidebarMenu', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Hide bottom tray' }));
         expect(container.querySelector('.arc-bottom-tray')).toBeNull();
 
-        fireEvent.click(screen.getByRole('button', { name: 'Show right panel' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Show right sidebar' }));
         const menu = container.querySelector<HTMLElement>('.arc-fresh-sidebar-menu')!;
         expect(within(menu).getByRole('group', { name: 'Subagent:' })).toHaveTextContent('helper');
         fireEvent.click(within(menu).getByRole('button', { name: 'helper' }));
@@ -247,7 +247,7 @@ describe('ChatToolbar, BottomTray and FreshRightSidebarMenu', () => {
         const { container } = render(<AgentChat vm={thread.vm} />);
         expect(screen.queryByRole('button', { name: 'Show terminal' })).toBeNull();
         expect(container.querySelector('.arc-fresh-sidebar-menu')).toHaveTextContent('Nothing to show here yet.');
-        fireEvent.click(screen.getByRole('button', { name: 'Close right panel' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Close right sidebar' }));
         expect(thread.panes.isOpen('right')).toBe(false);
     });
 

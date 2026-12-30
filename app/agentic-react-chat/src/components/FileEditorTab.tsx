@@ -1,27 +1,26 @@
+import type { StyleProperties } from '@loyc/hydral/css';
+import type {} from '@loyc/hydral-html';
+import { c, e, m, type MenuItem, type ElementKeyEvent } from '@loyc/hydral/react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 
 import { useChatConfig, type FileEditorRenderProps } from '../config.js';
-import { t } from '../i18n.js';
 import { reactive } from '../reactivity.js';
 import { getScaledFontSize } from '../theme.js';
-import type { FileContextAction, WorkspaceAdapter } from '../types.js';
+import { t } from '../translation.js';
+import type { FileContextAction, WorkspaceTools } from '../types.js';
 
 /** Props for `FileEditorTab`. */
 export interface FileEditorTabProps {
     path: string;
     line?: number;
     workingFolder?: string;
-    workspace?: WorkspaceAdapter;
+    workspace?: WorkspaceTools;
     renderFileEditor?: (props: FileEditorRenderProps) => React.ReactNode;
     fileContextActions?: readonly FileContextAction[];
 }
 
-interface ContextMenuState {
-    x: number;
-    y: number;
-}
-
-/** Editable workspace file tab with dirty state, Ctrl+S save, pluggable editor, and menu. */
+/** Editable workspace file tab with dirty state, Ctrl+S save, pluggable editor, and a menu of
+ *  `FileContextAction`s (from a button, or the header's context menu). */
 export const FileEditorTab = reactive(function FileEditorTab(p: FileEditorTabProps) {
     const config = useChatConfig();
     const [content, setContent] = useState('');
@@ -29,10 +28,8 @@ export const FileEditorTab = reactive(function FileEditorTab(p: FileEditorTabPro
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState<string | undefined>();
-    const [menuPos, setMenuPos] = useState<ContextMenuState | undefined>();
 
     const textareaRef = useRef<HTMLTextAreaElement>(null);
-    const menuRef = useRef<HTMLDivElement>(null);
 
     const dirty = content !== savedContent;
     const readOnly = !p.workspace;
@@ -102,76 +99,45 @@ export const FileEditorTab = reactive(function FileEditorTab(p: FileEditorTabPro
         textarea.scrollTop = Math.max(0, (p.line - 3) * 19);
     }, [loading, error, customEditor, p.line, p.path]);
 
-    useEffect(() => {
-        if (!menuPos) {
-            return;
-        }
-        document.addEventListener('mousedown', handlePointerDown);
-        document.addEventListener('keydown', handleKeyDown);
-        return () => {
-            document.removeEventListener('mousedown', handlePointerDown);
-            document.removeEventListener('keydown', handleKeyDown);
-        };
-
-        function handlePointerDown(event: MouseEvent) {
-            if (
-                menuRef.current
-                && event.target instanceof Node
-                && !menuRef.current.contains(event.target)
-            ) {
-                setMenuPos(undefined);
-            }
-        }
-
-        function handleKeyDown(event: KeyboardEvent) {
-            if (event.key === 'Escape') {
-                setMenuPos(undefined);
-            }
-        }
-    }, [menuPos]);
+    const menuItems = availableActions.map((action): MenuItem => ({
+        label: action.label,
+        run: () => void action.run(p.path, p.workingFolder),
+    }));
+    const header = (
+        <c.Div className="arc-file-editor-head">
+            <m.Span className="arc-file-editor-path" title={p.path} style={pathStyle}>
+                {p.path}
+                {dirty && <m.Span className="arc-file-dirty" aria-label={t('Unsaved changes')}> *</m.Span>}
+            </m.Span>
+            <c.Div className="arc-file-editor-actions" style={actionsRowStyle}>
+                <m.Button className="arc-btn" disabled={!dirty || saving || loading || readOnly}
+                    onClick={() => void handleSave()}>
+                    {saving ? t('Saving...') : t('Save')}
+                </m.Button>
+                {menuItems.length > 0 && (
+                    <m.MenuButton className="arc-icon-btn arc-file-actions-btn" aria-label={t('File actions')}
+                        title={t('File actions')} items={menuItems}>
+                        &#x22EF;
+                    </m.MenuButton>
+                )}
+            </c.Div>
+        </c.Div>
+    );
 
     return (
-        <div className="arc-file-editor" onKeyDown={handleEditorKeyDown}>
-            <div className="arc-file-editor-head" onContextMenu={handleHeaderContextMenu}>
-                <span className="arc-file-editor-path" title={p.path} style={pathStyle}>
-                    {p.path}
-                    {dirty && <span className="arc-file-dirty" aria-label={t('Unsaved changes')}> *</span>}
-                </span>
-                <div className="arc-file-editor-actions" style={actionsRowStyle}>
-                    <button
-                        type="button"
-                        className="arc-btn"
-                        disabled={!dirty || saving || loading || readOnly}
-                        onClick={() => void handleSave()}
-                    >
-                        {saving ? t('Saving...') : t('Save')}
-                    </button>
-                    {availableActions.length > 0 && (
-                        <button
-                            type="button"
-                            className="arc-icon-btn"
-                            aria-label={t('File actions')}
-                            aria-haspopup="menu"
-                            aria-expanded={Boolean(menuPos)}
-                            title={t('File actions')}
-                            onClick={handleMenuButtonClick}
-                        >
-                            &#x22EF;
-                        </button>
-                    )}
-                </div>
-            </div>
+        <c.Div className="arc-file-editor" onKeyDown={handleEditorKeyDown}>
+            {menuItems.length > 0 ? <m.ContextMenu items={menuItems}>{header}</m.ContextMenu> : header}
 
             {loading && (
-                <div className="arc-file-status" style={statusStyle}>
+                <c.Div className="arc-file-status" style={statusStyle}>
                     {t('Loading file...')}
-                </div>
+                </c.Div>
             )}
 
             {!loading && error && (
-                <div className="arc-error" style={panelErrorStyle}>
+                <c.Div className="arc-error" style={panelErrorStyle}>
                     {error}
-                </div>
+                </c.Div>
             )}
 
             {!loading && !error && (
@@ -187,39 +153,12 @@ export const FileEditorTab = reactive(function FileEditorTab(p: FileEditorTabPro
                         },
                     })
                 ) : (
-                    <textarea
-                        ref={textareaRef}
-                        className="arc-file-editor-textarea"
-                        aria-label={p.path}
-                        value={content}
-                        readOnly={readOnly}
-                        spellCheck={false}
-                        onChange={e => setContent(e.target.value)}
-                    />
+                    <e.TextArea className="arc-file-editor-textarea" label={p.path} labelPlacement="none"
+                        value={{ get: () => content, set: setContent }} readOnly={readOnly}
+                        htmlTextArea={{ ref: textareaRef, spellCheck: false }} />
                 )
             )}
-
-            {menuPos && availableActions.length > 0 && (
-                <div
-                    ref={menuRef}
-                    className="arc-context-menu"
-                    role="menu"
-                    style={{ left: menuPos.x, top: menuPos.y }}
-                >
-                    {availableActions.map(action => (
-                        <button
-                            key={action.id}
-                            type="button"
-                            role="menuitem"
-                            className="arc-context-menu-item"
-                            onClick={() => handleRunAction(action)}
-                        >
-                            {action.label}
-                        </button>
-                    ))}
-                </div>
-            )}
-        </div>
+        </c.Div>
     );
 
     async function handleSave() {
@@ -243,57 +182,35 @@ export const FileEditorTab = reactive(function FileEditorTab(p: FileEditorTabPro
         }
     }
 
-    function handleEditorKeyDown(event: React.KeyboardEvent) {
+    function handleEditorKeyDown(event: ElementKeyEvent) {
         if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
             event.preventDefault();
             void handleSave();
         }
     }
-
-    function handleHeaderContextMenu(event: React.MouseEvent) {
-        if (availableActions.length === 0) {
-            return;
-        }
-        event.preventDefault();
-        setMenuPos({ x: event.clientX, y: event.clientY });
-    }
-
-    function handleMenuButtonClick(event: React.MouseEvent<HTMLButtonElement>) {
-        if (menuPos) {
-            setMenuPos(undefined);
-            return;
-        }
-        const rect = event.currentTarget.getBoundingClientRect();
-        setMenuPos({ x: rect.left, y: rect.bottom + 2 });
-    }
-
-    function handleRunAction(action: FileContextAction) {
-        setMenuPos(undefined);
-        void action.run(p.path, p.workingFolder);
-    }
 });
 
-const pathStyle: React.CSSProperties = {
+const pathStyle: StyleProperties = {
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
     minWidth: 0,
 };
 
-const actionsRowStyle: React.CSSProperties = {
+const actionsRowStyle: StyleProperties = {
     display: 'inline-flex',
     alignItems: 'center',
     gap: 4,
     flexShrink: 0,
 };
 
-const statusStyle: React.CSSProperties = {
+const statusStyle: StyleProperties = {
     padding: 12,
     fontSize: getScaledFontSize(0.929),
     color: 'var(--arc-text-muted)',
 };
 
-const panelErrorStyle: React.CSSProperties = {
+const panelErrorStyle: StyleProperties = {
     margin: 10,
 };
 

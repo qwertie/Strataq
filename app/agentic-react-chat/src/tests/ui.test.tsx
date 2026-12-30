@@ -3,9 +3,12 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { AgentChat } from '../components/AgentChat.js';
-import { Composer } from '../components/Composer.js';
+import { ChatConfig, Slot, type Slots } from '../config.js';
+import { PromptArea } from '../components/PromptArea.js';
 import { SettingsView } from '../components/SettingsView.js';
+import { LeftSidebar } from '../components/LeftSidebar.js';
 import { ThreadList } from '../components/ThreadList.js';
+import { SELECTION_HIGHLIGHT_SETTING, ThreadTranscript } from '../components/ThreadTranscript.js';
 import type { PaneKinds } from '../components/pane-kinds.js';
 import { ArcViewModel, type ArcViewModelOptions } from '../core/ArcViewModel.js';
 import { makeFilePane, makeHtmlPane } from '../core/panes.js';
@@ -18,11 +21,16 @@ import { GROUP_WORKING_SETTING } from '../plugins/section-plugins.js';
 import { makeMemoryStore } from '../store/memory-store.js';
 import { makeMemorySettingsStorage } from '../store/settings-store.js';
 import { InfoTip } from '../widgets/InfoTip.js';
-import type { AgentHarness, ChatTurn, InferenceEvent, InferenceProvider, ThreadMeta, ToolPlugin } from '../types.js';
+import { getToolCalls, getTurnText } from '../turns.js';
+import type {
+    AgentHarness, ChatTurn, InferenceEvent, InferenceProvider, ThreadMeta, ToolPlugin, TranscriptDecorationContext,
+} from '../types.js';
+import { makeTextTurn } from './turn-helpers.js';
 
 afterEach(() => {
     cleanup();
     localStorage.clear();
+    vi.unstubAllGlobals();
 });
 
 function makeMockProvider(replyText = 'See `src/app.ts` and `Widget`.'): InferenceProvider {
@@ -56,9 +64,12 @@ describe('AgentChat end-to-end UI', () => {
 
         const { container } = render(<AgentChat vm={vm} />);
         const textarea = screen.getByRole('textbox', { name: /message/i });
-        expect(textarea.closest('.arc-message-list')).toBeTruthy();
+        expect(textarea.closest('.arc-thread-transcript')).toBeTruthy();
+        fireEvent.focus(textarea);
         fireEvent.change(textarea, { target: { value: 'Hi agent' } });
         fireEvent.keyDown(textarea, { key: 'Enter' });
+        // Sending clears the prompt, though it still has the focus
+        expect(textarea).toHaveValue('');
 
         await waitFor(() => {
             expect(screen.getByText('Hello from mock!', { selector: '.arc-md-p' })).toBeInTheDocument();
@@ -69,16 +80,100 @@ describe('AgentChat end-to-end UI', () => {
         const toggleBtn = container.querySelector('.arc-sidebar-toggle-anchor button') as HTMLButtonElement;
         expect(toggleBtn).toBeTruthy();
         fireEvent.click(toggleBtn);
-        expect(container.querySelector('.arc-thread-list')).toBeNull();
+        expect(container.querySelector('.arc-left-sidebar')).toBeNull();
         expect(container.querySelector('.arc-sidebar-toggle-anchor button')).toBeTruthy();
 
-        // Rewind user message puts text back in composer and removes turn
+        // Rewind user message puts text back in prompt area and removes turn
         const rewindBtn = screen.getByTitle(/rewind/i);
         fireEvent.click(rewindBtn);
         await waitFor(() => {
             expect(screen.queryByText('Hello from mock!', { selector: '.arc-md-p' })).not.toBeInTheDocument();
         });
         expect((screen.getByRole('textbox', { name: /message/i }) as HTMLTextAreaElement).value).toBe('Hi agent');
+    });
+
+    it('draws the decorations of plugins over user and assistant text, and reveals them', async () => {
+        const scrollIntoView = vi.fn();
+        Element.prototype.scrollIntoView = scrollIntoView;
+        let reveal: TranscriptDecorationContext['reveal'] | undefined;
+        const marker: ToolPlugin = {
+            id: 'marker',
+            tools: [],
+            decorateTranscript(ctx) {
+                reveal = ctx.reveal;
+                return new Map(ctx.turns.map(turn => {
+                    const start = getTurnText(turn).indexOf('mark');
+                    const id = `m-${turn.role}`;
+                    return [turn.id, start < 0 ? [] : [{ id, start, end: start + 4, className: 'x-mark' }]];
+                }));
+            },
+        };
+        const vm = await startVm({
+            provider: makeMockProvider('Please **mark** this.'),
+            store: makeMemoryStore(),
+            autoTitle: false,
+            plugins: [marker],
+        });
+        const { container } = render(<AgentChat vm={vm} />);
+        await act(() => vm.active!.send('Do not mark me'));
+
+        await waitFor(() => expect(container.querySelectorAll('.x-mark')).toHaveLength(2));
+        expect(container.querySelector('.arc-user-bubble .x-mark')).toHaveTextContent('mark');
+        expect(container.querySelector('.arc-markdown .strong .x-mark')).toHaveTextContent('mark');
+        act(() => reveal?.(vm.active!.turns[1].id, 'm-assistant'));
+        expect(scrollIntoView.mock.contexts.at(-1)).toBe(container.querySelector('.arc-markdown .strong .x-mark'));
+        expect(container.querySelector('.arc-markdown .strong .x-mark')).toHaveClass('arc-decoration-flash');
+    });
+
+    it('highlights the text selected in the prompt or the transcript, ignoring footnotes', async () => {
+        vi.stubGlobal('Highlight', class extends Set<AbstractRange> {});
+        vi.stubGlobal('CSS', { highlights: new Map<string, Set<AbstractRange>>() });
+        const footnoter: ToolPlugin = {
+            id: 'footnoter',
+            tools: [],
+            decorateTranscript: ctx => new Map(ctx.turns.filter(turn => turn.role === 'assistant').map(turn => {
+                const start = getTurnText(turn).indexOf('foo');
+                return [turn.id, [{ start, end: start + 3, after: <sup className="x-note">1</sup> }]];
+            })),
+        };
+        const vm = await startVm({
+            provider: makeMockProvider('First **foo** bar. Then foo  bar.'),
+            store: makeMemoryStore(),
+            autoTitle: false,
+            plugins: [footnoter],
+        });
+        const { container } = render(<AgentChat vm={vm} />);
+        await act(() => vm.active!.send('Say foo bar'));
+        await waitFor(() => expect(container.querySelector('.x-note')).not.toBeNull());
+        const matchTexts = () => Array.from(CSS.highlights.get('arc-selection-match') ?? [], range => `${range}`);
+
+        // In the prompt
+        const prompt = screen.getByRole('textbox', { name: /message/i }) as HTMLTextAreaElement;
+        fireEvent.change(prompt, { target: { value: 'foo bar' } });
+        prompt.focus();
+        prompt.setSelectionRange(0, 7);
+        fireEvent(document, new Event('selectionchange'));
+        await waitFor(() => expect(matchTexts()).toEqual(['foo bar', 'foo1 bar', 'foo  bar']));
+        // Searches again with the new setting, though the selection is the same
+        act(() => vm.settings.set(SELECTION_HIGHLIGHT_SETTING, 'exact'));
+        await waitFor(() => expect(matchTexts()).toEqual(['foo bar', 'foo1 bar']));
+        act(() => vm.settings.set(SELECTION_HIGHLIGHT_SETTING, 'loose'));
+
+        // In the transcript, across the footnote, which the highlights leave in place
+        prompt.blur();
+        const strong = container.querySelector('.arc-markdown .strong')!;
+        const range = document.createRange();
+        range.setStart(strong.querySelector('span')!.firstChild!, 0);
+        range.setEnd(strong.nextSibling!, 4);
+        document.getSelection()!.removeAllRanges();
+        document.getSelection()!.addRange(range);
+        fireEvent(document, new Event('selectionchange'));
+        await waitFor(() => expect(matchTexts()).toEqual(['foo bar', 'foo1 bar', 'foo  bar']));
+        expect(document.getSelection()!.toString()).toBe('foo1 bar');
+
+        document.getSelection()!.removeAllRanges();
+        fireEvent(document, new Event('selectionchange'));
+        await waitFor(() => expect(matchTexts()).toEqual([]));
     });
 
     it('retries a failed response from its error box', async () => {
@@ -122,7 +217,7 @@ describe('AgentChat end-to-end UI', () => {
         const items = container.querySelectorAll('.arc-thread-item');
         fireEvent.contextMenu(items[0]);
 
-        expect(getMenuLabels()).toEqual(['Mark as unread', 'Settle', 'Snooze▸', 'Archive', 'Rename', 'Delete']);
+        expect(getMenuLabels()).toEqual(['Mark as unread', 'Settle', 'Snooze›', 'Archive', 'Rename', 'Delete']);
 
         fireEvent.click(screen.getByRole('menuitem', { name: 'Settle' }));
         await waitFor(() => {
@@ -192,6 +287,45 @@ describe('AgentChat end-to-end UI', () => {
         expect(divider).toHaveAttribute('aria-valuetext', '216 pixels');
     });
 
+    it('hides margin notes and the Add note button where ChatConfig.allowNotes is false', async () => {
+        const vm = await startVm({ provider: makeMockProvider('A paragraph.'), store: makeMemoryStore() });
+        await vm.active!.send('test');
+        const turnId = vm.active!.turns.at(-1)!.id;
+        const { rerender } = render(<AgentChat vm={vm} />);
+        const block = screen.getByText('A paragraph.', { selector: '.arc-md-p' }).closest<HTMLElement>('.arc-block')!;
+        fireEvent.mouseEnter(block);
+        fireEvent.click(within(block).getByRole('button', { name: 'Add note' }));
+        expect(await screen.findByRole('textbox', { name: 'Margin note' })).toBeInTheDocument();
+        expect(vm.active!.annotations.notes.map(note => note.turnId)).toEqual([turnId]);
+
+        rerender(<ChatConfig allowNotes={false}><AgentChat vm={vm} /></ChatConfig>);
+        const hidden = screen.getByText('A paragraph.', { selector: '.arc-md-p' }).closest<HTMLElement>('.arc-block')!;
+        fireEvent.mouseEnter(hidden);
+        expect(screen.queryByRole('textbox', { name: 'Margin note' })).toBeNull();
+        expect(within(hidden).queryByRole('button', { name: 'Add note' })).toBeNull();
+    });
+
+    it('hides the buttons beside blocks, but not their notes, where ChatConfig.blockControls is false', async () => {
+        const vm = await startVm({ provider: makeMockProvider('A paragraph.'), store: makeMemoryStore() });
+        await vm.active!.send('test');
+        const { rerender } = render(<ChatConfig blockControls><AgentChat vm={vm} /></ChatConfig>);
+        const getBlock = () => screen.getByText('A paragraph.', { selector: '.arc-md-p' })
+            .closest<HTMLElement>('.arc-block')!;
+        fireEvent.mouseEnter(getBlock());
+        fireEvent.click(within(getBlock()).getByRole('button', { name: 'Add note' }));
+        await screen.findByRole('textbox', { name: 'Margin note' });
+        fireEvent.click(within(getBlock()).getByRole('button', { name: 'Block style' }));
+        expect(within(getBlock()).getByRole('menu', { name: 'Block style options' })).toBeInTheDocument();
+
+        rerender(<ChatConfig blockControls={false}><AgentChat vm={vm} /></ChatConfig>);
+        fireEvent.mouseEnter(getBlock());
+        for (const name of ['Add note', 'Collapse block', 'Block style']) {
+            expect(within(getBlock()).queryByRole('button', { name })).toBeNull();
+        }
+        expect(within(getBlock()).queryByRole('menu', { name: 'Block style options' })).toBeNull();
+        expect(within(getBlock()).getByRole('textbox', { name: 'Margin note' })).toBeInTheDocument();
+    });
+
     it('Regression_2026_12_4 places the folder picker after archived folder choices', async () => {
         const pickFolder = vi.fn(async () => '/picked');
         const vm = await startVm({
@@ -203,7 +337,9 @@ describe('AgentChat end-to-end UI', () => {
         await vm.archiveThread(archived.id, true);
         vm.active!.setWorkingFolder('/current');
         render(<AgentChat vm={vm} />);
-        fireEvent.click(screen.getByRole('button', { name: 'Show working folders' }));
+        const combo = screen.getByRole('combobox', { name: 'Working folder' });
+        fireEvent.focus(combo);
+        fireEvent.keyDown(combo, { key: 'ArrowDown' });
         await screen.findByRole('option', { name: '/archived' });
         const choices = screen.getAllByRole('option').filter(el => el.closest('[role=listbox]'));
         expect(choices.at(-1)).toHaveTextContent('Browse folder...');
@@ -229,7 +365,7 @@ describe('AgentChat end-to-end UI', () => {
         await writer.active!.send('test');
         const reader = await startVm(options);
         const { container } = render(<AgentChat vm={reader} />);
-        expect(container.querySelector('.arc-message-list')?.textContent).toMatch(/test.*Before.*example.*After/s);
+        expect(container.querySelector('.arc-thread-transcript')?.textContent).toMatch(/test.*Before.*example.*After/s);
         for (const paragraph of ['Before', 'After']) {
             const block = screen.getByText(paragraph, { selector: '.arc-md-p' }).closest('.arc-block')!;
             fireEvent.mouseEnter(block);
@@ -256,7 +392,7 @@ describe('AgentChat end-to-end UI', () => {
     it('labels work from turns recorded without part timestamps "Worked for awhile"', async () => {
         const vm = await startVm({ provider: makeWorkerProvider(), store: makeMemoryStore(), autoTitle: false });
         await vm.active!.send('test');
-        for (const part of vm.active!.turns[1].parts!) {
+        for (const part of vm.active!.turns[1].parts) {
             delete part.at;
         }
         const { container } = render(<AgentChat vm={vm} />);
@@ -288,14 +424,35 @@ describe('AgentChat end-to-end UI', () => {
     });
 
     it('shows an InfoTip bubble while its icon is focused or hovered', () => {
+        vi.useFakeTimers();
         render(<InfoTip>Help text</InfoTip>);
         const icon = screen.getByRole('img', { name: 'More information' });
         fireEvent.focus(icon);
         expect(screen.getByRole('tooltip')).toHaveTextContent('Help text');
         fireEvent.blur(icon);
+        act(() => vi.advanceTimersByTime(200));
         expect(screen.queryByRole('tooltip')).toBeNull();
         fireEvent.mouseEnter(icon);
         expect(icon).toHaveAccessibleDescription('Help text');
+        vi.useRealTimers();
+    });
+
+    it('keeps an InfoTip bubble open while the pointer moves into it, so its buttons can be clicked', () => {
+        vi.useFakeTimers();
+        const onClick = vi.fn();
+        const { container } = render(
+            <InfoTip variant="error"><button type="button" onClick={onClick}>Retry</button></InfoTip>,
+        );
+        const tip = container.querySelector('.arc-infotip')!;
+        fireEvent.mouseEnter(tip);
+        fireEvent.mouseLeave(tip);
+        act(() => vi.advanceTimersByTime(50));
+        fireEvent.mouseEnter(tip);
+        act(() => vi.advanceTimersByTime(200));
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+        expect(onClick).toHaveBeenCalled();
+        expect(screen.getByRole('img', { name: 'Error' })).toBeInTheDocument();
+        vi.useRealTimers();
     });
 
     it('Bug_2026_12_infoTipFocus keeps focused help open when the pointer leaves', () => {
@@ -312,7 +469,7 @@ describe('AgentChat end-to-end UI', () => {
     it('Bug_2026_12_modelPopupBounds keeps the effort list inside the viewport and supports the keyboard', async () => {
         const vm = await startVm({ provider: makeMockProvider(), store: makeMemoryStore() });
         const thread = vm.active!;
-        render(<Composer thread={thread} />);
+        render(<PromptArea thread={thread} />);
         const getBounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
             .mockReturnValue(new DOMRect(window.innerWidth - 100, 0, 300, 200));
         fireEvent.click(screen.getByTitle('Model and effort'));
@@ -340,7 +497,7 @@ describe('AgentChat end-to-end UI', () => {
             ],
         };
         const vm = await startVm({ provider, store: makeMemoryStore(), autoTitle: false });
-        render(<><SettingsView vm={vm} /><Composer thread={vm.active!} /></>);
+        render(<><SettingsView vm={vm} /><PromptArea thread={vm.active!} /></>);
 
         fireEvent.click(screen.getByRole('tab', { name: 'mock' }));
         fireEvent.click(screen.getByRole('switch', { name: 'Sonnet' }));
@@ -408,7 +565,7 @@ describe('AgentChat end-to-end UI', () => {
         await waitFor(() => expect(container.querySelector('.arc-handoff')).toHaveTextContent('Thinker → Mock'));
     });
 
-    it('opens a subagent from its tool call or its row in the right panel, and confirms before Stop stops it too',
+    it('opens a subagent from its tool call or its row in the right sidebar, and confirms before Stop stops it too',
         async () => {
         const stopped: string[] = [];
         const harness: AgentHarness = {
@@ -431,7 +588,7 @@ describe('AgentChat end-to-end UI', () => {
         const subagent = container.querySelector<HTMLElement>('.arc-subagent')!;
         fireEvent.click(within(subagent).getByRole('button', { name: 'Open' }));
         await waitFor(() => expect(container.querySelector('.arc-subagent-tab')).toHaveTextContent('Subagent at work'));
-        expect(container.querySelector('.arc-subagent-tab .arc-composer')).toBeNull();
+        expect(container.querySelector('.arc-subagent-tab .arc-prompt-area')).toBeNull();
         fireEvent.click(within(subagent).getByRole('button', { name: 'Stop' }));
         expect(stopped).toEqual(['t1']);
 
@@ -457,20 +614,20 @@ describe('AgentChat end-to-end UI', () => {
         fireEvent.click(row);
         await waitFor(() => expect(container.querySelector('.arc-subagent-tab')).toHaveTextContent('Subagent at work'));
 
-        const getComposer = () => container.querySelector<HTMLElement>('.arc-composer')!;
-        fireEvent.click(within(getComposer()).getByRole('button', { name: 'Stop' }));
+        const getPromptArea = () => container.querySelector<HTMLElement>('.arc-prompt-area')!;
+        fireEvent.click(within(getPromptArea()).getByRole('button', { name: 'Stop' }));
         expect(thread.isBusy).toBe(true);
-        expect(getComposer()).toHaveTextContent('Also stop 1 running subagent(s)?');
+        expect(getPromptArea()).toHaveTextContent('Also stop 1 running subagent(s)?');
 
         // Bug_2026_12_stopConfirmReset: the confirmation doesn't follow the user to another conversation
         await act(() => vm.newThread());
         expect(container.querySelector('.arc-thread-subagent')).toBeNull();
         await act(() => vm.select(thread.id));
-        expect(getComposer()).not.toHaveTextContent('Also stop');
-        fireEvent.click(within(getComposer()).getByRole('button', { name: 'Stop' }));
-        fireEvent.click(within(getComposer()).getByRole('button', { name: 'Stop all' }));
+        expect(getPromptArea()).not.toHaveTextContent('Also stop');
+        fireEvent.click(within(getPromptArea()).getByRole('button', { name: 'Stop' }));
+        fireEvent.click(within(getPromptArea()).getByRole('button', { name: 'Stop all' }));
         await act(() => run);
-        expect(thread.turns[1].toolCalls?.[0].agent?.status).toBe('stopped');
+        expect(getToolCalls(thread.turns[1])[0].agent?.status).toBe('stopped');
     });
 
     it('replaces Generate titles with a Settings button that shows settings in place of the conversation', async () => {
@@ -482,7 +639,7 @@ describe('AgentChat end-to-end UI', () => {
 
         fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
         expect(await screen.findByRole('region', { name: 'Settings' })).toHaveTextContent('Custom setting');
-        expect(container.querySelector('.arc-message-list')).toBeNull();
+        expect(container.querySelector('.arc-thread-transcript')).toBeNull();
         expect(container.querySelector('.arc-active')).toBeNull();
         fireEvent.click(screen.getByRole('switch', { name: 'Generate titles' }));
         expect(vm.autoTitleEnabled).toBe(true);
@@ -492,16 +649,16 @@ describe('AgentChat end-to-end UI', () => {
             'Send soon (let thinking finish)',
             'Send immediately (interrupt tool calls)',
         ]);
-        expect(followupBehavior).toHaveValue('queue');
-        fireEvent.change(followupBehavior, { target: { value: 'soon' } });
+        expect(followupBehavior).toHaveDisplayValue('Queue message (send when agent stops)');
+        selectOption(followupBehavior, 'Send soon (let thinking finish)');
         expect(vm.followupMode).toBe('soon');
 
         fireEvent.click(container.querySelector('.arc-thread-item')!);
-        await waitFor(() => expect(container.querySelector('.arc-message-list')).toBeTruthy());
+        await waitFor(() => expect(container.querySelector('.arc-thread-transcript')).toBeTruthy());
         expect(container.querySelector('.arc-thread-item')).toHaveClass('arc-active');
     });
 
-    it('pins messages sent while busy above the composer, each with Edit, Send soon and Interrupt', async () => {
+    it('pins messages sent while busy above the prompt area, each with Edit, Send soon and Interrupt', async () => {
         const vm = await startVm({
             provider: makeBusyProvider('Redirected'), store: makeMemoryStore(), autoTitle: false,
         });
@@ -518,7 +675,7 @@ describe('AgentChat end-to-end UI', () => {
 
         const queued = [...container.querySelectorAll<HTMLElement>('.arc-followup')];
         expect(queued.map(item => item.querySelector('.arc-user-bubble')?.textContent)).toEqual(['second', 'third']);
-        expect(queued[0].closest('.arc-composer-dock')).toContainElement(textarea);
+        expect(queued[0].closest('.arc-prompt-area-dock')).toContainElement(textarea);
 
         const soon = within(queued[0]).getByRole('button', { name: 'Send soon' });
         const check = soon.querySelector('.arc-followup-check')!;
@@ -530,7 +687,7 @@ describe('AgentChat end-to-end UI', () => {
         expect(soon).toHaveAttribute('aria-pressed', 'false');
 
         fireEvent.click(within(queued[1]).getByRole('button', { name: 'Edit' }));
-        expect(textarea).toHaveValue('third');
+        await waitFor(() => expect(textarea).toHaveValue('third'));
         expect(container.querySelectorAll('.arc-followup')).toHaveLength(1);
 
         fireEvent.click(within(queued[0]).getByRole('button', { name: 'Interrupt' }));
@@ -623,7 +780,7 @@ describe('AgentChat end-to-end UI', () => {
         await waitFor(() => expect(vm.active?.type).toBe('settings'));
     });
 
-    it('Regression_2026_12_A shows settings without the right panel, and goes back with Back or X', async () => {
+    it('Regression_2026_12_A shows settings without the right sidebar, and goes back with Back or X', async () => {
         const vm = await startVm({ provider: makeMockProvider(), store: makeMemoryStore() });
         vm.active!.panes.open(makeFilePane('a.ts', 'a.ts'));
         render(<AgentChat vm={vm} />);
@@ -673,7 +830,8 @@ describe('AgentChat end-to-end UI', () => {
         expect(screen.getByText(`Chart 3 in ${thread.id}`)).toBeInTheDocument();
         expect(screen.getByRole('tab', { name: /Chart/ })).toHaveAttribute('aria-selected', 'true');
 
-        fireEvent.click(screen.getByRole('button', { name: 'Close Chart' }));
+        // The × of a tab is no button (the Delete key closes the tab too)
+        fireEvent.click(within(screen.getByRole('tab', { name: /Chart/ })).getByTitle('Close'));
         expect(screen.queryByText(`Chart 3 in ${thread.id}`)).toBeNull();
         expect(thread.panes.isOpen('right')).toBe(false);
     });
@@ -689,7 +847,7 @@ describe('AgentChat end-to-end UI', () => {
         fireEvent.click(screen.getByRole('button', { name: /new chat/i }));
         await waitFor(() => expect(vm.active?.id).not.toBe(existing.id));
         const draftId = vm.activeId!;
-        const getComposerText = () => (screen.getByRole('textbox', { name: /message/i }) as HTMLTextAreaElement).value;
+        const getPromptAreaText = () => (screen.getByRole('textbox', { name: /message/i }) as HTMLTextAreaElement).value;
         const getRow = (id: string) => container.querySelector(`.arc-thread-item[data-thread-id="${id}"]`)!;
         fireEvent.change(screen.getByRole('textbox', { name: /message/i }),
             { target: { value: 'Unsent prompt I do not want to lose' } });
@@ -699,12 +857,12 @@ describe('AgentChat end-to-end UI', () => {
         // Switching to the existing thread shows its own prompt, and keeps the new conversation, which
         // has an unsent prompt
         fireEvent.click(getRow(existing.id));
-        await waitFor(() => expect(getComposerText()).toBe(''));
+        await waitFor(() => expect(getPromptAreaText()).toBe(''));
         await act(() => vm.catalog.settleWrites());
         expect(getRow(draftId)).toHaveClass('arc-has-draft');
 
         fireEvent.click(getRow(draftId));
-        await waitFor(() => expect(getComposerText()).toBe('Unsent prompt I do not want to lose'));
+        await waitFor(() => expect(getPromptAreaText()).toBe('Unsent prompt I do not want to lose'));
 
         // As after reloading the page: a new view model of the same store
         unmount();
@@ -760,7 +918,7 @@ describe('ThreadList rows', () => {
     it('show how long threads with turns have been idle', async () => {
         const now = Date.now();
         const vm = await makeVmWithThreads([
-            { title: 'new' },
+            { title: 'new', turnCount: 0, draftPreview: 'Unsent' },
             { title: 'recent', turnCount: 2, updatedAt: now - 89 * 60_000 },
             { title: 'old', turnCount: 2, updatedAt: now - 37 * 3_600_000 },
         ]);
@@ -852,6 +1010,7 @@ describe('ThreadList rows', () => {
         const { container } = render(<ThreadList vm={vm} />);
         fireEvent.click(screen.getByRole('button', { name: 'New chat in alpha' }));
         await waitFor(() => expect(vm.active?.workingFolder).toBe('/w/alpha'));
+        act(() => vm.active!.setDraftText('Hi'));
         expect(getThreadRow(container, 'New chat')).toHaveClass('arc-active');
         expect(vm.catalog.getMeta('t1')?.workingFolder).toBe('/w/beta');
         expect(screen.getByRole('button', { name: /alpha.*▾/ })).toHaveAttribute('aria-expanded', 'true');
@@ -898,26 +1057,26 @@ describe('ThreadList rows', () => {
         }
     });
 
-    it('show a new conversation as an ordinary row, deleted once left empty but kept with an unsent prompt',
-        async () => {
+    it('show a new conversation once its prompt is started, deleted once left empty but kept with an '
+        + 'unsent prompt', async () => {
         const vm = await startVm({ provider: makeMockProvider('Reply'), store: makeMemoryStore(), autoTitle: false });
-        const { container } = render(<ThreadList vm={vm} />);
+        const { container } = render(<LeftSidebar vm={vm} />);
         const first = vm.active!;
+        expect(getSectionsAndTitles(container)).toEqual([]);
+        act(() => first.setDraftText('first'));
         expect(getSectionsAndTitles(container)).toEqual(['New chat']);
         expect(getRow(first.id)).toHaveClass('arc-active');
-        act(() => first.setDraftText('first'));
         expect(getRow(first.id)).toHaveClass('arc-has-draft');
 
         fireEvent.click(screen.getByRole('button', { name: /new chat/i }));
         await waitFor(() => expect(vm.active?.id).not.toBe(first.id));
         const second = vm.activeId!;
-        expect(getSectionsAndTitles(container)).toEqual(['New chat', 'New chat']);
-        expect(getRow(second)).toHaveClass('arc-active');
-        expect(getRow(second)).not.toHaveClass('arc-has-draft');
+        expect(getSectionsAndTitles(container)).toEqual(['New chat']);
+        expect(getRow(first.id)).not.toHaveClass('arc-active');
 
         fireEvent.click(getRow(first.id));
-        await waitFor(() => expect(getSectionsAndTitles(container)).toEqual(['New chat']));
-        expect(vm.catalog.getMeta(second)).toBeUndefined();
+        await waitFor(() => expect(vm.catalog.getMeta(second)).toBeUndefined());
+        expect(getSectionsAndTitles(container)).toEqual(['New chat']);
         expect(getRow(first.id)).toHaveClass('arc-active');
         expect(vm.active!.draftText).toBe('first');
 
@@ -1036,19 +1195,19 @@ describe('ThreadList rows', () => {
     });
 
     it('lists search hits by relevance with up to 3 snippets, showing matches in bold', async () => {
-        const turn = (role: ChatTurn['role'], content: string): ChatTurn => ({ id: content, role, content, createdAt: 0 });
         const vm = await makeVmWithThreads([
-            { title: 'agent', settled: true, turns: [turn('user', 'hi'), turn('assistant', 'Pixels: pix')] },
-            { title: 'prompt', turns: [turn('user', 'a\n\npix 1'), turn('user', 'pix 2'), turn('user', 'pix 3'),
-                turn('user', 'pix 4')] },
+            { title: 'agent', settled: true,
+                turns: [makeTextTurn('user', 'hi'), makeTextTurn('assistant', 'Pixels: pix')] },
+            { title: 'prompt',
+                turns: [makeTextTurn('user', 'a\n\npix 1'), makeTextTurn('user', 'pix 2'), makeTextTurn('user', 'pix 3'),
+                makeTextTurn('user', 'pix 4')] },
         ]);
         const { container } = render(<ThreadList vm={vm} />);
         await act(() => vm.catalog.setSearchQuery('pix'));
         expect(getSectionsAndTitles(container)).toEqual(['prompt', 'Settled', 'agent']);
         const snippets = [...container.querySelectorAll('.arc-thread-snippet')];
         expect(snippets.map(snippet => snippet.innerHTML)).toEqual([
-            '<strong>pix</strong> 1', '<strong>pix</strong> 2', '<strong>pix</strong> 4',
-            '<strong>Pix</strong>els: <strong>pix</strong>',
+            `${bold('pix')} 1`, `${bold('pix')} 2`, `${bold('pix')} 4`, `${bold('Pix')}els: ${bold('pix')}`,
         ]);
     });
 
@@ -1074,6 +1233,7 @@ describe('ThreadList rows', () => {
         const vm = await makeVmWithThreads([{ title: 'later' }, { title: 'open' }]);
         const { container } = render(<ThreadList vm={vm} />);
         fireEvent.contextMenu(getThreadRow(container, 'later'));
+        fireEvent.mouseEnter(screen.getByRole('menuitem', { name: 'Snooze' }));
         const hourItem = screen.getByRole('menuitem', { name: /^1 hour \(/ });
         const before = Date.now();
         fireEvent.click(hourItem);
@@ -1126,15 +1286,18 @@ describe('ThreadList rows', () => {
 
         const { container } = render(<ThreadList vm={vm} />);
         fireEvent.contextMenu(getThreadRow(container, 'a'));
-        const submenu = screen.getByRole('menu', { name: 'Snooze' });
+        fireEvent.mouseEnter(screen.getByRole('menuitem', { name: 'Snooze' }));
+        const submenu = screen.getAllByRole('menu')[1];
         expect(within(submenu).getAllByRole('menuitem').map(item => item.textContent)).toEqual([
             expect.stringMatching(/^2 hours \(/),
         ]);
 
         fireEvent.change(field, { target: { value: 'someday' } });
         fireEvent.blur(field);
-        expect(screen.getByRole('menuitem', { name: 'Snooze' })).toBeDisabled();
-        expect(screen.queryByRole('menu', { name: 'Snooze' })).toBeNull();
+        const snooze = screen.getByRole('menuitem', { name: 'Snooze' });
+        expect(snooze).toHaveAttribute('aria-disabled', 'true');
+        fireEvent.mouseEnter(snooze);
+        expect(screen.getAllByRole('menu')).toHaveLength(1);
     });
 
     /** Makes a view model of conversations with `metas` (ids `t0`, `t1`...), loaded but with none
@@ -1148,7 +1311,7 @@ describe('ThreadList rows', () => {
         for (const [index, { turns, ...meta }] of metas.entries()) {
             const id = `t${index}`;
             await store.saveThreadMeta({
-                id, title: '', createdAt: 0, updatedAt: metas.length - index, turnCount: 0, ...meta,
+                id, title: '', createdAt: 0, updatedAt: metas.length - index, turnCount: 1, ...meta,
             });
             if (turns) {
                 await store.saveTurns(id, turns);
@@ -1228,8 +1391,13 @@ function makeWorkerProvider(): InferenceProvider {
 
 /** Gets the labels of the top level of the open context menu. */
 function getMenuLabels(): string[] {
-    const items = [...document.querySelector('.arc-context-menu')!.children];
-    return items.map(item => (item.matches('button') ? item : item.firstElementChild)!.textContent ?? '');
+    const items = [...document.querySelector('.arc-context-menu')!.children].filter(item => item.role === 'menuitem');
+    return items.map(item => item.textContent ?? '');
+}
+
+/** Gets the HTML of `text` in bold, as `m.Span` renders it. */
+function bold(text: string): string {
+    return `<b class="h-Span b">${text}</b>`;
 }
 
 /** Lists the labels of a native select or a popup listbox. */
@@ -1242,7 +1410,7 @@ function listOptionNames(list: HTMLElement): string[] {
     return within(list).getAllByRole('option').map(option => option.getAttribute('aria-label') ?? '');
 }
 
-/** Chooses a model in the composer's model picker, opening it if needed. */
+/** Chooses a model in the prompt area's model picker, opening it if needed. */
 function pickModel(label: string): void {
     if (!screen.queryByRole('dialog', { name: 'Model and effort' })) {
         fireEvent.click(screen.getByTitle('Model and effort'));
@@ -1255,3 +1423,138 @@ function selectOption(select: HTMLElement, label: string): void {
     const option = within(select).getByRole('option', { name: label });
     fireEvent.change(select, { target: { value: option.getAttribute('value') } });
 }
+
+describe('Slot', () => {
+    it('shows the contents of every ambient ChatConfig, outer first, calling functions with its context', () => {
+        const meta = { id: 't1', title: 'Hello' } as ThreadMeta;
+        render(
+            <ChatConfig slots={{ 'threadList.item': 'outer;', 'question.footer': 'unrelated' }}>
+                <ChatConfig slots={{ 'threadList.item': [c => `inner ${c.meta.title};`, 'last'] }}>
+                    <div data-testid="slot"><Slot name="threadList.item" context={{ meta }} /></div>
+                </ChatConfig>
+            </ChatConfig>,
+        );
+        expect(screen.getByTestId('slot').textContent).toBe('outer;inner Hello;last');
+    });
+
+    it("tells what is wrong with a conversation's files", async () => {
+        const store = makeMemoryStore();
+        const loadWindow = store.loadWindow.bind(store);
+        store.loadWindow = async (id, options) => ({
+            ...await loadWindow(id, options), damage: { folder: 'C:/chats/x', problems: ['Bad line', 'Bad notes'] },
+        });
+        const vm = await startVm({ provider: makeMockProvider(), store, autoTitle: false });
+        const thread = vm.getThread('stored');
+        await thread.load();
+        render(<ThreadTranscript thread={thread} />);
+        await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/C:\/chats\/x:• Bad line• Bad notes$/));
+
+        store.loadWindow = () => Promise.reject(new Error('Disk is offline'));
+        const other = vm.getThread('other');
+        await expect(other.load()).rejects.toThrow('Disk is offline');
+        cleanup();
+        render(<ThreadTranscript thread={other} />);
+        expect(screen.getByRole('alert')).toHaveTextContent("can't be loaded:• Disk is offline");
+        store.loadWindow = loadWindow;
+        await act(() => other.load());
+        expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('shows nothing for a slot without contents', () => {
+        render(<div data-testid="slot"><Slot name="question.footer" /></div>);
+        expect(screen.getByTestId('slot').textContent).toBe('');
+    });
+
+    it('shows the slots of the prompt area, transcript, thread list, model picker and settings', async () => {
+        const vm = await startVm({ provider: makeMockProvider('Reply'), store: makeMemoryStore(), autoTitle: false });
+        const thread = vm.active!;
+        const slots: Slots = {
+            'prompt.above': 'above;', 'prompt.toolbar.start': 'start;', 'prompt.toolbar.end': ';end',
+            'transcript.top': 'top;', 'transcript.bottom': 'bottom;', 'transcript.empty': c => `empty ${c.thread.id};`,
+            'threadList.item': c => `item ${c.meta.title};`, 'settings.top': c => `settings of ${c.vm === vm};`,
+            'modelPicker.footer': 'footer;',
+        };
+        const { container } = render(
+            <ChatConfig slots={slots}>
+                <SettingsView vm={vm} />
+                <ThreadList vm={vm} />
+                <ThreadTranscript thread={thread} />
+                <PromptArea thread={thread} />
+            </ChatConfig>,
+        );
+        const transcript = container.querySelector('.arc-thread-transcript')!;
+        expect(transcript).toHaveTextContent(`empty ${thread.id};`);
+        await act(() => thread.send('Hello'));
+        await waitFor(() => expect(transcript).toHaveTextContent(/^top;.*Reply.*bottom;$/));
+        expect(container.querySelector('.arc-prompt-area')).toHaveTextContent(/^above;/);
+        expect(container.querySelector('.arc-prompt-area-toolbar')).toHaveTextContent(/^start;.*;end$/);
+        expect(container.querySelector('.arc-thread-item')).toHaveTextContent(/item Hello;$/);
+        expect(screen.getByRole('region', { name: 'Settings' })).toHaveTextContent(/^Settingssettings of true;/);
+        fireEvent.click(screen.getByTitle('Model and effort'));
+        expect(screen.getByRole('dialog', { name: 'Model and effort' })).toHaveTextContent(/footer;$/);
+    });
+});
+
+describe('view options', () => {
+    it('hides the model picker of a PromptArea, and its pictures, when asked', async () => {
+        const vm = await startVm({ provider: makeMockProvider(), store: makeMemoryStore() });
+        const thread = vm.active!;
+        const { unmount } = render(<PromptArea thread={thread} />);
+        expect(screen.getByTitle('Model and effort')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Attach picture' })).toBeInTheDocument();
+        unmount();
+
+        render(<PromptArea thread={thread} showModelPicker={false} allowPictures={false} />);
+        expect(screen.queryByTitle('Model and effort')).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Attach picture' })).toBeNull();
+        const picture = new File(['x'], 'a.png', { type: 'image/png' });
+        fireEvent.paste(screen.getByRole('textbox', { name: /message/i }), {
+            clipboardData: { items: [{ kind: 'file', type: 'image/png', getAsFile: () => picture }], files: [] },
+        });
+        await new Promise(resolve => setTimeout(resolve, 20));
+        expect(thread.draftPictures).toEqual([]);
+    });
+
+    it('shows only the turns that a ThreadTranscript\'s turnFilter accepts, e.g. one at a time', async () => {
+        const vm = await startVm({ provider: makeMockProvider('Reply'), store: makeMemoryStore(), autoTitle: false });
+        const thread = vm.active!;
+        await thread.send('First question');
+        await thread.send('Second question');
+        const indexes: number[] = [];
+        const secondIndex = thread.turns.findIndex(turn => getTurnText(turn) === 'Second question');
+        const { container, rerender } = render(<ThreadTranscript thread={thread} turnFilter={(turn, index) => {
+            indexes.push(index);
+            return index < secondIndex;
+        }} />);
+        const transcript = container.querySelector('.arc-thread-transcript')!;
+        expect(transcript).toHaveTextContent('First question');
+        expect(transcript).not.toHaveTextContent('Second question');
+        expect(new Set(indexes)).toEqual(new Set(thread.turns.keys()));
+        rerender(<ThreadTranscript thread={thread} turnFilter={(turn, index) => index >= secondIndex} />);
+        expect(transcript).toHaveTextContent('Second question');
+        expect(transcript).not.toHaveTextContent('First question');
+    });
+});
+
+describe('AgentChat slots', () => {
+    it('shows the slots of the sidebars, the toolbars and the bottom tray', async () => {
+        const vm = await startVm({ provider: makeMockProvider(), store: makeMemoryStore(), autoTitle: false });
+        const thread = vm.active!;
+        act(() => {
+            thread.setBottomTrayOpen(true);
+            thread.panes.setOpen('right', true);
+        });
+        const slots: Slots = {
+            'sidebar.top': c => `top of ${c.vm === vm};`, 'sidebar.bottom': 'sidebar bottom;',
+            'settingsToolbar.items': 'settings item;', 'chatToolbar.start': c => `start ${c.thread.id};`,
+            'chatToolbar.end': ';end', 'rightSidebar.top': 'right top;', 'rightSidebarMenu.items': 'menu item;',
+            'bottomTray.toolbar': 'tray tool;',
+        };
+        const { container } = render(<ChatConfig slots={slots}><AgentChat vm={vm} /></ChatConfig>);
+        const sidebar = container.querySelector('.arc-left-sidebar')!;
+        expect(sidebar).toHaveTextContent(/top of true;.*sidebar bottom;settings item;$/);
+        expect(container.querySelector('.arc-chat-toolbar')).toHaveTextContent(new RegExp(`^start ${thread.id};;end$`));
+        expect(container.querySelector('.arc-right-sidebar')).toHaveTextContent(/^right top;.*menu item;/);
+        expect(container.querySelector('.arc-bottom-tray .arc-pane-group-head')).toHaveTextContent('tray tool;');
+    });
+});

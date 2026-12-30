@@ -1,3 +1,4 @@
+import { c } from '@loyc/hydral/react';
 import React from 'react';
 
 import type { FileEditorRenderProps } from '../config.js';
@@ -6,7 +7,7 @@ import {
     type TerminalPaneData, type WorkspaceFilesPaneData,
 } from '../core/panes.js';
 import type { ThreadViewModel } from '../core/ThreadViewModel.js';
-import { t } from '../i18n.js';
+import { t } from '../translation.js';
 import type { FileContextAction, Pane } from '../types.js';
 import { TerminalView } from '../widgets/TerminalView.js';
 import { FileEditorTab } from './FileEditorTab.js';
@@ -63,7 +64,7 @@ export function makeDefaultPaneKinds(options: DefaultPaneKindsOptions = {}): Pan
                     onOpenFile={path => thread.panes.open(makeFilePane(path, getBaseName(path), data))}
                     onOpenHtml={path => thread.panes.open(makeHtmlPane(path, getBaseName(path), data))} />
             ) : (
-                <div className="arc-error" style={{ margin: 10 }}>{t('No workspace configured.')}</div>
+                <c.Div className="arc-error" style={{ margin: 10 }}>{t('No workspace configured.')}</c.Div>
             );
         },
         subagent: (pane, thread) => (

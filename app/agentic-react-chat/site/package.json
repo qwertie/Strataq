@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "test": "vitest --watch=false --maxWorkers=6",
     "preview": "vite preview"
   },
   "dependencies": {

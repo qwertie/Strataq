@@ -2,7 +2,7 @@ import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
-    BrowserWorkspaceAdapter,
+    BrowserWorkspaceTools,
     makeBrowserWorkspacePlugin,
 } from '../plugins/browser-workspace.js';
 import { makeHtmlPreviewPlugin } from '../plugins/html-preview-plugin.js';
@@ -14,6 +14,7 @@ import {
     type RemoteScriptInput,
     type RemoteWorkspaceTransport,
 } from '../plugins/remote-workspace.js';
+import { getFolders } from '../core/folders.js';
 import type {
     HtmlFileLink,
     InlineHtmlBlock,
@@ -22,7 +23,7 @@ import type {
     QuestionRecord,
     ToolDefinition,
     ToolExecutionContext,
-    WorkspaceAdapter,
+    WorkspaceTools,
 } from '../types.js';
 
 const MINUTE = 60_000;
@@ -135,7 +136,7 @@ describe('makeHtmlPreviewPlugin', () => {
         const tool = findTool(plugin.tools, 'display_html');
         const openedTabs: Pane[] = [];
         const emittedLinks: Omit<HtmlFileLink, 'id'>[] = [];
-        const folderWorkspace: WorkspaceAdapter = {
+        const folderWorkspace: WorkspaceTools = {
             mode: 'folder',
             listFiles: async () => [],
             readFiles: async () => ({}),
@@ -216,35 +217,24 @@ describe('makeBrowserWorkspacePlugin', () => {
         });
 
         const plugin = makeBrowserWorkspacePlugin({ dbName: `test-ws-${Date.now()}` });
-        const adapter = plugin.workspace as BrowserWorkspaceAdapter;
+        const adapter = plugin.workspace as BrowserWorkspaceTools;
         expect(adapter.mode).toBe('browser');
         expect(adapter.supportsFolders).toBe(false);
 
-        const writeTool = findTool(plugin.tools, 'write_files');
-        const readTool = findTool(plugin.tools, 'read_files');
-        const listTool = findTool(plugin.tools, 'list_files');
-        const ctx = makeToolContext({ workspace: adapter });
-
-        const writeRes = await writeTool.execute({
-            files: [
-                { path: 'src/app.ts', content: 'export const greeting = "hello world";\nconsole.log(greeting);' },
-                { path: 'notes/todo.md', content: '# Tasks\n- Say hello to tests' },
-            ],
-        }, ctx);
-        expect(writeRes.ok).toBe(true);
-        expect(JSON.parse(writeRes.text)).toEqual({
+        const writeRes = await adapter.writeFiles([
+            { path: 'src/app.ts', content: 'export const greeting = "hello world";\nconsole.log(greeting);' },
+            { path: 'notes/todo.md', content: '# Tasks\n- Say hello to tests' },
+        ]);
+        expect(writeRes).toEqual({
             'src/app.ts': { ok: true },
             'notes/todo.md': { ok: true },
         });
 
-        const readRes = await readTool.execute({ paths: ['src/app.ts', 'missing.txt'] }, ctx);
-        expect(readRes.ok).toBe(true);
-        const parsedRead = JSON.parse(readRes.text) as Record<string, { content: string; error?: string }>;
-        expect(parsedRead['src/app.ts'].content).toContain('hello world');
-        expect(parsedRead['missing.txt'].error).toContain('File not found');
+        const readRes = await adapter.readFiles(['src/app.ts', 'missing.txt']);
+        expect(readRes['src/app.ts'].content).toContain('hello world');
+        expect(readRes['missing.txt'].error).toContain('File not found');
 
-        const listRes = await listTool.execute({ prefix: 'src/' }, ctx);
-        const listed = JSON.parse(listRes.text) as { path: string }[];
+        const listed = await adapter.listFiles('src/');
         expect(listed.map((f) => f.path)).toEqual(['src/app.ts']);
 
         const textFile = new File(['alpha,beta\n1,2'], 'data.csv', { type: 'text/csv' });
@@ -291,7 +281,7 @@ describe('makeBrowserWorkspacePlugin', () => {
         });
 
         const plugin = makeBrowserWorkspacePlugin();
-        const adapter = plugin.workspace as BrowserWorkspaceAdapter;
+        const adapter = plugin.workspace as BrowserWorkspaceTools;
 
         await adapter.writeFiles([
             {
@@ -326,31 +316,29 @@ describe('makeBrowserWorkspacePlugin', () => {
 
         const fetchProxy = vi.fn(async (url: string) => new Response(`fetched:${url}`, { status: 200 }));
         const plugin = makeBrowserWorkspacePlugin({ fetchProxy, scriptTimeoutMs: 5_000 });
-        const adapter = plugin.workspace as BrowserWorkspaceAdapter;
-        const runJs = findTool(plugin.tools, 'run_js');
+        const adapter = plugin.workspace as BrowserWorkspaceTools;
+        const run = findTool(plugin.tools, 'run');
         const ctx = makeToolContext({ workspace: adapter });
 
         await adapter.writeFiles([{ path: 'input.txt', content: '10,20,30' }]);
 
-        const fsResult = await runJs.execute({
-            code: `
+        const fsResult = await run.execute({
+            js: `
                 const raw = fs.readFileSync('input.txt');
                 const sum = raw.split(',').map(Number).reduce((a, b) => a + b, 0);
                 fs.writeFileSync('sum.txt', String(sum));
                 console.log('sum =', sum);
-                fs.existsSync('sum.txt');
+                return fs.existsSync('sum.txt');
             `,
         }, ctx);
 
-        expect(fsResult.ok).toBe(true);
-        expect(fsResult.text).toContain('sum = 60');
-        expect(fsResult.text).toContain('=> true');
+        expect(fsResult).toMatchObject({ ok: true, text: 'sum = 60\ntrue' });
 
         const persisted = await adapter.readFiles(['sum.txt']);
         expect(persisted['sum.txt'].content).toBe('60');
 
-        const asyncResult = await runJs.execute({
-            code: `
+        const asyncResult = await run.execute({
+            js: `
                 const remote = await fetchText('https://example.test/data');
                 const local = await fs.promises.readFile('sum.txt');
                 console.log(remote + '|' + local);
@@ -361,8 +349,8 @@ describe('makeBrowserWorkspacePlugin', () => {
         expect(asyncResult.text).toContain('fetched:https://example.test/data|60');
         expect(fetchProxy).toHaveBeenCalledTimes(1);
 
-        const loopResult = await runJs.execute({
-            code: 'while (true) {}',
+        const loopResult = await run.execute({
+            js: 'while (true) {}',
             timeout_ms: 80,
         }, ctx);
 
@@ -406,25 +394,21 @@ describe('makeRemoteWorkspacePlugin', () => {
         expect(adapter.supportsFolders).toBe(true);
 
         const ctx = makeToolContext({ workingFolder: '/repo/app', workspace: adapter });
-        const readRes = await findTool(plugin.tools, 'read_files').execute({ paths: ['index.ts'] }, ctx);
-        const writeRes = await findTool(plugin.tools, 'write_files').execute({
-            files: [{ path: 'out.txt', content: 'done' }],
-        }, ctx);
-        const listRes = await findTool(plugin.tools, 'list_files').execute({ prefix: 'src' }, ctx);
-        const runRes = await findTool(plugin.tools, 'run_js').execute({
-            code: 'const n: number = 42; console.log(n);',
-            language: 'ts',
+        const editRes = await findTool(plugin.tools, 'edit').execute(
+            { folder: 'app', path: 'index.ts', old: '1', new: '2' }, ctx);
+        const listRes = await adapter.listFiles('src', '/repo/app');
+        const runRes = await findTool(plugin.tools, 'run').execute({
+            ts: 'const n: number = 42; console.log(n);',
             timeout_ms: 5000,
         }, ctx);
 
-        expect(readRes.ok).toBe(true);
-        expect(writeRes.ok).toBe(true);
-        expect(listRes.ok).toBe(true);
+        expect(editRes).toEqual({ ok: true, text: 'edited index.ts (1 replacement)' });
+        expect(listRes).toEqual([{ path: 'index.ts', size: 42 }]);
         expect(runRes.ok).toBe(true);
         expect(runRes.text).toContain('ran ok');
         expect(runRes.text).toContain('=> 42');
         expect(scriptInputs[0]).toMatchObject({
-            language: 'ts',
+            language: 'js',
             timeoutMs: 5000,
             workingFolder: '/repo/app',
         });
@@ -434,7 +418,7 @@ describe('makeRemoteWorkspacePlugin', () => {
         expect(await adapter.pickFolder?.('/repo')).toBe('/repo/picked');
         expect(calls).toEqual([
             'read:/repo/app:index.ts',
-            'write:/repo/app:out.txt',
+            'write:/repo/app:index.ts',
             'list:/repo/app:src',
             'search:/repo/app:const x',
         ]);
@@ -473,9 +457,10 @@ describe('makeRemoteWorkspacePlugin', () => {
         const adapter = plugin.workspace!;
         const ctx = makeToolContext({ workingFolder: '/work/proj', workspace: adapter });
 
-        await findTool(plugin.tools, 'read_files').execute({ paths: ['a.txt'] }, ctx);
+        await findTool(plugin.tools, 'edit').execute(
+            { folder: 'proj', path: 'a.txt', old: 'hi', new: 'ho' }, ctx);
         await adapter.searchWorkspace?.('hi', '/work/proj');
-        const runRes = await findTool(plugin.tools, 'run_js').execute({ code: 'console.log("hello")' }, ctx);
+        const runRes = await findTool(plugin.tools, 'run').execute({ js: 'console.log("hello")' }, ctx);
         const preview = await adapter.resolveHtmlPreview?.('dist/index.html', '/work/proj');
         expect(await adapter.getBranch?.('/work/proj')).toBe('main');
 
@@ -484,11 +469,12 @@ describe('makeRemoteWorkspacePlugin', () => {
         expect(preview?.url).toBe('http://127.0.0.1:8080/ws/file?folder=%2Fwork%2Fproj&path=dist%2Findex.html');
         expect(requests.map((r) => r.url)).toEqual([
             'http://127.0.0.1:8080/ws/read-files',
+            'http://127.0.0.1:8080/ws/write-files',
             'http://127.0.0.1:8080/ws/search',
             'http://127.0.0.1:8080/ws/run-script',
             'http://127.0.0.1:8080/ws/branch',
         ]);
-        expect(requests[3].body).toBe(JSON.stringify({ workingFolder: '/work/proj' }));
+        expect(requests[4].body).toBe(JSON.stringify({ workingFolder: '/work/proj' }));
         expect((requests[0].headers as Record<string, string>).Authorization).toBe('Bearer secret');
     });
 });
@@ -552,7 +538,7 @@ describe('makeMcpToolPlugin', () => {
 
     it('Bug_2026_12_workspaceEdgeCases blocks path traversal in listFiles and handles 204 deleteFile', async () => {
         const browserPlugin = makeBrowserWorkspacePlugin();
-        const browserAdapter = browserPlugin.workspace as BrowserWorkspaceAdapter;
+        const browserAdapter = browserPlugin.workspace as BrowserWorkspaceTools;
         await browserAdapter.writeFiles([{ path: 'safe.txt', content: 'hello' }]);
         expect(await browserAdapter.listFiles('../escape')).toEqual([]);
 
@@ -576,6 +562,8 @@ function makeToolContext(overrides: Partial<ToolExecutionContext> = {}): ToolExe
     return {
         threadId: 'thread-1',
         turnId: 'turn-1',
+        folders: getFolders(undefined, overrides.workingFolder),
+        setOpenFolders: () => undefined,
         signal: new AbortController().signal,
         openPane: () => undefined,
         emitHtmlLink: (link) => ({ ...link, id: 'link-1' }),

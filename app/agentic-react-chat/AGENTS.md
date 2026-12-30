@@ -1,13 +1,16 @@
 # agentic-react-chat
 
-This repo holds a modular, stylable, reactive React library for building agentic chat interfaces:
-`AgentChat`, `ThreadList`, `ThreadTranscript`, `BlockList`, `MarkdownView`, `Composer`, `ModelPicker`, `QuestionCard`,
-`RightPanel`, `FreshRightSidebarMenu`, `ChatToolbar`, `BottomTray`, `HtmlSidebar`, `FileEditorTab`,
+This repo holds ARC (short for agentic-react-chat), a modular, stylable, reactive React library for
+building agentic chat interfaces:
+`AgentChat`, `LeftSidebar`, `ThreadList`, `SettingsToolbar`, `ConversationArea`, `ThreadTranscript`, `BlockList`,
+`MarkdownView`, `PromptArea`, `ModelPicker`, `QuestionCard`,
+`RightSidebar`, `FreshRightSidebarMenu`, `ChatToolbar`, `BottomTray`, `HtmlSidebar`, `FileEditorTab`,
 `SearchTab`, `ContextMeter`, `SplitPane`, `OverhangSplitPane`, `Draggable`, `Toggle`, `InfoTip`,
-`Tabs`, `TerminalView`, `PaneGroup`, `ArcViewModel` (with `ConversationCatalog`, `ThreadViewModel`,
-`ActiveConversation`, `TurnRunner`, `ModelCatalog`, `ThreadPanes`), terminals (`makeRemoteTerminals`, `makeTerminalHost`),
+`Tabs`, `TerminalView`, `PaneGroup`, `ArcViewModel` (with `ThreadViewModel`, `ThreadPanes`),
+`LocalEngine` (with `ThreadCatalog`, `ModelCatalog`, `ActiveConversation`, `TurnRunner`), terminals (`makeRemoteTerminals`, `makeTerminalHost`),
 inference provider plugins (OpenAI & Anthropic built in), tool and workspace plugins (browser
-QuickJS/IndexedDB sandbox and remote/desktop workspace), output plugins, adornments, and pluggable
+QuickJS/IndexedDB sandbox and remote/desktop workspace), output plugins, transcript decorators
+(e.g. the repeat detector and `makeHousekeepingPlugin`), adornments, and pluggable
 storage and translation.
 
 ## Architecture & Conventions
@@ -16,6 +19,12 @@ storage and translation.
   Node, SSR, and vitest can load the library without a CSS bundler.
 - **Explicit `.js` extensions** on all relative imports (enforced by `tsconfig.build.json` with
   `moduleResolution: "nodenext"`).
+- **Built on [Hydral](https://github.com/loycnet/hydral)** (`@loyc/hydral` and its heads, from npm;
+  the user's checkout is `D:\hydral`): components render widgets from
+  its registries (`c.Div`, `m.Span`, `m.Button`, `e.TextArea`...) so that ARC runs on every head,
+  React Native included; HTML elements appear only inside `<c.Html>` (enforced by
+  `src/tests/head-neutral.test.ts`). See `docs/hydral-port.md`. Apps insert their own elements
+  through slots (`ChatConfig`'s `slots`, `components/slot-names.ts`).
 - **Pluggable reactivity** via `ReactivityAdapter` + `reactive()` + `makeReactiveState`/`box` +
   `holders`, with zero hard state-library dependencies and optional `./legend` and `./mobx`
   subpaths. State lives in boxes that `reactive()` components track, so view models never notify
@@ -29,21 +38,24 @@ storage and translation.
   transcript (no hidden injected messages), and anything shown that the model can't see (e.g.
   reasoning by an earlier model after a handoff) is marked with the tooltip "This isn't visible to
   the agent".
-- **Harnesses:** `ArcViewModel`'s `TurnRunner` runs turns through an `AgentHarness` (`makeApiHarness` for
-  inference APIs; Claude Code / Codex adapters in `./harness-node`). Design decisions and open
+- **Engine and view model:** an `ArcEngine` keeps the conversations and runs their agents; an
+  `ArcViewModel` holds what one viewer sees (navigation, panes, unsent prompts). They meet only through
+  the `ArcEngine` interface, whose data can cross a socket.
+- **Harnesses:** `LocalEngine`'s `TurnRunner` runs turns through an `AgentHarness` (`makeApiHarness` for
+  inference APIs; Claude Code / Codex adapters in `./backend`). Design decisions and open
   questions for the harness work are logged in `docs/harness-notes.md`.
 
 ## Code levels
 
 Code is split into four levels, from general to specific. Lower levels never import higher ones:
 
-1. **General-purpose** code that knows nothing about chat: `reactivity.ts`, `adapters/`,
-   `layout/`, `widgets/`, `styles.ts`, `i18n.ts`, `socket.ts`, `terminals/`,
-   `harnesses/async-queue.ts`, `providers/sse.ts`.
+1. **General-purpose** code that knows nothing about chat: `reactivity.ts`, `selection.ts`,
+   `words.ts`, `adapters/`, `layout/`, `widgets/`, `styles.ts`, `translation*.ts`, `socket.ts`, `rpc.ts`,
+   `folder-ref.ts`, `terminals/`, `harnesses/async-queue.ts`, `providers/sse.ts`.
 2. **Chat foundations** that any chat app could use: `types.ts`, `theme.ts`, `config.tsx`,
-   `store/`, `providers/`, `harnesses/` (API and remote protocol).
+   `store/`, `providers/`, `harnesses/` (the API harness).
 3. **Modules**: special-purpose but designed to be combined freely: `core/`, `plugins/`,
-   `output/`, `harness-node/`, and the components except those below.
+   `output/`, `backend/`, and the components except those below.
 4. **Assembled UI**: `AgentChat` and the screens only it shows (e.g. `SettingsView`), plus the
    homepage in `site/` and the demo app in `demo/`. Modularity is optional here.
 
@@ -70,15 +82,13 @@ to push it. If your tool does not list the skill, find it with a Grep for `^desc
 `demo/Run-demo.cmd` or `demo/Run-demo.sh`. It has two sides that meet only over HTTP and
 WebSocket:
 
-- **`demo/server/`** (Node; `tsx` runs it from source): a small backend that hosts Claude Code and
-  Codex (`makeHarnessHost`), keeps conversations and settings in `demo/data/`, serves a working
-  folder through the remote workspace routes (`/api/agent/*`, the same paths and bodies as
-  Strataq's server), and serves the page with Vite's dev middleware.
-- **`demo/web/`** (browser): the page, an `AgentChat` using `makeRemoteHarnesses`,
-  `makeRemoteStore` and `makeRemoteWorkspacePlugin`.
+- **`demo/server/`** (Node; `tsx` runs it from source): the library's `makeBackend`, which runs the
+  agents (Claude Code, Codex and inference APIs) and keeps conversations in `demo/data/`, plus the
+  demo's settings; it also serves the page with Vite's dev middleware.
+- **`demo/web/`** (browser): the page, an `AgentChat` on a `RemoteEngine` (`connectEngine`).
 
 Neither side imports the other: shared message shapes come from the library (e.g.
-`harnesses/remote-protocol.ts`) or from `demo/shared/`, which holds only types and constants.
+`core/engine-protocol.ts`) or from `demo/shared/`, which holds only types and constants.
 Keep backend modules free of demo-specific state (take options instead) so that other servers,
 such as Strataq's, can reuse them. Put anything that any app could use in the library instead,
 at the lowest level that fits.
@@ -87,6 +97,11 @@ at the lowest level that fits.
 
 ### Prime directives
 
+- Goals: succinct, elegant code that stays small when compiled or minified, uses system resources
+  efficiently at run time, communicates intent clearly, is flexible and extensible, and above all is
+  convenient for developers to use. When you see a more well-rounded solution, suggest it. Assume
+  until version 1.0.0 that this project has no users: anything may change to serve these goals, and
+  no back-compat code is needed.
 - Concise, elegant, reusable and reused code are crucial. Follow generalized DRY; factor repeated
   patterns cleanly. Do not add large ancillary code blocks for special cases without approval.
 - Care about Separation of Concerns and Information Hiding.

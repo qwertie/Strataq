@@ -1,3 +1,4 @@
+import { getTextOffsets } from '../turns.js';
 import type {
     ChatTurn, HtmlFileLink, InlineHtmlBlock, QuestionRecord, ThreadAnnotations, ToolCallRecord, TurnPart,
 } from '../types.js';
@@ -39,12 +40,16 @@ export interface TurnBlockKinds {
     };
     markdown: {
         text: string;
+        /** Where `text` starts in the turn's text (`getTurnText`). */
+        textStart: number;
         /** Prefix of the keys of its paragraphs' annotations. */
         keyPrefix: string;
         isStreaming: boolean;
     };
     tool: { call: ToolCallRecord };
     question: { question: QuestionRecord };
+    /** Marks where the agent's context was replaced by a summary. */
+    compaction: { summary?: string; isRunning?: boolean; annotationKey: string };
     'html-link': { link: HtmlFileLink };
     'inline-html': { html: InlineHtmlBlock };
     /** A "Worked for..." group of reasoning, tool calls and short paragraphs (its children). */
@@ -88,6 +93,49 @@ export function decomposeTurns(context: TurnDecompositionContext): TurnBlock[] {
     return context.turns.flatMap((turn, index) => decomposeTurn(turn, index, context));
 }
 
+/** Makes a function like `decomposeTurns` that reuses the blocks of each turn whose inputs
+ *  haven't changed since its last call, so that e.g. while the last turn streams, the transcript
+ *  doesn't rebuild the blocks of the others, and their renderers get the same blocks. A turn's
+ *  inputs are the turn object, its index, whether it's last (and so streaming or retryable), the
+ *  user turn before it and the model names (for handoffs), and its annotations. Turns and
+ *  annotations must be replaced when changed. A custom `decompose` (default: `decomposeTurn`)
+ *  must depend only on these inputs. */
+export function makeTurnsDecomposer(
+    decompose: typeof decomposeTurn = decomposeTurn,
+): (context: TurnDecompositionContext) => TurnBlock[] {
+    let cache = new Map<string, { inputs: readonly unknown[]; blocks: TurnBlock[] }>();
+    let annotations: ThreadAnnotations | undefined;
+    let annotationsByTurn = new Map<string, string>();
+    return context => {
+        if (context.annotations !== annotations) {
+            annotations = context.annotations;
+            annotationsByTurn = summarizeAnnotations(context.annotations);
+        }
+        const next = new Map<string, { inputs: readonly unknown[]; blocks: TurnBlock[] }>();
+        let previousUser: ChatTurn | undefined;
+        const blocks = context.turns.flatMap((turn, index) => {
+            const isLast = index === context.turns.length - 1;
+            const handoff = turn.role === 'user' ? describeHandoff(turn, previousUser, context) : undefined;
+            const inputs = [
+                turn, index, isLast && context.isStreaming, isLast && context.canRetry, isLast,
+                turn.role === 'user' ? previousUser : undefined, annotationsByTurn.get(turn.id),
+                handoff?.from, handoff?.to,
+            ];
+            const cached = cache.get(turn.id);
+            const turnBlocks = cached && cached.inputs.every((input, i) => input === inputs[i])
+                ? cached.blocks
+                : decompose(turn, index, context);
+            next.set(turn.id, { inputs, blocks: turnBlocks });
+            if (turn.role === 'user') {
+                previousUser = turn;
+            }
+            return turnBlocks;
+        });
+        cache = next;
+        return blocks;
+    };
+}
+
 /** Decomposes the turn `turns[index]` into blocks: a user's message (after a handoff divider if
  *  the model changed), a harness notice, or an assistant's parts in order (reasoning, Markdown,
  *  tool calls, questions, HTML), runs of work grouped under "Worked for...", then its notice,
@@ -106,16 +154,13 @@ export function decomposeTurn(turn: ChatTurn, index: number, context: TurnDecomp
         }
         if (turn.role === 'user') {
             const previous = context.turns.slice(0, index).findLast(item => item.role === 'user');
-            const isHandoff = previous?.harness && turn.harness
-                && (previous.harness !== turn.harness || previous.model !== turn.model);
-            const withHarness = previous?.harness !== turn.harness;
+            const handoff = describeHandoff(turn, previous, context);
             const user: TurnBlock = { ...base, key: turn.id, kind: 'user' };
-            return previous && isHandoff ? [{
+            return handoff ? [{
                 ...base,
                 key: `${turn.id}:handoff`,
                 kind: 'handoff',
-                from: context.describeModel(previous, withHarness),
-                to: context.describeModel(turn, withHarness),
+                ...handoff,
             }, user] : [user];
         }
         return decomposeAssistantTurn();
@@ -124,14 +169,15 @@ export function decomposeTurn(turn: ChatTurn, index: number, context: TurnDecomp
     function decomposeAssistantTurn(): TurnBlock[] {
         const isLast = index === context.turns.length - 1;
         const isStreaming = context.isStreaming && isLast;
-        const parts = turn.parts ?? getLegacyParts(turn);
-        const groups = findWorkGroups(turn, parts, isStreaming);
+        const { parts } = turn;
+        const offsets = getTextOffsets(parts);
+        const groups = findWorkGroups(turn, isStreaming);
         const blocks: TurnBlock[] = [];
         for (let i = 0; i < parts.length; i++) {
             const group = groups.find(item => item.start === i);
             if (group) {
                 const indexes = Array.from({ length: group.end - group.start }, (_, j) => group.start + j);
-                const children = indexes.flatMap(j => decomposePart(parts[j], j));
+                const children = indexes.map(j => decomposePart(parts[j], j));
                 const annotationKey = `work:${group.start}`;
                 const isMemberExpanded = children.some(child => {
                     const memberKey = getTurnBlockAnnotationKey(child)
@@ -151,7 +197,7 @@ export function decomposeTurn(turn: ChatTurn, index: number, context: TurnDecomp
                 });
                 i = group.end - 1;
             } else {
-                blocks.push(...decomposePart(parts[i], i));
+                blocks.push(decomposePart(parts[i], i));
             }
         }
         if (turn.notice) {
@@ -163,48 +209,34 @@ export function decomposeTurn(turn: ChatTurn, index: number, context: TurnDecomp
         blocks.push({ ...base, key: `${turn.id}:end`, kind: 'turn-end' });
         return blocks;
 
-        function decomposePart(part: TurnPart, i: number): TurnBlock[] {
+        function decomposePart(part: TurnPart, i: number): TurnBlock {
             const key = `${turn.id}:${i}`;
-            if (part.kind === 'reasoning') {
-                const isThinking = isStreaming && turn.content.length === 0 && i === parts.length - 1;
-                const text = turn.reasoning?.slice(part.start, part.end) ?? '';
-                return [{ ...base, key, kind: 'reasoning', text, annotationKey: `reasoning:${i}`, isThinking }];
+            const isStreamed = isStreaming && i === parts.length - 1;
+            switch (part.kind) {
+                case 'text': {
+                    const place = { textStart: offsets[i], keyPrefix: i ? `s${i}:` : '' };
+                    return { ...base, key, kind: 'markdown', text: part.text, ...place, isStreaming: isStreamed };
+                }
+                case 'reasoning': {
+                    const annotationKey = `reasoning:${i}`;
+                    return { ...base, key, kind: 'reasoning', text: part.text, annotationKey, isThinking: isStreamed };
+                }
+                case 'tool':
+                    return { ...base, key: `${turn.id}:tool:${part.call.id}`, kind: 'tool', call: part.call };
+                case 'question': {
+                    const { question } = part;
+                    return { ...base, key: `${turn.id}:q:${question.id}`, kind: 'question', question };
+                }
+                case 'html-link':
+                    return { ...base, key: `${turn.id}:link:${part.link.id}`, kind: 'html-link', link: part.link };
+                case 'compaction':
+                    return {
+                        ...base, key, kind: 'compaction', summary: part.summary, isRunning: part.running,
+                        annotationKey: `compaction:${i}`,
+                    };
+                case 'inline-html':
+                    return { ...base, key: `${turn.id}:html:${part.html.id}`, kind: 'inline-html', html: part.html };
             }
-            if (part.kind === 'content') {
-                return [{
-                    ...base,
-                    key,
-                    kind: 'markdown',
-                    text: turn.content.slice(part.start, part.end),
-                    keyPrefix: turn.parts && i ? `s${i}:` : '',
-                    isStreaming: isStreaming && i === parts.length - 1,
-                }];
-            }
-            if (part.kind === 'toolCalls') {
-                const call = turn.toolCalls?.[part.index];
-                return call ? [{ ...base, key: `${turn.id}:tool:${call.id}`, kind: 'tool', call }] : [];
-            }
-            if (part.kind === 'questions') {
-                const question = turn.questions?.[part.index];
-                return question ? [{ ...base, key: `${turn.id}:q:${question.id}`, kind: 'question', question }] : [];
-            }
-            if (part.kind === 'htmlLinks') {
-                const link = turn.htmlLinks?.[part.index];
-                return link ? [{ ...base, key: `${turn.id}:link:${link.id}`, kind: 'html-link', link }] : [];
-            }
-            if (part.kind !== 'inlineHtml') {
-                return [];
-            }
-            const html = turn.inlineHtml?.[part.index];
-            return html ? [{ ...base, key: `${turn.id}:html:${html.id}`, kind: 'inline-html', html }] : [];
-        }
-
-        function getPartSize(part: TurnPart): HiddenSize {
-            if (part.kind === 'reasoning' || part.kind === 'content') {
-                return measureTextSize(turn[part.kind]?.slice(part.start, part.end) ?? '');
-            }
-            const call = part.kind === 'toolCalls' ? turn.toolCalls?.[part.index] : undefined;
-            return call ? measureToolSize(call) : { chars: 0, barChars: 0 };
         }
     }
 
@@ -215,23 +247,46 @@ export function decomposeTurn(turn: ChatTurn, index: number, context: TurnDecomp
 
 /** Gets the annotation key of a block made by `decomposeTurn`, if it has one of its own. */
 export function getTurnBlockAnnotationKey(block: TurnBlock): string | undefined {
-    if (block.kind === 'reasoning' || block.kind === 'work') {
+    if (block.kind === 'reasoning' || block.kind === 'work' || block.kind === 'compaction') {
         return block.annotationKey;
     }
     return block.kind === 'tool' ? `tool:${block.call.id}` : undefined;
 }
 
-/** The parts of a turn saved before turns recorded their order. */
-function getLegacyParts(turn: ChatTurn): TurnPart[] {
-    const parts: TurnPart[] = [];
-    if (turn.reasoning) {
-        parts.push({ kind: 'reasoning', start: 0, end: turn.reasoning.length });
+/** Summarizes the annotations of each turn as a string, so that changes are easy to spot. */
+function summarizeAnnotations(annotations: ThreadAnnotations): Map<string, string> {
+    const summaries = new Map<string, string>();
+    for (const [key, annotation] of Object.entries(annotations.blocks)) {
+        const summary = `${key}=${JSON.stringify(annotation)};`;
+        // A key can belong to any colon-delimited prefix, including turns not loaded yet.
+        for (let colon = key.indexOf(':'); colon >= 0; colon = key.indexOf(':', colon + 1)) {
+            const turnId = key.slice(0, colon);
+            summaries.set(turnId, `${summaries.get(turnId) ?? ''}${summary}`);
+        }
     }
-    for (const kind of ['toolCalls', 'questions', 'htmlLinks', 'inlineHtml'] as const) {
-        turn[kind]?.forEach((_, index) => parts.push({ kind, index }));
+    return summaries;
+}
+
+/** Names both sides of a model switch between user turns, if there is one. */
+function describeHandoff(
+    turn: ChatTurn,
+    previous: ChatTurn | undefined,
+    context: TurnDecompositionContext,
+): { from: string; to: string } | undefined {
+    if (previous?.harness && turn.harness
+        && (previous.harness !== turn.harness || previous.model !== turn.model)) {
+        const withHarness = previous.harness !== turn.harness;
+        return {
+            from: context.describeModel(previous, withHarness),
+            to: context.describeModel(turn, withHarness),
+        };
     }
-    if (turn.content) {
-        parts.push({ kind: 'content', start: 0, end: turn.content.length });
+    return undefined;
+}
+
+function getPartSize(part: TurnPart): HiddenSize {
+    if (part.kind === 'reasoning' || part.kind === 'text') {
+        return measureTextSize(part.text);
     }
-    return parts;
+    return part.kind === 'tool' ? measureToolSize(part.call) : { chars: 0, barChars: 0 };
 }

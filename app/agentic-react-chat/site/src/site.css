@@ -315,9 +315,10 @@ h3 {
 
 .demo-window {
     overflow: hidden;
-    border: 1px solid var(--site-border);
+    border: 1px solid var(--arc-border);
     border-radius: 16px;
-    background: var(--site-surface);
+    background: var(--arc-bg);
+    color: var(--arc-text);
     box-shadow: var(--site-shadow), 0 0 100px -40px var(--site-glow-1);
 }
 
@@ -327,8 +328,8 @@ h3 {
     align-items: center;
     gap: 12px;
     padding: 9px 14px;
-    border-bottom: 1px solid var(--site-border);
-    background: var(--site-surface-2);
+    border-bottom: 1px solid var(--arc-border);
+    background: var(--arc-surface-subtle);
     font-size: 0.84rem;
 }
 
@@ -341,11 +342,11 @@ h3 {
     width: 11px;
     height: 11px;
     border-radius: 50%;
-    background: var(--site-border);
+    background: var(--arc-border-strong);
 }
 
 .demo-title {
-    color: var(--site-muted);
+    color: var(--arc-text-muted);
     font-weight: 500;
 }
 
@@ -355,9 +356,9 @@ h3 {
     gap: 7px;
     justify-self: end;
     padding: 2px 10px;
-    border: 1px solid var(--site-border);
+    border: 1px solid var(--arc-border);
     border-radius: 999px;
-    color: var(--site-muted);
+    color: var(--arc-text-muted);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
 }
@@ -402,7 +403,7 @@ h3 {
     font-size: 1.15rem;
 }
 
-.demo-gate p {
+.demo-gate .p {
     margin: 0 0 20px;
 }
 
@@ -419,8 +420,14 @@ h3 {
     border-radius: 10px;
 }
 
-.progress-bar {
+.progress > .progress-bar {
     height: 100%;
+    border: none;
+    border-radius: 0;
+    background: none;
+}
+
+.progress-bar > .h-fill {
     background: linear-gradient(90deg, var(--site-glow-1), color-mix(in srgb, var(--site-accent) 45%, transparent));
     transition: width 0.25s;
 }

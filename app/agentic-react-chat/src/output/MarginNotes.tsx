@@ -1,9 +1,11 @@
+import { c, e, m } from '@loyc/hydral/react';
+import type {} from '@loyc/hydral-html';
 import React from 'react';
 
-import { useChatConfig } from '../config.js';
-import { t } from '../i18n.js';
+import { Slot, useChatConfig } from '../config.js';
 import { reactive } from '../reactivity.js';
 import { cx, makePartProps } from '../styles.js';
+import { t } from '../translation.js';
 import type { MarginNote, PartStyle } from '../types.js';
 
 /** Props for `MarginNotes`. */
@@ -14,8 +16,9 @@ export interface MarginNotesProps extends PartStyle {
     onCopyToChat?: (noteId: string) => void;
 }
 
-/** Renders user notes-to-self for a single block (which `BlockGutter` floats at its right), with
- *  inline editing, deletion, and a `⛛` copy-to-chat button that transitions to `✓` once copied. */
+/** Renders user notes-to-self for a single block (which `BlockGutter` floats at its right, or puts
+ *  under the block on heads without floats), with inline editing, deletion, and a `⛛`
+ *  copy-to-chat button that transitions to `✓` once copied. */
 export const MarginNotes = reactive(function MarginNotes(p: MarginNotesProps) {
     const config = useChatConfig();
 
@@ -24,50 +27,47 @@ export const MarginNotes = reactive(function MarginNotes(p: MarginNotesProps) {
     }
 
     return (
-        <aside
-            {...makePartProps(p, 'arc-margin-notes')}
-            aria-label={t('Margin notes')}
-        >
+        <c.FlexCol {...makePartProps(p, 'arc-margin-notes')} role="complementary" aria-label={t('Margin notes')}>
             {p.notes.map(note => {
                 const copied = Boolean(note.copiedToChat);
+                const copyLabel = copied ? t('Copied to chat') : t('Copy note to chat');
                 return (
-                    <div
-                        key={note.id}
-                        className={cx('arc-margin-note', copied && 'arc-margin-note-copied')}
-                        data-note-id={note.id}
-                    >
-                        <textarea
+                    <c.FlexCol key={note.id} className={cx('arc-margin-note', copied && 'arc-margin-note-copied')}
+                        htmlDiv={{ ['data-note-id' as string]: note.id }}>
+                        <e.TextArea
                             className="arc-margin-note-input"
-                            aria-label={t('Margin note')}
+                            label={t('Margin note')}
+                            labelPlacement="none"
                             placeholder={t('Write a note...')}
-                            value={note.text}
-                            rows={2}
-                            onChange={e => p.onUpdateNote?.(note.id, e.target.value)}
+                            value={{
+                                get: () => note.text,
+                                set: p.onUpdateNote && (text => p.onUpdateNote?.(note.id, text)),
+                            }}
+                            htmlTextArea={{ rows: 2 }}
                         />
-                        <div className="arc-margin-note-actions">
-                            <button
-                                type="button"
+                        <c.FlexRow className="arc-margin-note-actions">
+                            <Slot name="note.actions" context={{ note }} />
+                            <m.Button
                                 className={cx('arc-note-btn arc-note-copy', copied && 'arc-note-copied')}
-                                title={copied ? t('Copied to chat') : t('Copy note to chat')}
-                                aria-label={copied ? t('Copied to chat') : t('Copy note to chat')}
+                                title={copyLabel}
+                                aria-label={copyLabel}
                                 disabled={copied}
                                 onClick={() => p.onCopyToChat?.(note.id)}
                             >
                                 {copied ? config.icons.copied : config.icons.copyToChat}
-                            </button>
-                            <button
-                                type="button"
+                            </m.Button>
+                            <m.Button
                                 className="arc-note-btn arc-note-delete"
                                 title={t('Delete note')}
                                 aria-label={t('Delete note')}
                                 onClick={() => p.onDeleteNote?.(note.id)}
                             >
                                 {config.icons.close}
-                            </button>
-                        </div>
-                    </div>
+                            </m.Button>
+                        </c.FlexRow>
+                    </c.FlexCol>
                 );
             })}
-        </aside>
+        </c.FlexCol>
     );
 });

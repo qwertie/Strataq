@@ -1,4 +1,7 @@
 import '@testing-library/jest-dom/vitest';
+import { wrapBareText } from '@loyc/hydral/impl';
+import { initUi, m, type HtmlProps } from '@loyc/hydral/react';
+import { htmlHead } from '@loyc/hydral-html';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { Lexer } from 'marked';
 import React from 'react';
@@ -12,11 +15,15 @@ import { getMarkdownTableColumnWidths, MarkdownTable } from '../output/MarkdownT
 import { MarkdownView } from '../output/MarkdownView.js';
 import { QuestionCard } from '../output/QuestionCard.js';
 import { makeRepeatDetector } from '../output/repeat-detector.js';
+import { UserMessageContent } from '../output/turn-renderers.js';
 import { measureToolSize, ToolCallCard } from '../output/ToolCallCard.js';
 import { findWorkGroups, formatWorkDuration } from '../output/work-groups.js';
+import { makeMemorySettingsStorage, SettingsStore } from '../store/settings-store.js';
+import { getTurnText } from '../turns.js';
 import type {
-    ChatTurn, MarginNote, ParsedMarkdownTable, QuestionRecord, ToolCallRecord, TurnPart,
+    ChatTurn, MarginNote, ParsedMarkdownTable, QuestionRecord, ToolCallRecord, TranscriptDecorationContext, TurnPart,
 } from '../types.js';
+import { makeTextTurn } from './turn-helpers.js';
 
 afterEach(() => {
     cleanup();
@@ -24,69 +31,71 @@ afterEach(() => {
 });
 
 describe('makeRepeatDetector', () => {
-    it('detects long repeated phrases across multiple prior assistant turns with earliest turn tooltip', () => {
-        const detector = makeRepeatDetector();
-        const prior = [
-            {
-                id: 't1',
-                index: 0,
-                content: 'Remember to always validate user inputs before passing them to the query builder.',
-            },
-            {
-                id: 't2',
-                index: 2,
-                content: 'Also remember to always validate user inputs before passing them to the query builder. '
-                    + 'Separately, inspect every network error code carefully before retrying.',
-            },
+    it('marks long phrases repeated from earlier assistant turns, naming the earliest turn', () => {
+        const turns = [
+            turn('t1', 'Remember to always validate user inputs before passing them to the query builder.'),
+            turn('u1', 'Ok', 'user'),
+            turn('t2', 'Also remember to always validate user inputs before passing them to the query builder. '
+                + 'Separately, inspect every network error code carefully before retrying.'),
+            turn('t3', 'Note: Always validate user inputs before passing them to the query builder! '
+                + 'Later on you should inspect every network error code carefully before retrying in production.'),
         ];
+        const marks = makeRepeatDetector().decorateTranscript(makeDecorationContext(turns, { firstTurnIndex: 10 }));
 
-        const text = 'Note: Always validate user inputs before passing them to the query builder! '
-            + 'Later on you should inspect every network error code carefully before retrying in production.';
-        const spans = detector.process({
-            turnId: 't3',
-            turnIndex: 4,
-            blockKey: 'b0',
-            text,
-            priorAssistantTurns: prior,
-        });
-
-        expect(spans).toHaveLength(2);
-        expect(text.slice(spans[0].start, spans[0].end)).toBe(
+        const t3 = marks.get('t3') ?? [];
+        expect(t3.map(mark => getTurnText(turns[3]).slice(mark.start, mark.end))).toEqual([
             'Always validate user inputs before passing them to the query builder',
-        );
-        expect(spans[0].className).toBe('arc-repeat');
-        expect(spans[0].title).toBe('Repeated from turn 1');
-
-        expect(text.slice(spans[1].start, spans[1].end)).toBe(
             'inspect every network error code carefully before retrying',
-        );
-        expect(spans[1].title).toBe('Repeated from turn 3');
-        expect(spans[0].end).toBeLessThanOrEqual(spans[1].start);
+        ]);
+        expect(t3[0].className).toBe('arc-repeat');
+        // Turns are numbered in the whole conversation, of which only the last few are loaded
+        expect(t3.map(mark => mark.title)).toEqual(['Repeated from turn 11', 'Repeated from turn 13']);
+        expect(marks.get('t1') ?? []).toEqual([]);
     });
 
     it('ignores short overlaps below minWords or minChars', () => {
-        const detector = makeRepeatDetector({ minWords: 7, minChars: 35 });
-        const prior = [
-            { id: 't1', index: 0, content: 'This short phrase repeats. One two three four five six seven.' },
+        const turns = [
+            turn('t1', 'This short phrase repeats. One two three four five six seven.'),
+            turn('t2', 'This short phrase repeats here. One two three four five six seven.'),
         ];
+        const detector = makeRepeatDetector({ minWords: 7, minChars: 35 });
+        const marks = detector.decorateTranscript(makeDecorationContext(turns));
+        expect(marks.get('t2') ?? []).toEqual([]);
+    });
 
-        const shortPhrase = detector.process({
-            turnId: 't2',
-            turnIndex: 1,
-            blockKey: 'b0',
-            text: 'This short phrase repeats here.',
-            priorAssistantTurns: prior,
-        });
-        expect(shortPhrase).toEqual([]);
+    it('finds repeats across Markdown formatting, ignoring user turns and the turn being written', () => {
+        const phrase = 'always validate user inputs before passing them to the query builder';
+        const turns = [
+            turn('u1', `You should ${phrase}.`, 'user'),
+            turn('t1', `I will ${phrase}.`),
+            turn('t2', 'I will always **validate** user inputs before passing them to the `query` builder.'),
+            turn('t3', `As I said, I will ${phrase}.`),
+        ];
+        const detector = makeRepeatDetector();
+        const marks = detector.decorateTranscript(makeDecorationContext(turns, { isStreaming: true }));
+        expect((marks.get('t2') ?? []).map(mark => getTurnText(turns[2]).slice(mark.start, mark.end))).toEqual([
+            'I will always **validate** user inputs before passing them to the `query` builder',
+        ]);
+        expect(marks.get('t1') ?? []).toEqual([]);
+        expect(marks.get('t3') ?? []).toEqual([]);
+    });
 
-        const shortChars = detector.process({
-            turnId: 't2',
-            turnIndex: 1,
-            blockKey: 'b1',
-            text: 'One two three four five six seven.',
-            priorAssistantTurns: prior,
-        });
-        expect(shortChars).toEqual([]);
+    it('keeps the marks of unchanged turns as more turns arrive, and starts over after a rewind', () => {
+        const repeated = 'the quick brown fox jumps over the lazy dog near the river bank';
+        const turns = [turn('t1', `First, ${repeated}.`), turn('t2', `Then ${repeated} again.`)];
+        const detector = makeRepeatDetector();
+        const first = detector.decorateTranscript(makeDecorationContext(turns)).get('t2');
+        expect(first).toHaveLength(1);
+
+        const more = [...turns, turn('t3', `Finally ${repeated}.`)];
+        const second = detector.decorateTranscript(makeDecorationContext(more));
+        expect(second.get('t2')).toBe(first);
+        expect(second.get('t3')?.[0].title).toBe('Repeated from turn 1');
+
+        const rewound = [turns[0], turn('t2b', `Instead, ${repeated}.`)];
+        const third = detector.decorateTranscript(makeDecorationContext(rewound));
+        expect(third.get('t2')).toBeUndefined();
+        expect(third.get('t2b')).toHaveLength(1);
     });
 });
 
@@ -195,7 +204,7 @@ describe('MarkdownView', () => {
 
         advance(300);
         expect(fresh()).toEqual([]);
-        expect(paragraphs()[0].querySelector('strong')).toHaveTextContent('world');
+        expect(paragraphs()[0].querySelector('.strong')).toHaveTextContent('world');
 
         rerender(view('Hello **world**\n\nNext'));
         expect(paragraphs()).toHaveLength(2);
@@ -207,7 +216,7 @@ describe('MarkdownView', () => {
 
         rerender(view('Hello **world**\n\nNext part.\n\nThird *one*', false));
         expect(fresh()).toEqual([]);
-        expect(paragraphs()[2].querySelector('em')).toHaveTextContent('one');
+        expect(paragraphs()[2].querySelector('.em')).toHaveTextContent('one');
     });
 
     it('re-lexes only the last block and renders only the new rows of a streaming table', () => {
@@ -305,7 +314,7 @@ describe('MarkdownView', () => {
         expect(captured!.rows).toHaveLength(2);
         expect(captured!.rows[0].map(c => c.raw)).toEqual(['**Ada**', '99']);
         expect(captured!.rows[1].map(c => c.raw)).toEqual(['Alan', '95']);
-        expect(screen.getByText('Ada').tagName).toBe('STRONG');
+        expect(screen.getByText('Ada')).toHaveClass('strong');
     });
 
     it('renders GitHub alerts, fenced directives, and <details> collapsed by default', () => {
@@ -381,36 +390,179 @@ describe('MarkdownView', () => {
         expect(onClickSymbol).toHaveBeenCalledWith('Foo.cs');
     });
 
-    it('applies postProcessors to completed blocks and skips active streaming blocks', () => {
-        const detector = makeRepeatDetector();
-        const phrase = 'This exact sentence was already stated in the previous assistant response.';
-        const prior = [{ id: 't0', index: 0, content: phrase }];
-
+    it('Regression_2026_12_4 keeps decorated table rows current while streaming', () => {
+        const text = '| A | B |\n|---|---|\n| repeat | repeat |';
         const { container, rerender } = render(
-            <MarkdownView
-                text={phrase}
-                streaming
-                turnId="t1"
-                turnIndex={1}
-                priorAssistantTurns={prior}
-                postProcessors={[detector]}
-            />,
+            <MarkdownView text={text} streaming turnId="t1" turnIndex={0} />,
         );
-        expect(container.querySelector('.arc-repeat')).toBeNull();
+        const start = text.lastIndexOf('repeat');
+        rerender(<MarkdownView text={text} streaming turnId="t1" turnIndex={0}
+            decorations={[{ start, end: start + 6, className: 'table-mark' }]} />);
+        expect(container.querySelector('.table-mark')).toHaveTextContent('repeat');
+    });
 
-        rerender(
-            <MarkdownView
-                text={phrase}
-                streaming={false}
-                turnId="t1"
-                turnIndex={1}
-                priorAssistantTurns={prior}
-                postProcessors={[detector]}
-            />,
+    it('Regression_2026_12_5 decorates only the matched part of a code block', () => {
+        const text = '```ts\nconst first = 1;\nconst second = 2;\n```';
+        const start = text.indexOf('second');
+        const { container } = render(<MarkdownView text={text} turnId="t1" turnIndex={0}
+            decorations={[{ start, end: start + 6, className: 'code-mark' }]} />);
+        expect(container.querySelector('.code-mark')).toHaveTextContent(/^second$/);
+    });
+
+    it('Regression_2026_12_10 decorates part of an inline code span precisely', () => {
+        const text = 'Use `first second third` here.';
+        const start = text.indexOf('second');
+        const { container } = render(<MarkdownView text={text} turnId="t1" turnIndex={0}
+            decorations={[{ start, end: start + 6, className: 'code-mark' }]} />);
+        expect(container.querySelector('.code-mark')).toHaveTextContent(/^second$/);
+    });
+
+    it('Regression_2026_12_11 maps normalized code-span spaces to their source newlines', () => {
+        const text = 'Use `` first\nsecond third `` here.';
+        const start = text.indexOf('second');
+        const { container } = render(<MarkdownView text={text} turnId="t1" turnIndex={0}
+            decorations={[{ start, end: start + 6, className: 'code-mark' }]} />);
+        expect(container.querySelector('.arc-codespan')).toHaveTextContent('first second third');
+        expect(container.querySelector('.code-mark')).toHaveTextContent(/^second$/);
+    });
+
+    it('Regression_2026_12_12 keeps navigation markers when the latest replacement wins', () => {
+        const { container } = render(<MarkdownView text="original words" turnId="t1" turnIndex={0}
+            decorations={[
+                { start: 0, end: 14, replacement: 'first wording' },
+                { start: 0, end: 14, replacement: 'last wording' },
+                { id: 'target', start: 0, end: 14, after: <sup>†</sup> },
+            ]} />);
+        expect(container.querySelector('.arc-md-p')).toHaveTextContent('last wording†');
+        expect(container.querySelector('[data-decoration-id="target"]')).toHaveTextContent('last wording');
+    });
+
+    it('draws decorations over exact ranges of the source, across inline formatting', () => {
+        const text = 'Use the `cleanup` hook **only** when needed. Next sentence.';
+        const start = text.indexOf('`cleanup`');
+        const end = text.indexOf(' needed');
+        const marker = <sup data-testid="marker">†</sup>;
+        const { container } = render(
+            <MarkdownView text={text} turnId="t1" turnIndex={0}
+                decorations={[{ id: 'd1', start, end, className: 'x-mark', title: 'Done', after: marker }]} />,
         );
-        const span = container.querySelector('.arc-repeat');
-        expect(span).not.toBeNull();
-        expect(span).toHaveAttribute('title', 'Repeated from turn 1');
+        const marked = Array.from(container.querySelectorAll('.x-mark'));
+        expect(marked.map(el => el.textContent).join('')).toBe('cleanup hook only when');
+        expect(marked[0]).toHaveAttribute('title', 'Done');
+        expect(marked[0]).toHaveAttribute('data-decoration-id', 'd1');
+        expect(container.querySelector('.arc-md-p')?.textContent)
+            .toBe('Use the cleanup hook only when† needed. Next sentence.');
+    });
+
+    it('calls a decoration\'s onClick when any piece of it is clicked, but not when a link in it is', () => {
+        const text = 'Click **this** text or [the link](https://example.com) here.';
+        const onClick = vi.fn();
+        const { container } = render(
+            <MarkdownView text={text} turnId="t1" turnIndex={0}
+                decorations={[{ start: 0, end: text.indexOf(' here'), className: 'clickable', onClick }]} />,
+        );
+        const pieces = Array.from(container.querySelectorAll<HTMLElement>('.clickable'));
+        fireEvent.click(pieces[1]);
+        expect(onClick).toHaveBeenCalledTimes(1);
+        // Only the first piece is a tab stop, which Enter activates
+        expect(pieces.filter(piece => piece.tabIndex === 0)).toEqual([pieces[0]]);
+        fireEvent.keyDown(pieces[0], { key: 'Enter' });
+        expect(onClick).toHaveBeenCalledTimes(2);
+        fireEvent.click(screen.getByText('the link'));
+        expect(onClick).toHaveBeenCalledTimes(2);
+    });
+
+    it('Regression_2026_12_decoration_keyboard: handles Space and keeps activation within the decoration', () => {
+        const onClick = vi.fn();
+        const onOuterKey = vi.fn();
+        render(<div onKeyDown={onOuterKey}>
+            <MarkdownView text="Click here" turnId="t1" turnIndex={0}
+                decorations={[{ start: 0, end: 10, onClick }]} />
+        </div>);
+        const button = document.querySelector('.arc-decoration-clickable')!;
+        expect(fireEvent.keyDown(button, { key: ' ' })).toBe(false);
+        fireEvent.keyDown(button, { key: 'Enter' });
+        expect(onClick).toHaveBeenCalledTimes(2);
+        expect(onOuterKey).not.toHaveBeenCalled();
+    });
+
+    it('Regression_2026_12_decoration_controls: leaves links and clickable codespans their tab stops', () => {
+        const text = '[link](https://example.com) `src/file.ts` plain';
+        const onClick = vi.fn();
+        const onClickPath = vi.fn();
+        const { container } = render(<MarkdownView text={text} turnId="t1" turnIndex={0}
+            onClickPath={onClickPath} decorations={[{ start: 0, end: text.length, onClick }]} />);
+        const code = screen.getByRole('button', { name: 'src/file.ts' });
+        fireEvent.click(code.firstChild!);
+        expect(onClickPath).toHaveBeenCalledTimes(1);
+        expect(onClick).not.toHaveBeenCalled();
+        fireEvent.keyDown(code, { key: 'Enter' });
+        expect(onClickPath).toHaveBeenCalledTimes(2);
+        expect(container.querySelector('a [tabindex]')).toBeNull();
+        expect(container.querySelector('.arc-codespan [tabindex]')).toBeNull();
+        const decoration = container.querySelector('.arc-decoration-clickable[tabindex="0"]')!;
+        expect(decoration).toHaveTextContent('plain');
+        fireEvent.keyDown(decoration, { key: 'Enter' });
+        expect(onClick).toHaveBeenCalledTimes(1);
+    });
+
+    it('activates only the innermost clickable decoration', () => {
+        const outerClick = vi.fn();
+        const innerClick = vi.fn();
+        render(<MarkdownView text="outer inner" turnId="t1" turnIndex={0} decorations={[
+            { start: 0, end: 11, onClick: outerClick },
+            { start: 6, end: 11, onClick: innerClick },
+        ]} />);
+        const inner = screen.getByRole('button', { name: 'inner' });
+        fireEvent.click(inner);
+        fireEvent.keyDown(inner, { key: 'Enter' });
+        expect(innerClick).toHaveBeenCalledTimes(2);
+        expect(outerClick).not.toHaveBeenCalled();
+    });
+
+    it('draws a decoration\'s replacement instead of its range, and later decorations inside earlier ones', () => {
+        const text = 'The baked panel lands itself, as before.';
+        const start = text.indexOf('baked');
+        const end = text.indexOf(',');
+        const { container } = render(
+            <MarkdownView text={text} turnId="t1" turnIndex={0} decorations={[
+                { start: 0, end: text.length - 1, className: 'outer' },
+                { start, end, className: 'inner', replacement: <em>panel manager shows it</em> },
+            ]} />,
+        );
+        expect(container.querySelector('.arc-md-p')?.textContent).toBe('The panel manager shows it, as before.');
+        expect(container.querySelector('.outer .inner em')).toHaveTextContent('panel manager shows it');
+    });
+
+    it('finds decorated text in list items and blockquotes, past their markers and indentation', () => {
+        const text = 'Intro\r\n\r\n- first line\r\n  second line here\r\n- other\r\n\r\n> quoted text\r\n> goes on';
+        const lf = text.replace(/\r\n/g, '\n');
+        const decorations = [
+            { start: text.indexOf('line\r\n'), end: text.indexOf(' here'), className: 'in-list' },
+            { start: text.indexOf('text'), end: text.indexOf(' on'), className: 'in-quote' },
+        ];
+        const { container } = render(<MarkdownView text={text} turnId="t1" turnIndex={0} decorations={decorations} />);
+        expect(lf).toContain('line\n  second');
+        const inList = Array.from(container.querySelectorAll('.in-list')).map(el => el.textContent).join('');
+        expect(inList).toBe('line\nsecond line');
+        const inQuote = Array.from(container.querySelectorAll('.in-quote')).map(el => el.textContent).join('');
+        expect(inQuote).toBe('text\ngoes');
+    });
+
+    it('draws what follows a decoration after the Markdown that closes it, offsetting by decorationOffset', () => {
+        const text = 'Say **it twice**. Done';
+        const offset = 100;
+        const marker = <sup data-testid="marker">†</sup>;
+        const { container } = render(
+            <MarkdownView text={text} turnId="t1" turnIndex={0} decorationOffset={offset} decorations={[
+                { start: offset + text.indexOf('it'), end: offset + text.indexOf('.'), className: 'm', after: marker },
+            ]} />,
+        );
+        expect(container.querySelector('.strong .m')).toHaveTextContent('it twice');
+        expect(container.querySelector('.arc-md-p')?.textContent).toBe('Say it twice†. Done');
+        const after = screen.getByTestId('marker').parentElement;
+        expect(after).toHaveClass('arc-decoration-after');
+        expect(after?.previousElementSibling).toHaveClass('strong');
     });
 
     it('shows footnote definitions collapsed in place and their notes on hovering a reference', () => {
@@ -435,7 +587,7 @@ describe('MarkdownView', () => {
 
         fireEvent.mouseEnter(refs[0]);
         expect(screen.getByRole('tooltip')).toHaveTextContent('At 1 atm of pressure.');
-        expect(screen.getByRole('tooltip').querySelector('strong')).toHaveTextContent('pressure');
+        expect(screen.getByRole('tooltip').querySelector('.strong')).toHaveTextContent('pressure');
     });
 
     it('keeps a footnote reference as plain text until its definition streams in', () => {
@@ -459,7 +611,7 @@ describe('MarkdownView', () => {
 
         rerender(<MarkdownView text="Text^[a note [with brackets] *here*] after." turnId="t1" turnIndex={0} />);
         const ref = container.querySelector('.arc-footnote-ref')!;
-        expect(ref.closest('p')).toHaveTextContent('Textfootnote after.');
+        expect(ref.closest('.arc-md-p')).toHaveTextContent('Textfootnote after.');
         fireEvent.focus(ref);
         expect(screen.getByRole('tooltip')).toHaveTextContent('a note [with brackets] here');
     });
@@ -479,7 +631,7 @@ describe('MarkdownView', () => {
         vi.useFakeTimers();
         const { container } = render(<MarkdownView text={'Use^[the `]` key] after.'} turnId="t1" turnIndex={0} />);
         const ref = container.querySelector('.arc-footnote-ref')!;
-        expect(ref.closest('p')).toHaveTextContent('Usefootnote after.');
+        expect(ref.closest('.arc-md-p')).toHaveTextContent('Usefootnote after.');
 
         fireEvent.focus(ref);
         fireEvent.mouseEnter(ref);
@@ -756,7 +908,66 @@ describe('MarginNotes', () => {
     });
 });
 
+describe('output across heads', () => {
+    it.each([false, true])('Regression_2026_12_native_user_text keeps user messages in text widgets (%s)', decorated => {
+        initUi({ heads: [htmlHead, {
+            c: { Div: p => <div className={p.className}>
+                {wrapBareText(p.children, text => <span>{text}</span>)}
+            </div> },
+            rendersHtml: false,
+        }] });
+        try {
+            const { container } = render(<UserMessageContent text="Hello there"
+                decorations={decorated ? [{ start: 0, end: 5, className: 'marked' }] : undefined} />);
+            const bubble = container.querySelector('.arc-user-bubble')!;
+            expect(bubble).toHaveTextContent('Hello there');
+            expect([...bubble.childNodes].some(node => node.nodeType === Node.TEXT_NODE)).toBe(false);
+        } finally {
+            cleanup();
+            initUi({ heads: htmlHead });
+        }
+    });
+
+    it('puts a block\'s notes under it, right-aligned, where c.Html renders its fallback', () => {
+        const note: MarginNote = { id: 'n1', turnId: 't1', blockKey: 'b0', text: 'Check this', createdAt: 0 };
+        initUi({ heads: [htmlHead, { c: { Html: (p: HtmlProps) => p.fallback } }] });
+        try {
+            const { container } = render(
+                <MarkdownView text={'First paragraph\n\nSecond'} turnId="t1" turnIndex={0} notes={[note]} />);
+            const body = container.querySelector('.arc-block-body')!;
+            expect(container.querySelector('.arc-note-float')).toBeNull();
+            const below = body.lastElementChild!;
+            expect(below).toHaveClass('arc-notes-below');
+            expect(below).toHaveStyle({ justifyContent: 'flex-end' });
+            expect(below).toContainElement(screen.getByRole('textbox', { name: 'Margin note' }));
+            expect(below.previousElementSibling).toHaveTextContent('First paragraph');
+        } finally {
+            initUi({ heads: htmlHead });
+        }
+    });
+
+    it('floats them at the block\'s right on heads that render HTML', () => {
+        const note: MarginNote = { id: 'n1', turnId: 't1', blockKey: 'b0', text: 'Check this', createdAt: 0 };
+        const { container } = render(<MarkdownView text="First paragraph" turnId="t1" turnIndex={0} notes={[note]} />);
+        const float = container.querySelector('.arc-block-body > .arc-note-float');
+        expect(float).toContainElement(screen.getByRole('textbox', { name: 'Margin note' }));
+        expect(container.querySelector('.arc-notes-below')).toBeNull();
+    });
+});
+
 describe('ToolCallCard', () => {
+    it('shows the toolCall.header slot after the tool\'s name, given the name', () => {
+        const record: ToolCallRecord = { id: 'tc1', name: 'read_file', arguments: {} };
+        const { container } = render(
+            <ChatConfig slots={{ 'toolCall.header': ({ toolName }) => <m.Span className="mine">{`[${toolName}]`}</m.Span> }}>
+                <ToolCallCard record={record} />
+            </ChatConfig>,
+        );
+        const mine = container.querySelector('.arc-collapsed-line .mine');
+        expect(mine).toHaveTextContent('[read_file]');
+        expect(mine?.previousElementSibling).toHaveClass('arc-tool-name');
+    });
+
     it('is collapsed by default with a hidden character bar and expands to show args, result, and pictures', () => {
         const record: ToolCallRecord = {
             id: 'tc1',
@@ -810,7 +1021,7 @@ describe('ToolCallCard', () => {
 
         rerender(<ToolCallCard record={record} defaultCollapsed={false} annotation={{ wordWrap: true }}
             onChangeAnnotation={onChangeAnnotation} />);
-        expect(container.querySelector('.arc-block-wrap pre.arc-tool-result')).toBeInTheDocument();
+        expect(container.querySelector('.arc-block-wrap .arc-tool-result')).toBeInTheDocument();
     });
 
     it('renders custom renderCard output when expanded', () => {
@@ -903,19 +1114,21 @@ describe('findWorkGroups', () => {
     /** Finds the work groups of a turn whose part `i` starts at `i` seconds and is reasoning (`r`),
      *  a tool call (`t`), a question (`q`) or the given text. */
     function findGroups(pieces: string[], opt: { streaming?: boolean; completedAt?: number } = {}) {
-        const turn: ChatTurn = { id: 't1', role: 'assistant', content: '', createdAt: 0, completedAt: opt.completedAt };
         const parts = pieces.map((piece, i): TurnPart => {
             const at = i * 1000;
             if (piece === 'r') {
-                return { kind: 'reasoning', start: 0, end: 0, at };
+                return { kind: 'reasoning', text: '', at };
             }
-            if (piece === 't' || piece === 'q') {
-                return { kind: piece === 't' ? 'toolCalls' : 'questions', index: i, at };
+            if (piece === 't') {
+                return { kind: 'tool', call: { id: `c${i}`, name: 'look', arguments: {} }, at };
             }
-            turn.content += piece;
-            return { kind: 'content', start: turn.content.length - piece.length, end: turn.content.length, at };
+            if (piece === 'q') {
+                return { kind: 'question', question: { id: 'q', question: '?', createdAt: at, status: 'pending' }, at };
+            }
+            return { kind: 'text', text: piece, at };
         });
-        return findWorkGroups(turn, parts, Boolean(opt.streaming));
+        const turn: ChatTurn = { id: 't1', role: 'assistant', parts, createdAt: 0, completedAt: opt.completedAt };
+        return findWorkGroups(turn, Boolean(opt.streaming));
     }
 });
 
@@ -1045,15 +1258,38 @@ describe('InlineHtmlFrame', () => {
         expect(box).toHaveStyle({ height: '120px' });
     });
 
-    /** jsdom lacks `PointerEvent`, so send MouseEvents (which carry coordinates) by those names. */
+    /** jsdom lacks `PointerEvent`, so send MouseEvents (which carry coordinates) by those names, to
+     *  the handle, which captures the pointer. */
     function dragVertically(handle: HTMLElement, deltaY: number) {
         fireEvent(handle, new MouseEvent('pointerdown', { bubbles: true, button: 0, clientY: 100 }));
-        fireEvent(document, new MouseEvent('pointermove', { clientY: 100 + deltaY }));
-        fireEvent(document, new MouseEvent('pointerup'));
+        fireEvent(handle, new MouseEvent('pointermove', { bubbles: true, clientY: 100 + deltaY }));
+        fireEvent(handle, new MouseEvent('pointerup', { bubbles: true }));
     }
 });
 
 /** Moves the mouse over the first block in `container`, which reveals its buttons. */
 function hoverBlock(container: HTMLElement) {
     fireEvent.mouseEnter(container.querySelector('.arc-block')!);
+}
+
+function turn(id: string, content: string, role: ChatTurn['role'] = 'assistant'): ChatTurn {
+    return makeTextTurn(role, content, id);
+}
+
+function makeDecorationContext(
+    turns: readonly ChatTurn[],
+    overrides: Partial<TranscriptDecorationContext> = {},
+): TranscriptDecorationContext {
+    return {
+        threadId: 'thread',
+        turns,
+        firstTurnIndex: 0,
+        hasEarlierTurns: false,
+        isStreaming: false,
+        settings: new SettingsStore(makeMemorySettingsStorage()),
+        reveal: vi.fn(),
+        loadEarlierTurns: vi.fn(async () => undefined),
+        send: vi.fn(),
+        ...overrides,
+    };
 }

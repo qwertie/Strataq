@@ -1,5 +1,7 @@
 import type { ReactNode } from 'react';
 
+import type { SettingsStore } from './store/settings-store.js';
+
 /** Effort level sent with a prompt; `undefined` lets the model use its default. */
 export type EffortLevel = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
@@ -16,6 +18,9 @@ export interface ToolCallResult {
     ok: boolean;
     /** Text representation sent back to the model and shown in the tool card. */
     text: string;
+    /** Tells the agent something about the result that isn't the tool's output, e.g. that part of it
+     *  was deleted. */
+    note?: string;
     /** Optional images returned by the tool. */
     pictures?: ImageAttachment[];
     /** Execution duration in milliseconds. */
@@ -58,7 +63,7 @@ export interface SubagentRecord {
 /** Where a subagent is in its life; only `running` ones can be stopped. */
 export type SubagentStatus = 'running' | 'done' | 'stopped' | 'failed';
 
-/** Durable reference to a workspace HTML file displayed in the right panel. */
+/** Durable reference to a workspace HTML file displayed in the right sidebar. */
 export interface HtmlFileLink {
     id: string;
     path: string;
@@ -113,10 +118,17 @@ export interface TurnMetrics {
     contextTokens?: number;
 }
 
-/** Position of streamed text or a generated item within an assistant turn. */
+/** A block of a turn: a stretch of text (Markdown) or reasoning, a tool call with its result, a
+ *  question of the agent, or HTML that a tool emitted. */
 export type TurnPart = (
-    | { kind: 'content' | 'reasoning'; start: number; end: number }
-    | { kind: 'toolCalls' | 'questions' | 'htmlLinks' | 'inlineHtml'; index: number }
+    | { kind: 'text' | 'reasoning'; text: string }
+    | { kind: 'tool'; call: ToolCallRecord }
+    | { kind: 'question'; question: QuestionRecord }
+    | { kind: 'html-link'; link: HtmlFileLink }
+    | { kind: 'inline-html'; html: InlineHtmlBlock }
+    /** Here the agent replaced what it had in context by a summary, which some harnesses don't
+     *  reveal. `running` while the summary is being written. */
+    | { kind: 'compaction'; summary?: string; running?: boolean }
 ) & {
     /** Unix ms when the part began. */
     at?: number;
@@ -129,22 +141,11 @@ export interface ChatTurn {
     /** Who wrote a user turn: the user (default), or the harness, e.g. a notice that a background
      *  subagent finished, which woke the agent. */
     sender?: 'user' | 'harness';
-    /** Display order for turns recorded by timeline-aware clients. */
-    parts?: TurnPart[];
-    /** Raw text or Markdown content. */
-    content: string;
-    /** Reasoning / thinking text streamed by the model. */
-    reasoning?: string;
-    /** Pictures sent by the user or emitted by the assistant. */
+    /** What the turn consists of, in order; replaced (not changed in place) as it grows. A user
+     *  turn has one text part. `turns.ts` has helpers to read it, e.g. `getTurnText`. */
+    parts: readonly TurnPart[];
+    /** Pictures sent by the user. */
     pictures?: ImageAttachment[];
-    /** Tool calls made during this assistant turn (and their results). */
-    toolCalls?: ToolCallRecord[];
-    /** Questions posed by the agent during this turn. */
-    questions?: QuestionRecord[];
-    /** Durable HTML sidebar links emitted during this turn. */
-    htmlLinks?: HtmlFileLink[];
-    /** Inline HTML blocks emitted during this turn. */
-    inlineHtml?: InlineHtmlBlock[];
     /** `AgentHarness.id`, model and effort level captured when this turn was submitted. */
     harness?: string;
     model?: string;
@@ -187,7 +188,7 @@ export interface MarginNote {
 
 /** All user annotations & margin notes for a thread, stored out-of-band from LLM history. */
 export interface ThreadAnnotations {
-    /** Unsent composer contents stored alongside this conversation. */
+    /** Unsent prompt stored alongside this conversation. */
     draft?: { text: string; pictures: ImageAttachment[] };
     /** Keyed by `${turnId}:${blockKey}`. */
     blocks: Record<string, BlockAnnotation>;
@@ -210,10 +211,13 @@ export interface ThreadMeta {
     archived?: boolean;
     /** Folders used by submitted turns, when indexed by the recording client. */
     usedFolders?: string[];
-    /** Active working folder remembered for this thread. */
+    /** The folder that the agent works in, chosen by the user. It may be on another machine (see
+     *  `parseFolder`). */
     workingFolder?: string;
+    /** Other folders that the agent opened for its tools (see `ToolExecutionContext.folders`). */
+    openFolders?: OpenFolder[];
     /** The git branch checked out in `workingFolder` when it was last looked up (see
-     *  `ConversationCatalog.refreshBranch`). */
+     *  `ThreadCatalog.refreshBranch`). */
     lastKnownBranch?: string;
     /** Harness, model and effort of the latest prompt, restored when the thread is selected. */
     harness?: string;
@@ -229,8 +233,8 @@ export interface ThreadMeta {
     unread?: boolean;
     /** When a snoozed conversation wakes up (ms since the epoch). */
     snoozedUntil?: number;
-    /** The conversation whose agent started this one, a subagent's. `ConversationCatalog.threads`
-     *  leaves such threads out (see `ConversationCatalog.getSubagents`). */
+    /** The conversation whose agent started this one, a subagent's. `ThreadCatalog.threads`
+     *  leaves such threads out (see `ThreadCatalog.getSubagents`). */
     parentId?: string;
     /** The subagent whose conversation this is, and the status of its latest run. */
     agent?: Pick<SubagentRecord, 'id' | 'name' | 'model' | 'status'>;
@@ -238,9 +242,31 @@ export interface ThreadMeta {
     draftPreview?: string;
     /** Messages sent while the agent worked, awaiting delivery. They survive Stop and restarts. */
     followups?: QueuedFollowup[];
+    /** The sessions that harnesses such as Claude Code keep of this conversation, by harness id. */
+    sessions?: Record<string, SavedSession>;
     /** True while the agent runs. If it is still set when nothing runs, the app closed during the
      *  run, so the conversation can be resumed (`ThreadViewModel.isResumable`). */
     running?: boolean;
+}
+
+/** What it takes to go on with a session that a harness keeps outside ARC, after a restart. */
+export interface SavedSession {
+    /** The harness's own id of the session. */
+    id: string;
+    /** The folder it was started in. */
+    cwd: string;
+    /** How many turns of the conversation it has seen, and the last of those. If the conversation
+     *  differs, e.g. as it was rewound, the session doesn't fit it anymore. */
+    turnCount: number;
+    lastTurnId: string;
+}
+
+/** A folder that an agent's tools may use. */
+export interface OpenFolder {
+    /** Its path, and its machine if that isn't the agent's (see `parseFolder`). */
+    folder: string;
+    /** What the agent calls it. */
+    name: string;
 }
 
 /** How a prompt runs: which harness, model and effort level, in which folder. */
@@ -277,6 +303,15 @@ export interface ThreadWindow {
     /** Zero-based index of `turns[0]` in the full thread. */
     startIndex: number;
     hasEarlier: boolean;
+    /** Set if some of the conversation's stored data couldn't be read. */
+    damage?: ThreadDamage;
+}
+
+/** What is wrong with the stored data of a conversation. */
+export interface ThreadDamage {
+    /** The folder that has the conversation's files, if known. */
+    folder?: string;
+    problems: readonly string[];
 }
 
 /** Search result returned by `ThreadStore.searchThreads`. */
@@ -343,6 +378,8 @@ export interface ProviderMessage {
     reasoning?: string;
     toolCalls?: { id: string; name: string; arguments: Record<string, unknown> }[];
     toolCallId?: string;
+    /** `ToolCallResult.note`, which providers keep apart from `content` if they can. */
+    note?: string;
 }
 
 /** Tool schema passed to an `InferenceProvider`. */
@@ -407,6 +444,8 @@ export interface AgentHarness {
     openSession(options: AgentSessionOptions): AgentSession;
     /** Completes a prompt without tools or history, e.g. to title a conversation. */
     generateText?(request: TextRequest): Promise<string>;
+    /** Ends the processes that the harness's sessions share. Using it again starts them again. */
+    dispose?(): Promise<void>;
 }
 
 /** Who pays for a harness's inference (`AgentHarness.getBilling`). */
@@ -427,6 +466,10 @@ export interface AgentSessionOptions {
     systemPrompt: string;
     /** Tools from `ToolPlugin`s, which the harness calls with `AgentRunRequest.context`. */
     tools: readonly ToolDefinition[];
+    /** The harness's session of this conversation, if it saved one before (`onSave`). */
+    saved?: SavedSession;
+    /** Called when the harness's own session starts and with each turn that it sees. */
+    onSave?(saved: SavedSession): void;
     /** Receives the events of subagents (with `agentId`) that arrive between runs, e.g. from a
      *  background subagent. */
     onEvent?(event: AgentEvent): void;
@@ -457,6 +500,11 @@ export interface AgentSession {
 export interface AgentRunRequest extends Pick<InferenceRequest, 'model' | 'effort' | 'temperature' | 'maxTokens'> {
     /** The whole conversation, ending with the new user turns. */
     history: readonly ChatTurn[];
+    /** The model's context window in tokens, if known, for deciding when to compact and how long tool
+     *  results may be. */
+    maxContext?: number;
+    /** Just compacts the conversation, as the user asked; `history` ends with the agent's turn. */
+    compact?: boolean;
     /** Context for tool calls; its `signal` stops the run and its `turnId` names the assistant
      *  turn being filled. */
     context: ToolExecutionContext;
@@ -475,6 +523,9 @@ type AgentEventBody =
     /** Withdraws a started tool call that will never run because its response broke off. */
     | { kind: 'tool_discard'; id: string }
     | { kind: 'metrics'; metrics: TurnMetrics }
+    /** The harness replaced what the agent had in context by a summary (absent if it is secret), or
+     *  begins to (`running`). */
+    | { kind: 'compaction'; summary?: string; running?: boolean }
     /** Ends a step of the turn (a model call and its tool calls), a safe point to interrupt. */
     | { kind: 'step_end' }
     /** Non-fatal notice shown on the turn. */
@@ -513,8 +564,12 @@ export interface ToolExecutionContext {
     threadId: string;
     turnId: string;
     workingFolder?: string;
+    /** The folders that tools may use: the working folder, then those that the agent opened. */
+    readonly folders: readonly OpenFolder[];
+    /** Replaces the folders that the agent opened. */
+    setOpenFolders(folders: readonly OpenFolder[]): void;
     signal: AbortSignal;
-    workspace?: WorkspaceAdapter;
+    workspace?: WorkspaceTools;
     /** Opens or focuses a pane beside the conversation (e.g. an HTML preview or a file editor). */
     openPane(pane: Pane): void;
     /** Emits a durable HTML file link onto the current assistant turn. */
@@ -537,13 +592,24 @@ export interface ToolDefinition {
     renderCard?(record: ToolCallRecord): ReactNode;
 }
 
+/** What the system prompt of a conversation may depend on. */
+export interface SystemPromptContext {
+    workspace?: WorkspaceTools;
+    /** `ToolExecutionContext.folders` as the session starts. */
+    folders?: readonly OpenFolder[];
+}
+
 /** Composable plugin providing tools, native system-prompt guidance, and optionally a workspace. */
 export interface ToolPlugin {
     readonly id: string;
     tools: readonly ToolDefinition[];
     /** Guidance merged into the library's native system prompt. */
-    systemPromptFragment?: string | ((ctx: { workspace?: WorkspaceAdapter }) => string);
-    workspace?: WorkspaceAdapter;
+    systemPromptFragment?: string | ((ctx: SystemPromptContext) => string);
+    workspace?: WorkspaceTools;
+    /** Decorates the transcripts of conversations (see `TranscriptDecorator`). */
+    decorateTranscript?: TranscriptDecorator['decorateTranscript'];
+    /** Draws the plugin's settings in the General tab of `SettingsView`. */
+    renderSettings?(settings: SettingsStore): ReactNode;
     dispose?(): void | Promise<void>;
 }
 
@@ -573,7 +639,7 @@ export interface WorkspaceSearchHit {
     preview: string;
 }
 
-/** Context-menu action for files in the right panel (e.g. Open in VS Code, Reveal in Explorer). */
+/** Context-menu action for files in the right sidebar (e.g. Open in VS Code, Reveal in Explorer). */
 export interface FileContextAction {
     id: string;
     label: string;
@@ -583,7 +649,7 @@ export interface FileContextAction {
 }
 
 /** Abstraction over either browser storage (Web mode) or a real folder (App mode). */
-export interface WorkspaceAdapter {
+export interface WorkspaceTools {
     readonly mode: 'browser' | 'folder';
     /** True when the user can choose different working folders per thread. */
     readonly supportsFolders?: boolean;
@@ -640,25 +706,52 @@ export interface MarkdownRenderers {
     inlineHtml?(props: { html: string }, fallback: () => ReactNode): ReactNode;
 }
 
-/** Span inside plain text marked by a `TextPostProcessor` (e.g. repeated phrase). */
-export interface PostProcessSpan {
+/** A mark on a range of a turn's text (`getTurnText`), which `MarkdownView` draws over
+ *  exactly that range of the Markdown, e.g. a highlight of a repeated phrase, or a footnote after
+ *  a sentence. Overlapping decorations nest, so a later one is drawn inside an earlier one. */
+export interface TextDecoration {
+    /** Identifies it for `TranscriptDecorationContext.reveal`; drawn as `data-decoration-id`. */
+    id?: string;
+    /** The range, as offsets in the turn's text. It must not be empty. */
     start: number;
     end: number;
-    className: string;
+    className?: string;
     title?: string;
-    kind: string;
+    /** Drawn instead of the text in the range. The last overlapping replacement wins. */
+    replacement?: ReactNode;
+    /** Drawn right after the range, e.g. a footnote marker. */
+    after?: ReactNode;
+    /** Makes the range clickable, e.g. to scroll to what it refers to. */
+    onClick?(): void;
 }
 
-/** Post-processor that inspects completed assistant text blocks and returns highlight spans. */
-export interface TextPostProcessor {
+/** What a `TranscriptDecorator` decorates, and what its decorations can do. */
+export interface TranscriptDecorationContext {
+    threadId: string;
+    /** The loaded turns: the last ones of the conversation, unless all are loaded. */
+    turns: readonly ChatTurn[];
+    /** The index of `turns[0]` in the whole conversation. */
+    firstTurnIndex: number;
+    /** Whether earlier turns can be loaded (`loadEarlierTurns`). */
+    hasEarlierTurns: boolean;
+    /** Whether the last turn is still being written. */
+    isStreaming: boolean;
+    settings: SettingsStore;
+    /** Scrolls the transcript to the decoration of turn `turnId` whose `id` is `decorationId`. */
+    reveal(turnId: string, decorationId: string): void;
+    loadEarlierTurns(): Promise<void>;
+    /** Sends a message to the agent, queued as a follow-up while it works. */
+    send(text: string): void;
+}
+
+/** Decorates the text of a conversation's turns, e.g. to mark repeated text. Its decorations
+ *  are drawn by `ThreadTranscript`, which calls it whenever it renders, so it should keep what it
+ *  found and return the same decoration objects while they don't change, so that the paragraphs
+ *  they're in needn't render again. */
+export interface TranscriptDecorator {
     readonly id: string;
-    process(ctx: {
-        turnId: string;
-        turnIndex: number;
-        blockKey: string;
-        text: string;
-        priorAssistantTurns: readonly { id: string; index: number; content: string }[];
-    }): PostProcessSpan[];
+    /** Gets the decorations of each turn, by turn id. */
+    decorateTranscript(ctx: TranscriptDecorationContext): ReadonlyMap<string, readonly TextDecoration[]>;
 }
 
 /** Pluggable output renderer for non-text message parts or custom blocks. */
@@ -694,7 +787,7 @@ export interface PaneTabBarProps {
     onClose(paneId: string): void;
 }
 
-/** Context-window fill metrics shown in the composer's `ContextMeter`. */
+/** Context-window fill metrics shown in the prompt area's `ContextMeter`. */
 export interface ContextUsage {
     usedTokens: number;
     maxTokens?: number;

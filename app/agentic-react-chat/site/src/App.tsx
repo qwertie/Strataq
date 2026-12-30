@@ -1,11 +1,13 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 
 import chatScreenshot from '../../docs/images/chat-screenshot.png';
 import collapsibleShot from './assets/collapsible-details.png';
 import marginNotesShot from './assets/margin-notes.png';
 import { LiveDemo } from './demo/LiveDemo.js';
+import { HYDRAL_URL } from './links.js';
 
 const REPO_URL = 'https://github.com/qwertie/agentic-react-chat';
+const HYDRAL_REPO_URL = 'https://github.com/loycnet/hydral';
 const NPM_URL = 'https://www.npmjs.com/package/agentic-react-chat';
 const INSTALL_COMMAND = 'npm i agentic-react-chat';
 
@@ -30,7 +32,7 @@ export function App() {
 
 interface Feature {
     title: string;
-    body: string;
+    body: ReactNode;
     image?: { src: string; alt: string };
     wide?: boolean;
 }
@@ -62,13 +64,18 @@ const FEATURES: Feature[] = [
     },
     {
         title: 'Built from parts',
-        body: 'AgentChat is assembled from ThreadList, ThreadTranscript, Composer, RightPanel, SplitPane and '
-            + 'more. Use the whole shell, or only the pieces you need.',
+        body: 'AgentChat is assembled from LeftSidebar, ConversationArea, PromptArea, RightSidebar, SplitPane and '
+            + 'more. Use the whole shell, or only the pieces you need: the demo above builds a wizard, a support '
+            + 'chat and a project dashboard from them.',
     },
     {
-        title: 'Your state library, your theme',
-        body: 'Plain React, MobX or Legend-State. CSS-variable themes, className and typed parts '
-            + 'overrides, and pluggable storage and translation.',
+        title: 'Your widgets, state library and theme',
+        body: <>
+            Components render through <a href={HYDRAL_URL}>Hydral</a> (<a href={HYDRAL_REPO_URL}>GitHub</a>), so the
+            same chat runs as plain HTML, Material UI, React Native, a text terminal or a 3D stage, and replacing
+            one widget restyles every component that uses it. Plain React, MobX or Legend-State; CSS-variable
+            themes, className and typed parts overrides, and pluggable storage and translation.
+        </>,
         wide: true,
     },
 ];
@@ -125,6 +132,12 @@ export function App() {
                             device with Transformers.js (WebGPU, or WASM as a fallback), so nothing you type leaves
                             your browser, and your conversations stay in its storage. It has only 90 million
                             parameters, so expect charm rather than wisdom.
+                        </p>
+                        <p>
+                            The controls under the window assemble the same library, and the same conversations,
+                            four ways, swap its theme, and move it from the browser to a phone (React Native) or even
+                            a text terminal, all through <a href={HYDRAL_URL}>Hydral</a>. Turn on Easter eggs to see
+                            the places where an app can insert its own elements.
                         </p>
                     </div>
                     <LiveDemo />

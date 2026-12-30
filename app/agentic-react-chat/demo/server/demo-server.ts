@@ -1,94 +1,85 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import path from 'node:path';
 
-import { serveThreadStore, type AgentHarness } from 'agentic-react-chat';
-import { makeFileStore, makeHarnessHost, makeTerminalHost } from 'agentic-react-chat/harness-node';
-import { WebSocketServer, type WebSocket } from 'ws';
+import {
+    makeHousekeepingPlugin, makeHtmlPreviewPlugin, makeQuestionPlugin, type AgentHarness,
+} from 'agentic-react-chat';
+import { makeBackend, makeFileSettingsStorage, type Backend } from 'agentic-react-chat/backend';
+import { WebSocketServer } from 'ws';
 
-import { API_PATHS } from '../shared/api.js';
-import { getUrl, HttpError, readJson, Router, sendHttpError, sendJson } from './http.js';
-import { addWorkspaceRoutes } from './workspace-routes.js';
+import { ENGINE_PATH, type DemoMethods } from '../shared/api.js';
+import { listHarnesses, loadDemoSettings, saveDemoSettings } from './demo-settings.js';
 
 /** Options for `makeDemoServer`. */
 export interface DemoServerOptions {
-    /** Folder of `settings.json` and of the conversations (`conversations/`). */
+    /** Folder of the demo's settings (`settings.json`) and of the backend's data. */
     dataDir: string;
-    /** Working folder of requests and conversations that name none. */
+    /** Working folder of conversations that name none. */
     defaultFolder: string;
-    /** Harnesses to host, with the ids of `HOSTED_HARNESSES`. */
-    harnesses: readonly AgentHarness[];
-    /** Serves requests outside `/api/`, e.g. Vite's dev middleware for the page. */
+    /** The harnesses of `CLI_HARNESSES`. */
+    cliHarnesses: readonly AgentHarness[];
+    /** What this machine is called on others (default: its host name). */
+    name?: string;
+    /** Serves HTTP requests, e.g. Vite's dev middleware for the page. */
     servePage?: (req: IncomingMessage, res: ServerResponse) => void;
 }
 
-/** The demo's backend: an HTTP server (not yet listening) for the routes of `API_PATHS`. */
+/** The demo's server: a backend at `ENGINE_PATH` and the page (not yet listening). */
 export interface DemoServer {
     server: Server;
-    /** Stops the hosted harnesses' sessions and the server. */
+    backend: Backend;
+    /** Stops the agents and the server. */
     close(): Promise<void>;
 }
 
-/** Makes the demo's backend. It answers only requests addressed to this computer by name
- *  (`localhost`, `127.0.0.1`) from its own pages, because its harnesses and workspace routes can
- *  run commands and the library's handlers do no authentication. */
-export function makeDemoServer(options: DemoServerOptions): DemoServer {
-    const router = new Router();
-    const store = makeFileStore(path.join(options.dataDir, 'conversations'));
-    const settingsFile = path.join(options.dataDir, 'settings.json');
+/** Makes the demo's server. It trusts its own pages on this computer. Any other device or machine
+ *  must be paired. */
+export async function makeDemoServer(options: DemoServerOptions): Promise<DemoServer> {
+    const { dataDir, defaultFolder, cliHarnesses, name } = options;
+    const settingsFile = path.join(dataDir, 'settings.json');
+    let settings = await loadDemoSettings(settingsFile);
     let settingsWrite = Promise.resolve();
-    router.add('POST', API_PATHS.threads, async (req, res) => {
-        const request = await readJson(req);
-        sendJson(res, 200, await serveThreadStore(store, request).catch(error => {
-            throw new HttpError(400, String(error instanceof Error ? error.message : error));
-        }));
-    });
-    router.add('GET', API_PATHS.settings, async (_req, res) => {
-        const text = await readFile(settingsFile, 'utf8').catch(() => '{}');
-        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(text);
-    });
-    router.add('PUT', API_PATHS.settings, async (req, res) => {
-        const settings = await readJson(req);
-        if (typeof settings !== 'object' || !settings || Array.isArray(settings)) {
-            throw new RangeError('Settings must be a JSON object.');
-        }
-        const write = settingsWrite.then(async () => {
-            await mkdir(options.dataDir, { recursive: true });
-            await writeFile(`${settingsFile}.tmp`, JSON.stringify(settings, null, 2));
-            await rename(`${settingsFile}.tmp`, settingsFile);
-        });
-        settingsWrite = write.catch(() => {});
-        await write;
-        sendJson(res, 200, { ok: true });
-    });
-    addWorkspaceRoutes(router, { defaultFolder: options.defaultFolder, basePath: API_PATHS.workspace });
-
-    const host = makeHarnessHost(options.harnesses);
-    const terminals = makeTerminalHost({ cwd: options.defaultFolder });
-    const socketHosts: Record<string, { serve(socket: WebSocket): void }> = {
-        [API_PATHS.harnesses]: host,
-        [API_PATHS.terminals]: terminals,
+    const methods: DemoMethods = {
+        'demo.getSettings': () => settings,
+        async 'demo.setSettings'(next) {
+            settings = next;
+            void backend.engine.setHarnesses(listHarnesses(next, cliHarnesses)).catch(() => undefined);
+            const write = settingsWrite.then(() => saveDemoSettings(settingsFile, next));
+            settingsWrite = write.catch(() => {});
+            await write;
+        },
     };
+    const backend = makeBackend({
+        dataDir,
+        defaultFolder,
+        name,
+        // `settings.json` is the demo's own
+        settingsStorage: makeFileSettingsStorage(path.join(dataDir, 'chat-settings.json')),
+        harnesses: listHarnesses(settings, cliHarnesses),
+        plugins: [makeQuestionPlugin(), makeHtmlPreviewPlugin(), makeHousekeepingPlugin()],
+        methods: { ...methods },
+    });
+
     const sockets = new WebSocketServer({ noServer: true });
-    const server = createServer((req, res) => void handle(req, res));
+    const server = createServer((req, res) => {
+        if (options.servePage) {
+            options.servePage(req, res);
+        } else {
+            res.writeHead(404).end();
+        }
+    });
     // Other upgrades (e.g. Vite's live reload) are left to their own listeners
     server.on('upgrade', (req, socket, head) => {
-        const socketHost = socketHosts[getUrl(req).pathname];
-        if (socketHost) {
-            if (isFromLocalPage(req)) {
-                sockets.handleUpgrade(req, socket, head, ws => socketHost.serve(ws));
-            } else {
-                socket.destroy();
-            }
+        if (req.url === ENGINE_PATH) {
+            sockets.handleUpgrade(req, socket, head, ws => backend.serve(ws, { isTrusted: isFromLocalPage(req) }));
         }
     });
 
     return {
         server,
+        backend,
         async close() {
-            await host.close();
-            terminals.close();
+            await backend.close();
             for (const socket of sockets.clients) {
                 socket.terminate();
             }
@@ -97,28 +88,16 @@ export function makeDemoServer(options: DemoServerOptions): DemoServer {
             await closed;
         },
     };
-
-    async function handle(req: IncomingMessage, res: ServerResponse) {
-        if (getUrl(req).pathname.startsWith('/api/')) {
-            if (!isFromLocalPage(req)) {
-                sendHttpError(res, new HttpError(403, 'The demo server answers only its own pages on this computer.'));
-            } else if (!await router.handle(req, res)) {
-                sendHttpError(res, new HttpError(404, 'No such API route.'));
-            }
-        } else if (options.servePage) {
-            options.servePage(req, res);
-        } else {
-            sendHttpError(res, new HttpError(404, 'Not found.'));
-        }
-    }
 }
 
 const LOCAL_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
 
-/** Checks that `req` names this computer as its host (which defeats DNS rebinding) and, if it
- *  comes from a page, that the page is one of ours. */
+/** Checks that `req` comes from this computer, names it as its host (which defeats DNS rebinding,
+ *  and proxies that pass on requests of others) and comes from one of our own pages, if any. */
 function isFromLocalPage(req: IncomingMessage): boolean {
     const host = req.headers.host ?? '';
     const origin = req.headers.origin;
-    return LOCAL_HOSTNAMES.has(host.replace(/:\d+$/, '')) && (!origin || origin === `http://${host}`);
+    const address = req.socket.remoteAddress?.replace(/^::ffff:/, '') ?? '';
+    return (address === '::1' || address.startsWith('127.')) && LOCAL_HOSTNAMES.has(host.replace(/:\d+$/, ''))
+        && (!origin || origin === `http://${host}`);
 }

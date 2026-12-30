@@ -1,8 +1,9 @@
+import { c, isHtmlHead } from '@loyc/hydral/react';
 import React, { useEffect, useRef, useState } from 'react';
 
-import { t } from '../i18n.js';
 import { cx } from '../styles.js';
 import type { TerminalBackend } from '../terminals/terminal-types.js';
+import { t } from '../translation.js';
 
 /** Props for `TerminalView`. */
 export interface TerminalViewProps {
@@ -19,7 +20,7 @@ export interface TerminalViewProps {
 /** Shows a terminal of a `TerminalBackend` with xterm.js (`@xterm/xterm` and `@xterm/addon-fit`,
  *  optional peer dependencies, loaded when first shown; also import `@xterm/xterm/css/xterm.css`
  *  once). It fits the terminal to its own size, and detaches (leaving the shell running) when
- *  unmounted. */
+ *  unmounted. Heads that don't render HTML show a note instead. */
 export function TerminalView(p: TerminalViewProps) {
     const hostRef = useRef<HTMLDivElement>(null);
     const latest = useRef(p);
@@ -27,6 +28,9 @@ export function TerminalView(p: TerminalViewProps) {
     const [error, setError] = useState<string>();
 
     useEffect(() => {
+        if (!isHtmlHead()) {
+            return;
+        }
         let cleanup: (() => void) | undefined;
         let disposed = false;
         loadXterm().then(({ Terminal, FitAddon }) => {
@@ -80,9 +84,12 @@ export function TerminalView(p: TerminalViewProps) {
         };
     }, [p.backend, p.terminalId]);
 
-    return error
-        ? <div className={cx('arc-terminal arc-error', p.className)}>{error}</div>
-        : <div ref={hostRef} className={cx('arc-terminal', p.className)} />;
+    const errorClass = cx('arc-terminal arc-error', p.className);
+    return error ? <c.Div className={errorClass}>{error}</c.Div> : (
+        <c.Html fallback={<c.Div className={errorClass}>{t('Terminals can be shown only in a browser.')}</c.Div>}>
+            <div ref={hostRef} className={cx('arc-terminal', p.className)} />
+        </c.Html>
+    );
 }
 
 async function loadXterm() {

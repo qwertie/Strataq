@@ -26,8 +26,9 @@
     --arc-question: #0d9488;
     --arc-context-bar-bg: #e2e8f0;
     --arc-repeat-bg: rgba(245, 158, 11, 0.08);
-    --arc-draft-bg: #fef9c3;
-    --arc-draft-border: #eab308;
+    --arc-selection-match-bg: rgba(37, 99, 235, 0.12);
+    --arc-housekeeping-open-bg: rgba(250, 204, 21, 0.3);
+    --arc-housekeeping-confirmed-bg: rgba(16, 185, 129, 0.14);
     --arc-draft-prompt-bg: rgba(250, 204, 21, 0.12);
     --arc-overhang-shadow: -6px 0 24px rgba(15, 23, 42, 0.14);
     --arc-font: Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
@@ -58,6 +59,73 @@
 .arc-shell *::before,
 .arc-shell *::after {
     box-sizing: border-box;
+}
+
+/* ARC's elements are Hydral widgets (h-Button, h-Div, h-Span...), styled by the HTML head's
+ * default style sheet in CSS layers. ARC's rules are unlayered, so they win wherever both set a
+ * property; these resets (with no specificity, thanks to :where) remove the rest of the head's look
+ * from ARC's own widgets, those with an arc- class, so that only ARC's rules style them. */
+:where(.h-Button[class*="arc-"]) {
+    padding: 0;
+    border: none;
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
+    color: inherit;
+    font: inherit;
+}
+
+:where(.h-FlexRow[class*="arc-"], .h-FlexCol[class*="arc-"]) {
+    gap: 0;
+    align-items: normal;
+}
+
+/* An ARC editor (an h-Field with an arc- class, e.g. arc-select) is styled as a whole by its class,
+ * so the frame that the head draws around its control, and the control's padding, are removed */
+:where(.h-Field[class*="arc-"]) > .h-control > .h-frame {
+    border: none;
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
+}
+
+:where(.h-Field[class*="arc-"]) .h-input {
+    padding: 0;
+}
+
+/* Menus (m.Menu) and drop-downs (c.Popup) in ARC's colors */
+.arc-shell .h-Popup {
+    border-color: var(--arc-border-strong);
+    border-radius: var(--arc-radius-sm);
+    background: var(--arc-surface-elevated);
+    color: var(--arc-text);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+
+.arc-shell .h-Menu {
+    min-width: 165px;
+    gap: 1px;
+}
+
+.arc-shell .h-Menu > .h-item {
+    padding: 6px 10px;
+    border-radius: 4px;
+    font-size: calc(var(--arc-font-size) * 0.893);
+    cursor: pointer;
+}
+
+.arc-shell .h-Menu > .h-item:is(:focus, [data-state~="expanded"]) {
+    background: var(--arc-accent-soft);
+    color: var(--arc-text);
+}
+
+.arc-shell .h-Menu > .h-item[data-state~="disabled"] {
+    opacity: 0.4;
+    cursor: not-allowed;
+}
+
+.arc-shell .h-Menu .arc-danger {
+    color: var(--arc-danger);
 }
 
 /* Persistent top-left sidebar toggle button anchored at fixed coordinates inside .arc-shell */
@@ -153,6 +221,7 @@
 
 .arc-split-bar {
     flex-shrink: 0;
+    margin: 0;
     background: var(--arc-border);
     transition: background 0.12s;
     outline: none;
@@ -182,10 +251,8 @@
     overflow: hidden;
 }
 
+/* While the right pane is open, c.SplitPane positions both panes absolutely */
 .arc-overhang-pane {
-    position: absolute;
-    top: 0;
-    bottom: 0;
     display: flex;
     flex-direction: column;
     min-width: 0;
@@ -194,12 +261,12 @@
     overflow: hidden;
 }
 
-.arc-overhanging .arc-overhang-right.arc-pane-focused {
+.arc-overhang-root[data-state~="overlapping"] > .arc-overhang-right.arc-pane-focused {
     box-shadow: var(--arc-overhang-shadow);
     border-left: 1px solid var(--arc-border-strong);
 }
 
-.arc-overhanging .arc-overhang-left.arc-pane-focused {
+.arc-overhang-root[data-state~="overlapping"] > .arc-overhang-left.arc-pane-focused {
     box-shadow: 6px 0 24px rgba(15, 23, 42, 0.18);
     border-right: 1px solid var(--arc-border-strong);
 }
@@ -209,6 +276,7 @@
     top: 0;
     bottom: 0;
     width: 6px;
+    margin: 0 -3px;
     cursor: col-resize;
     background: transparent;
     outline: none;
@@ -230,8 +298,12 @@
     background: var(--arc-accent);
 }
 
-/* Left ThreadList Sidebar */
-.arc-thread-list {
+.arc-overhang-divider.arc-closed {
+    display: none;
+}
+
+/* LeftSidebar: search, ThreadList and SettingsToolbar */
+.arc-left-sidebar {
     display: flex;
     flex-direction: column;
     height: 100%;
@@ -240,7 +312,7 @@
     min-width: 0;
 }
 
-.arc-thread-list-head {
+.arc-left-sidebar-head {
     display: flex;
     align-items: center;
     gap: 6px;
@@ -262,7 +334,7 @@
     outline: none;
 }
 
-.arc-thread-search:focus {
+.arc-thread-search:focus-within {
     border-color: var(--arc-accent);
     background: var(--arc-surface);
 }
@@ -320,21 +392,7 @@
     font-weight: 400;
 }
 
-/* The unsent new conversation */
-.arc-thread-item.arc-thread-draft {
-    background: var(--arc-draft-bg);
-    border-color: var(--arc-draft-border);
-}
-
-.arc-thread-item.arc-thread-draft:hover {
-    filter: brightness(0.97);
-}
-
-.arc-thread-item.arc-thread-draft.arc-active {
-    box-shadow: inset 3px 0 0 var(--arc-draft-border);
-}
-
-/* Threads whose composer holds an unsent prompt: a translucent tint over the item's own
+/* Threads whose prompt area holds an unsent prompt: a translucent tint over the item's own
    background, so the hover and selection colors show through */
 .arc-thread-item.arc-has-draft {
     background-image: linear-gradient(var(--arc-draft-prompt-bg) 0 0);
@@ -373,6 +431,12 @@
 .arc-thread-path-tail {
     flex: none;
     max-width: 100%;
+}
+
+/* The number of other folders that the agent opened */
+.arc-thread-path-more {
+    flex: none;
+    margin-inline-start: 2px;
 }
 
 /* The status or Ctrl+N hint at the top right of a thread */
@@ -417,7 +481,7 @@
 }
 
 .arc-thread-status.arc-woke {
-    color: var(--arc-draft-border);
+    color: var(--arc-warning);
 }
 
 .arc-thread-status.arc-idle,
@@ -577,25 +641,24 @@
     text-overflow: ellipsis;
 }
 
-:is(.arc-thread-title, .arc-thread-snippet) > strong {
+:is(.arc-thread-title, .arc-thread-snippet) > .b {
     font-weight: 700;
     color: var(--arc-text);
 }
 
-/* The thread tree is a datatable-tree TreeList whose rows are styled here instead. It fills the
-   list so that the first compact section's top margin can take the free space. */
+/* The thread tree, whose rows hold an indent and a header, folder or thread. It fills the list so
+   that the first compact section's top margin can take the free space. */
 .arc-thread-items > .arc-thread-tree {
     flex: 1 0 auto;
     display: flex;
     flex-direction: column;
     gap: 2px;
-    --dtbl-row-bg: transparent;
-    --dtbl-text: inherit;
-    --dtbl-selected-bg: transparent;
-    --dtbl-parent-selected-bg: transparent;
-    --dtbl-hover-selected-bg: transparent;
-    --dtbl-hover-unselected-bg: transparent;
-    --dtbl-item-padding: 0;
+}
+
+.arc-thread-tree-row {
+    display: flex;
+    align-items: center;
+    min-width: 0;
 }
 
 .arc-thread-push-down {
@@ -730,7 +793,7 @@
     font-weight: 400;
 }
 
-.arc-thread-list-foot {
+.arc-settings-toolbar {
     display: flex;
     align-items: center;
     gap: 6px;
@@ -740,7 +803,7 @@
     color: var(--arc-text-muted);
 }
 
-.arc-thread-list-foot .arc-back-btn {
+.arc-settings-toolbar .arc-back-btn {
     margin-left: auto;
 }
 
@@ -754,7 +817,7 @@
     padding: 16px var(--arc-right-gutter-width, 40px) 16px calc(8px + var(--arc-gutter-width));
 }
 
-.arc-chat-column.arc-sidebar-closed .arc-settings {
+.arc-conversation-area.arc-sidebar-closed .arc-settings {
     padding-top: 40px;
 }
 
@@ -775,10 +838,6 @@
     display: flex;
     flex-direction: column;
     gap: 14px;
-}
-
-.arc-settings-panel[hidden] {
-    display: none;
 }
 
 .arc-settings-subtitle {
@@ -841,8 +900,12 @@
     font: inherit;
 }
 
-/* Toggle: an on/off switch in place of a checkbox */
+/* Toggle: an on/off switch in place of a checkbox (e.Switch: h-input holds h-thumb) */
 .arc-toggle {
+    flex-shrink: 0;
+}
+
+.arc-toggle .h-input {
     position: relative;
     flex-shrink: 0;
     width: 34px;
@@ -855,7 +918,7 @@
     transition: background 0.15s, border-color 0.15s;
 }
 
-.arc-toggle-knob {
+.arc-toggle .h-thumb {
     position: absolute;
     top: 2px;
     left: 2px;
@@ -866,39 +929,45 @@
     transition: left 0.15s, background 0.15s;
 }
 
-.arc-toggle[aria-checked=true] {
+.arc-toggle .h-input[aria-checked=true] {
     border-color: var(--arc-accent);
     background: var(--arc-accent-soft);
 }
 
-.arc-toggle[aria-checked=true] .arc-toggle-knob {
+.arc-toggle .h-input[aria-checked=true] .h-thumb {
     left: 16px;
     background: var(--arc-accent);
 }
 
-.arc-toggle:disabled {
+.arc-toggle .h-input:disabled {
     opacity: 0.5;
     cursor: default;
 }
 
-/* InfoTip: an icon that shows help in a bubble */
+/* InfoTip: an icon (h-icon) that shows help in a bubble (h-bubble) */
 .arc-infotip {
     display: inline-flex;
     vertical-align: middle;
 }
 
-.arc-infotip-icon {
+.arc-infotip .h-icon {
     display: inline-flex;
     color: var(--arc-text-muted);
     opacity: 0.7;
     cursor: help;
 }
 
-.arc-infotip-icon:hover,
-.arc-infotip-icon:focus-visible {
+.arc-infotip .h-icon:hover,
+.arc-infotip .h-icon:focus-visible,
+.arc-infotip-error .h-icon {
     opacity: 1;
 }
 
+.arc-infotip-error .h-icon {
+    color: var(--arc-danger);
+}
+
+.arc-infotip .h-bubble,
 .arc-infotip-bubble {
     position: fixed;
     z-index: 50;
@@ -914,7 +983,7 @@
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
 }
 
-/* Tabs */
+/* Tabs (m.TabStrip, whose tabs are h-tab) */
 .arc-tabs {
     display: flex;
     flex-wrap: wrap;
@@ -922,7 +991,7 @@
     border-bottom: 1px solid var(--arc-border);
 }
 
-.arc-tab {
+.arc-tabs > .h-tab {
     padding: 6px 12px;
     margin-bottom: -1px;
     border: none;
@@ -933,79 +1002,17 @@
     cursor: pointer;
 }
 
-.arc-tab:hover {
+.arc-tabs > .h-tab:hover {
     color: var(--arc-text);
 }
 
-.arc-tab[aria-selected=true] {
+.arc-tabs > .h-tab[aria-selected=true] {
     border-bottom-color: var(--arc-accent);
     color: var(--arc-text);
 }
 
-/* Context Menu */
-.arc-context-menu {
-    position: fixed;
-    z-index: 1000;
-    min-width: 165px;
-    padding: 4px;
-    border: 1px solid var(--arc-border-strong);
-    border-radius: var(--arc-radius-sm);
-    background: var(--arc-surface-elevated);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-}
-
-.arc-context-menu-item {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    width: 100%;
-    padding: 6px 10px;
-    border: none;
-    border-radius: 4px;
-    background: transparent;
-    color: var(--arc-text);
-    font: inherit;
-    font-size: calc(var(--arc-font-size) * 0.893);
-    text-align: left;
-    cursor: pointer;
-}
-
-.arc-context-menu-item:hover:not(:disabled) {
-    background: var(--arc-accent-soft);
-}
-
-.arc-context-menu-item:disabled {
-    opacity: 0.4;
-    cursor: not-allowed;
-}
-
-.arc-context-menu-item.arc-danger {
-    color: var(--arc-danger);
-}
-
-/* A context menu item that opens a submenu at its right on hover or focus */
-.arc-context-menu-sub {
-    position: relative;
-}
-
-.arc-context-menu.arc-context-submenu {
-    position: absolute;
-    left: 100%;
-    top: -5px;
-    display: none;
-    white-space: nowrap;
-}
-
-.arc-context-menu-sub:hover > .arc-context-submenu,
-.arc-context-menu-sub:focus-within > .arc-context-submenu {
-    display: flex;
-}
-
 /* Chat Main Column */
-.arc-chat-column {
+.arc-conversation-area {
     display: flex;
     flex-direction: column;
     height: 100%;
@@ -1013,14 +1020,14 @@
     min-height: 0;
 }
 
-.arc-chat-column.arc-sidebar-closed .arc-message-list {
+.arc-conversation-area.arc-sidebar-closed .arc-thread-transcript {
     padding-top: 40px;
 }
 
 /* The first row of the conversation, at its top left, pinned there as the conversation scrolls
    under it. It sits `--arc-toolbar-shift` above the list's top padding, both in place and when
    stuck (`top` counts from inside the padding) */
-.arc-message-list > .arc-chat-toolbar {
+.arc-thread-transcript > .arc-chat-toolbar {
     --arc-toolbar-shift: -12px;
     position: sticky;
     top: var(--arc-toolbar-shift);
@@ -1032,7 +1039,7 @@
 }
 
 /* Beside the Show sidebar button (8px from the top, below the list's 40px padding) */
-.arc-chat-column.arc-sidebar-closed .arc-message-list > .arc-chat-toolbar {
+.arc-conversation-area.arc-sidebar-closed .arc-thread-transcript > .arc-chat-toolbar {
     --arc-toolbar-shift: -32px;
     margin-left: 32px;
 }
@@ -1149,7 +1156,7 @@
 }
 
 /* The transcript is a BlockList */
-.arc-message-list {
+.arc-thread-transcript {
     padding: 16px var(--arc-right-gutter-width, 40px) 12px 8px;
 }
 
@@ -1162,13 +1169,13 @@
 }
 
 /* Turns are further apart than the blocks within them */
-.arc-message-list > .arc-turn-start:not(:first-child) {
+.arc-thread-transcript > .arc-turn-start:not(:first-child) {
     margin-top: calc(var(--arc-message-gap) - var(--arc-block-gap, 6px));
 }
 
 /* Pinned inside the scroll area so it lines up with the assistant's text */
-.arc-message-list > .arc-composer,
-.arc-message-list > .arc-composer-dock {
+.arc-thread-transcript > .arc-prompt-area,
+.arc-thread-transcript > .arc-prompt-area-dock {
     position: sticky;
     bottom: 12px;
     z-index: 1;
@@ -1476,7 +1483,7 @@
     padding: 0 4px;
 }
 
-.arc-message-list .arc-note-gutter {
+.arc-thread-transcript .arc-note-gutter {
     margin-right: calc(-1 * var(--arc-right-gutter-width, 40px));
 }
 
@@ -1566,6 +1573,14 @@
     gap: 4px;
 }
 
+/* The note's TextArea: only its <textarea> shows */
+.arc-margin-note-input > .h-control > .h-frame {
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+}
+
 .arc-margin-note textarea {
     min-width: 0;
     width: 100%;
@@ -1587,16 +1602,73 @@
     gap: 4px;
 }
 
-/* Markdown Typography & Plugins */
-.arc-markdown p {
+/* Preformatted text (`Preformatted`), which looks like a <pre> by default */
+.arc-pre {
+    display: block;
+    margin: 1em 0;
+    font-family: monospace;
+    white-space: pre;
+}
+
+.arc-pre > .code {
+    font-family: inherit;
+}
+
+/* Markdown Typography & Plugins. MarkdownView draws Hydral widgets (h-Div, h-Span) rather than
+ * HTML's elements, so these rules give them the browser's look of <h1>, <ul>, <blockquote>... */
+.arc-markdown :where(p, .arc-md-p) {
     margin: 0 0 0.55em;
 }
 
-.arc-markdown p:last-child {
+.arc-markdown :where(p, .arc-md-p):last-child {
     margin-bottom: 0;
 }
 
-.arc-markdown pre {
+.arc-md-h1, .arc-md-h2, .arc-md-h3, .arc-md-h4, .arc-md-h5, .arc-md-h6 {
+    font-weight: bold;
+}
+
+.arc-md-h1 { font-size: 2em; margin: 0.67em 0; }
+.arc-md-h2 { font-size: 1.5em; margin: 0.83em 0; }
+.arc-md-h3 { font-size: 1.17em; margin: 1em 0; }
+.arc-md-h4 { margin: 1.33em 0; }
+.arc-md-h5 { font-size: 0.83em; margin: 1.67em 0; }
+.arc-md-h6 { font-size: 0.67em; margin: 2.33em 0; }
+
+.arc-md-ul, .arc-md-ol {
+    margin: 1em 0;
+    padding-left: 40px;
+}
+
+:is(.arc-md-ul, .arc-md-ol) :is(.arc-md-ul, .arc-md-ol) {
+    margin: 0;
+}
+
+.arc-md-li {
+    display: list-item;
+}
+
+.arc-md-ul > .arc-md-li {
+    list-style-type: disc;
+}
+
+:is(.arc-md-ul, .arc-md-ol) .arc-md-ul > .arc-md-li {
+    list-style-type: circle;
+}
+
+:is(.arc-md-ul, .arc-md-ol) :is(.arc-md-ul, .arc-md-ol) .arc-md-ul > .arc-md-li {
+    list-style-type: square;
+}
+
+.arc-md-blockquote {
+    margin: 1em 40px;
+}
+
+.arc-md-hr {
+    margin: 0.5em 0;
+}
+
+.arc-markdown :where(pre, .arc-pre) {
     margin: 4px 0;
     padding: 10px 12px;
     border-radius: var(--arc-radius-sm);
@@ -1607,7 +1679,7 @@
     font-size: calc(var(--arc-font-size) * 0.893);
 }
 
-.arc-markdown code {
+.arc-markdown :is(code, .arc-codespan) {
     font-family: var(--arc-mono);
     font-size: 0.9em;
     padding: 1px 4px;
@@ -1618,6 +1690,15 @@
 .arc-markdown pre code {
     padding: 0;
     background: transparent;
+}
+
+.arc-markdown .arc-pre > .code {
+    font-size: 0.9em;
+}
+
+.arc-codespan-clickable,
+.arc-path-link {
+    cursor: pointer;
 }
 
 .arc-md-clickable-code {
@@ -1742,9 +1823,15 @@
 }
 
 .arc-footnote-ref {
+    vertical-align: super;
+    font-size: smaller;
     padding: 0 1px;
     color: var(--arc-accent);
     cursor: help;
+}
+
+.arc-footnote-ref-clickable {
+    cursor: pointer;
 }
 
 .arc-footnote-popover {
@@ -1792,6 +1879,79 @@
     padding: 0 2px;
 }
 
+/* The occurrences of the selected text in the transcript (`highlightSelectionMatches`) */
+::highlight(arc-selection-match) {
+    background-color: var(--arc-selection-match-bg);
+}
+
+/* A decoration that does something when clicked (`TextDecoration.onClick`) */
+.arc-decoration-clickable {
+    cursor: pointer;
+}
+
+/* A decoration that `ThreadTranscript` scrolled to */
+.arc-decoration-flash {
+    animation: arc-decoration-flash 1.5s ease-out;
+    border-radius: 3px;
+}
+
+@keyframes arc-decoration-flash {
+    from {
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--arc-accent) 60%, transparent);
+        background: color-mix(in srgb, var(--arc-accent) 25%, transparent);
+    }
+}
+
+/* Housekeeping (makeHousekeepingPlugin): earlier text that the agent marked */
+.arc-hk-outdated,
+.arc-hk-done {
+    opacity: 0.5;
+}
+
+.arc-hk-wrong {
+    opacity: 0.5;
+    text-decoration: line-through;
+}
+
+.arc-hk-open {
+    background: var(--arc-housekeeping-open-bg);
+    border-radius: 3px;
+}
+
+.arc-hk-confirmed {
+    background: var(--arc-housekeeping-confirmed-bg);
+    border-radius: 3px;
+}
+
+.arc-hk-replacement {
+    text-decoration: underline dotted var(--arc-accent);
+    text-underline-offset: 3px;
+}
+
+.arc-hk-missing {
+    text-decoration: underline wavy var(--arc-danger);
+    text-underline-offset: 3px;
+}
+
+.arc-hk-note,
+.arc-hk-tip {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.arc-hk-tip-option {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.arc-hk-tip-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
 /* Tool Call Card, Question Card, HTML Links & Inline HTML.
  * Tool calls are unframed. To frame one, style `.arc-tool-card > .arc-block-body`, which holds only
  * the text, not the margins with their token bars and buttons. */
@@ -1836,13 +1996,19 @@
     font-family: var(--arc-mono);
 }
 
+.arc-tool-note {
+    margin-top: 4px;
+    font-style: italic;
+    color: var(--arc-text-muted);
+}
+
 .arc-tool-section-label {
     margin-top: 6px;
     font-style: italic;
     color: var(--arc-text-muted);
 }
 
-.arc-tool-card pre {
+.arc-tool-card :is(pre, .arc-pre) {
     margin: 6px 0 0;
     padding: 8px;
     border-radius: 4px;
@@ -1853,7 +2019,7 @@
     max-height: 280px;
 }
 
-.arc-block-wrap pre {
+.arc-block-wrap :is(pre, .arc-pre) {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
 }
@@ -1948,18 +2114,29 @@
 .arc-question-input {
     flex: 1;
     min-width: 0;
-    padding: 5px 10px;
+}
+
+.arc-question-input > .h-control > .h-frame {
     border: 1px solid var(--arc-border-strong);
     border-radius: var(--arc-radius-sm);
     background: var(--arc-bg);
+    box-shadow: none;
+}
+
+.arc-question-input:focus-within > .h-control > .h-frame {
+    border-color: var(--arc-accent);
+}
+
+.arc-question-input .h-input {
+    min-width: 0;
+    flex: 1;
+    padding: 5px 10px;
+    border: none;
+    background: transparent;
     color: var(--arc-text);
     font: inherit;
     font-size: calc(var(--arc-font-size) * 0.929);
     outline: none;
-}
-
-.arc-question-input:focus {
-    border-color: var(--arc-accent);
 }
 
 .arc-question-settled {
@@ -2047,15 +2224,15 @@
     display: block;
 }
 
-/* Composer, with queued follow-up messages above it */
-.arc-composer-dock,
+/* PromptArea, with queued follow-up messages above it */
+.arc-prompt-area-dock,
 .arc-followups {
     display: flex;
     flex-direction: column;
     gap: 8px;
 }
 
-.arc-composer-dock > .arc-composer {
+.arc-prompt-area-dock > .arc-prompt-area {
     margin: 0;
 }
 
@@ -2081,7 +2258,7 @@
     width: 1em;
 }
 
-.arc-composer {
+.arc-prompt-area {
     padding: 10px 14px 12px;
     margin: 0 14px 12px;
     min-width: 0;
@@ -2096,7 +2273,11 @@
     gap: 8px;
 }
 
-.arc-composer-input {
+.arc-prompt-area-input {
+    width: 100%;
+}
+
+.arc-prompt-area-input .h-input {
     width: 100%;
     min-height: 65px;
     max-height: min(40vh, 400px);
@@ -2111,11 +2292,11 @@
     outline: none;
 }
 
-.arc-composer:focus-within {
+.arc-prompt-area:focus-within {
     border-color: var(--arc-accent);
 }
 
-.arc-composer-toolbar {
+.arc-prompt-area-toolbar {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
@@ -2123,52 +2304,31 @@
 }
 
 .arc-folder-combo {
-    display: inline-flex;
-    align-items: center;
-    position: relative;
     flex: 1 1 160px;
     min-width: 0;
     max-width: 100%;
 }
 
-.arc-folder-combo input {
-    flex: 1;
-    min-width: 0;
-    width: 100%;
+.arc-folder-combo > .h-control > .h-frame {
     height: 28px;
-    padding: 0 28px 0 8px;
     border: 1px solid var(--arc-border-strong);
     border-radius: var(--arc-radius-sm);
     background: var(--arc-bg);
+}
+
+.arc-folder-combo .h-input {
+    padding: 0 0 0 8px;
     color: var(--arc-text);
-    font: inherit;
     font-size: calc(var(--arc-font-size) * 0.893);
 }
 
-.arc-folder-arrow {
-    position: absolute;
-    right: 1px;
-    height: 26px;
+.arc-folder-combo .h-arrow {
     width: 26px;
+    height: 26px;
     border: 0;
     background: transparent;
     color: var(--arc-text);
     cursor: pointer;
-}
-
-.arc-folder-options {
-    position: absolute;
-    bottom: calc(100% + 4px);
-    left: 0;
-    min-width: 100%;
-    max-width: 100%;
-    max-height: min(35vh, 300px);
-    overflow: auto;
-    background: var(--arc-surface-elevated);
-    border: 1px solid var(--arc-border-strong);
-    border-radius: var(--arc-radius-sm);
-    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.18);
-    z-index: 3;
 }
 
 /* Model picker: harnesses, the models of the chosen one, and the effort levels of the chosen model.
@@ -2307,16 +2467,6 @@
     background: var(--arc-accent-soft);
 }
 
-.arc-folder-options [role=option] {
-    padding: 5px 8px;
-    overflow-wrap: anywhere;
-    cursor: pointer;
-}
-
-.arc-folder-options [aria-selected=true] {
-    background: var(--arc-surface-subtle);
-}
-
 .arc-toolbar-spacer {
     margin-left: auto;
 }
@@ -2348,7 +2498,7 @@
 }
 
 /* Right Tabbed Panel */
-.arc-right-panel {
+.arc-right-sidebar {
     display: flex;
     flex-direction: column;
     height: 100%;
@@ -2367,10 +2517,12 @@
     overflow-x: auto;
 }
 
-.arc-tab {
+/* Pane tabs (the h-tab of an m.TabStrip, holding h-text and h-close) */
+.arc-tab-bar > .h-tab {
     display: inline-flex;
     align-items: center;
     gap: 6px;
+    margin: 0;
     padding: 6px 10px;
     border: 1px solid transparent;
     border-bottom: none;
@@ -2382,33 +2534,34 @@
     max-width: 200px;
 }
 
-.arc-tab.arc-active {
+.arc-tab-bar > .h-tab[aria-selected=true] {
     background: var(--arc-surface);
     color: var(--arc-text);
     border-color: var(--arc-border);
 }
 
+.arc-tab-bar .h-text,
 .arc-tab-title {
+    min-width: 0;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
 }
 
-.arc-tab-close {
+.arc-tab-bar .h-close {
     display: inline-flex;
+    flex-shrink: 0;
     align-items: center;
     justify-content: center;
     width: 16px;
     height: 16px;
-    border: none;
+    padding: 0;
     border-radius: 3px;
-    background: transparent;
     color: inherit;
     cursor: pointer;
-    padding: 0;
 }
 
-.arc-tab-close:hover {
+.arc-tab-bar .h-close:hover {
     background: rgba(128, 128, 128, 0.2);
 }
 
@@ -2468,6 +2621,9 @@
 
 .arc-file-editor-textarea {
     flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
     width: 100%;
     border: none;
     padding: 10px;
@@ -2478,6 +2634,26 @@
     line-height: 1.5;
     resize: none;
     outline: none;
+}
+
+.arc-file-editor-textarea > .h-control {
+    flex: 1;
+    min-height: 0;
+    align-items: stretch;
+}
+
+.arc-file-editor-textarea > .h-control > .h-frame {
+    align-items: stretch;
+}
+
+.arc-file-editor-textarea .h-input {
+    line-height: inherit;
+    resize: none;
+}
+
+/* The menu button of FileEditorTab shows only its icon */
+.arc-file-actions-btn > .h-arrow {
+    display: none;
 }
 
 .arc-search-results {
@@ -2520,6 +2696,14 @@
     color: var(--arc-danger);
     background: rgba(220, 38, 38, 0.08);
     font-size: calc(var(--arc-font-size) * 0.929);
+}
+
+.arc-damage-notice {
+    flex-shrink: 0;
+    max-height: 30%;
+    margin: 8px var(--arc-gutter-width);
+    overflow-y: auto;
+    overflow-wrap: anywhere;
 }
 
 .arc-turn-error {

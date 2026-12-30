@@ -1,6 +1,6 @@
 {
   "name": "agentic-react-chat",
-  "version": "0.3.9",
+  "version": "0.4.1",
   "description": "Modular, stylable, reactive React components and plugin stack for agentic chat interfaces (in-browser sandbox and server/desktop modes)",
   "license": "MIT",
   "author": "David Piepgrass",
@@ -31,9 +31,9 @@
       "types": "./dist/adapters/mobx-adapter.d.ts",
       "default": "./dist/adapters/mobx-adapter.js"
     },
-    "./harness-node": {
-      "types": "./dist/harness-node/index.d.ts",
-      "default": "./dist/harness-node/index.js"
+    "./backend": {
+      "types": "./dist/backend/index.d.ts",
+      "default": "./dist/backend/index.js"
     },
     "./*.js": {
       "types": "./dist/*.d.ts",
@@ -72,8 +72,9 @@
     "legend-state"
   ],
   "dependencies": {
+    "@loyc/hydral": "^0.8.1",
+    "@loyc/hydral-html": "^0.8.1",
     "datatable-tree": "^0.1.1",
-    "holders": "^5.0.0",
     "marked": "^15.0.0"
   },
   "peerDependencies": {
@@ -84,7 +85,7 @@
     "@xterm/addon-fit": ">=0.11.0",
     "@xterm/xterm": ">=6.0.0",
     "mobx": ">=6",
-    "mobx-react": ">=7",
+    "mobx-react-lite": ">=3",
     "node-pty": ">=1.1.0",
     "quickjs-emscripten-core": ">=0.31.0",
     "react": ">=18",
@@ -112,7 +113,7 @@
     "mobx": {
       "optional": true
     },
-    "mobx-react": {
+    "mobx-react-lite": {
       "optional": true
     },
     "node-pty": {
@@ -125,9 +126,16 @@
   "devDependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.346",
     "@anthropic-ai/sdk": "^1.20.0",
+    "@emotion/react": "^11.14.0",
+    "@emotion/styled": "^11.14.1",
     "@jitl/quickjs-wasmfile-release-sync": "^0.32.0",
     "@legendapp/state": "3.0.0-beta.48",
+    "@loyc/hydral-html-3d": "^0.8.1",
+    "@loyc/hydral-html-mui": "^0.8.1",
+    "@loyc/hydral-native": "^0.8.1",
+    "@loyc/hydral-tui": "^0.8.1",
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "@mui/material": "^9.6.0",
     "@testing-library/dom": "^10.4.1",
     "@testing-library/jest-dom": "^6.4.0",
     "@testing-library/react": "^16.0.0",
@@ -139,11 +147,13 @@
     "fake-indexeddb": "^6.0.0",
     "jsdom": "^26.0.0",
     "mobx": "^6.13.0",
-    "mobx-react": "^7.6.0",
+    "mobx-react-lite": "^4.1.1",
     "node-pty": "^1.1.0",
     "quickjs-emscripten-core": "^0.32.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
+    "react-native-svg": "^15.16.2",
+    "react-native-web": "^0.22.0",
     "testpack-cli": "^1.1.4",
     "typescript": "^5.8.0",
     "vitest": "^4.0.0"
@@ -163,7 +173,7 @@
       "fake-indexeddb",
       "jsdom",
       "mobx",
-      "mobx-react",
+      "mobx-react-lite",
       "node-pty",
       "quickjs-emscripten-core",
       "react",
@@ -180,7 +190,7 @@
       "|\\.\\./adapters/mobx-adapter\\.js|$P/mobx|",
       "|\\.\\./adapters/legend-adapter\\.js|$P/legend|",
       "|\\.\\./plugins/browser-workspace\\.js|$P/web-sandbox|",
-      "|\\.\\./harness-node/.*|$P/harness-node|",
+      "|\\.\\./backend/.*|$P/backend|",
       "|\\.\\.[/\\\\].*|$P|"
     ],
     "verbose": true

@@ -1,12 +1,17 @@
-import type { Holder } from 'holders';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { Holder } from '@loyc/hydral';
+import { computeOverlapSplit } from '@loyc/hydral/impl';
+import { c, isHtmlHead, type SplitPaneSide } from '@loyc/hydral/react';
+import type {} from '@loyc/hydral-html';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 
-import { t } from '../i18n.js';
 import { reactive } from '../reactivity.js';
 import { cx, makePartProps, type PartStyle } from '../styles.js';
-import { Draggable } from './Draggable.js';
+import { t } from '../translation.js';
 
 export type OverhangFocus = 'left' | 'right';
+
+/** Keeps the closed right pane at zero without using `c.SplitPane`'s remembered numeric size. */
+const CLOSED_SIZE: Holder<number> = { get: () => 0, set() {} };
 
 /** Pure layout calculation for `OverhangSplitPane`, exported for unit testing.
  *  Each pane stores a preferred width (quasi-minimum). Either pane can grow larger than its
@@ -30,27 +35,10 @@ export function computeOverhangGeometry(
     rightMin: number,
     focused: OverhangFocus,
 ): OverhangGeometry {
-    const W = Math.max(0, containerWidth);
-    const lPref = Math.max(leftMin, leftPreferred);
-    const rPref = Math.max(rightMin, rightPreferred);
-
-    if (W <= 0) {
-        return { overhanging: false, leftWidth: lPref, rightWidth: rPref, dividerX: lPref };
-    }
-
-    if (lPref + rPref <= W) {
-        // Both fit with room to spare: the unfocused side absorbs extra space so dragging the
-        // focused divider directly tracks the pointer while neither side shrinks below preferred.
-        const leftWidth = focused === 'left' ? lPref : W - rPref;
-        const rightWidth = W - leftWidth;
-        return { overhanging: false, leftWidth, rightWidth, dividerX: leftWidth };
-    }
-
-    // Overhang mode: each pane gets its preferred width (capped at W) and overlaps the other.
-    const leftWidth = Math.min(W, lPref);
-    const rightWidth = Math.min(W, rPref);
-    const dividerX = focused === 'right' ? W - rightWidth : leftWidth;
-    return { overhanging: true, leftWidth, rightWidth, dividerX };
+    const pane = focused === 'left' ? 0 : 1;
+    const split = computeOverlapSplit(containerWidth, [leftPreferred, rightPreferred], [leftMin, rightMin], pane);
+    const [leftWidth, rightWidth] = split.sizes;
+    return { overhanging: split.overlapping, leftWidth, rightWidth, dividerX: split.separatorAt };
 }
 
 export interface OverhangSplitPaneProps extends PartStyle {
@@ -77,17 +65,20 @@ export interface OverhangSplitPaneProps extends PartStyle {
 }
 
 /** Focus-aware horizontal split pane where either side has a preferred quasi-minimum width and
- *  overhangs the other when the container is too narrow to hold both side by side. */
+ *  overhangs the other when the container is too narrow to hold both side by side: `c.SplitPane`
+ *  from `@loyc/hydral/react` with settings for both panes, and a zero-width right pane while it
+ *  is closed. */
 export const OverhangSplitPane = reactive(function OverhangSplitPane(p: OverhangSplitPaneProps) {
-    const containerRef = useRef<HTMLDivElement>(null);
-    const [containerWidth, setContainerWidth] = useState(0);
     const [localLeft, setLocalLeft] = useState(typeof p.leftPreferred === 'number' ? p.leftPreferred : 600);
     const [localRight, setLocalRight] = useState(typeof p.rightPreferred === 'number' ? p.rightPreferred : 700);
     const [localFocus, setLocalFocus] = useState<OverhangFocus>('right');
+    const paneIds = [useId(), useId()];
 
-    const leftMin = p.leftMinWidth ?? 240;
-    const rightMin = p.rightMinWidth ?? 160;
     const focused = p.focused ?? localFocus;
+    const focusedPane = useMemo<Holder<0 | 1>>(() => ({
+        get: () => (focused === 'left' ? 0 : 1),
+        set: pane => changeFocus(pane === 0 ? 'left' : 'right'),
+    }), [focused]);
 
     const leftHolder: Holder<number> = typeof p.leftPreferred === 'object' && p.leftPreferred !== null
         ? p.leftPreferred
@@ -96,22 +87,6 @@ export const OverhangSplitPane = reactive(function OverhangSplitPane(p: Overhang
         ? p.rightPreferred
         : { get: () => localRight, set: v => setLocalRight(v) };
 
-    useEffect(() => {
-        const el = containerRef.current;
-        if (!el) {
-            return;
-        }
-        const update = () => setContainerWidth(el.clientWidth);
-        update();
-        if (typeof ResizeObserver !== 'undefined') {
-            const ro = new ResizeObserver(update);
-            ro.observe(el);
-            return () => ro.disconnect();
-        }
-        window.addEventListener('resize', update);
-        return () => window.removeEventListener('resize', update);
-    }, []);
-
     const onFocusChangeRef = useRef(p.onFocusChange);
     onFocusChangeRef.current = p.onFocusChange;
 
@@ -119,17 +94,13 @@ export const OverhangSplitPane = reactive(function OverhangSplitPane(p: Overhang
     const prevOpenRef = useRef(p.rightOpen);
     useEffect(() => {
         if (p.rightOpen && !prevOpenRef.current) {
-            if (onFocusChangeRef.current) {
-                onFocusChangeRef.current('right');
-            } else {
-                setLocalFocus('right');
-            }
+            changeFocus('right');
         }
         prevOpenRef.current = p.rightOpen;
     }, [p.rightOpen]);
 
     useEffect(() => {
-        if (!p.rightOpen) {
+        if (!p.rightOpen || !isHtmlHead() || typeof window === 'undefined') {
             return;
         }
         let timer: ReturnType<typeof setTimeout>;
@@ -143,120 +114,48 @@ export const OverhangSplitPane = reactive(function OverhangSplitPane(p: Overhang
             // A sandboxed frame receives pointer events in its own document.
             timer = setTimeout(() => {
                 const frame = document.activeElement;
-                if (frame instanceof HTMLIFrameElement && containerRef.current?.contains(frame)) {
-                    const pane = frame.closest('.arc-overhang-right') ? 'right' : 'left';
-                    if (onFocusChangeRef.current) {
-                        onFocusChangeRef.current(pane);
-                    } else {
-                        setLocalFocus(pane);
-                    }
+                const paneId = frame instanceof HTMLIFrameElement ? frame.closest('.arc-overhang-pane')?.id : undefined;
+                const pane = paneIds.indexOf(paneId ?? '');
+                if (pane >= 0) {
+                    changeFocus(pane === 0 ? 'left' : 'right');
                 }
             }, 0);
         }
     }, [p.rightOpen]);
 
-    const geom = computeOverhangGeometry(
-        containerWidth, leftHolder.get(), rightHolder.get(), leftMin, rightMin, focused,
+    const leftMin = p.leftMinWidth ?? 240;
+    const rightMin = p.rightMinWidth ?? 160;
+    const overhanging = (pane: OverhangFocus) => cx('arc-overhang-pane', `arc-overhang-${pane}`,
+        p.rightOpen && focused === pane && 'arc-pane-focused');
+    const left: SplitPaneSide = {
+        ...makePartProps(p.parts?.left, overhanging('left')), id: paneIds[0], size: leftHolder, minSize: leftMin,
+    };
+    // While the right pane is closed, only it has settings, a width of 0, so the left one fills the space.
+    // So `parts.left` (and the arc-overhang-left class) apply only while the right pane is open: Hydral's
+    // SplitPane styles a pane only through its settings, which need a size. TODO: let Hydral take
+    // a side's settings without a size, as the pane that fills the rest.
+    const right: SplitPaneSide = {
+        ...makePartProps(p.parts?.right, overhanging('right')), id: paneIds[1],
+        ...p.rightOpen ? { size: rightHolder, minSize: rightMin } : { size: CLOSED_SIZE },
+    };
+    return (
+        <c.SplitPane {...makePartProps(p, 'arc-overhang-root')} left={p.rightOpen ? left : undefined} right={right}
+            focused={focusedPane}
+            inSeparator={{
+                ...makePartProps(p.parts?.divider, cx('arc-overhang-divider', !p.rightOpen && 'arc-closed')),
+                keyStep: 20,
+                'aria-label': t('Resize panels'),
+            }}>
+            {p.left}
+            {p.rightOpen ? p.right : null}
+        </c.SplitPane>
     );
 
-    const activeHolder = useMemo<Holder<number>>(() => ({
-        get: () => (focused === 'right' ? rightHolder.get() : leftHolder.get()),
-        set: (proposed: number) => {
-            const min = focused === 'right' ? rightMin : leftMin;
-            const max = containerWidth > 0 ? Math.max(min, containerWidth) : proposed;
-            const clamped = Math.max(min, Math.min(max, proposed));
-            if (focused === 'right') {
-                rightHolder.set(clamped);
-            } else {
-                leftHolder.set(clamped);
-            }
-        },
-    }), [focused, leftHolder, rightHolder, leftMin, rightMin, containerWidth]);
-
-    function setFocus(next: OverhangFocus) {
-        if (p.onFocusChange) {
-            p.onFocusChange(next);
+    function changeFocus(next: OverhangFocus) {
+        if (onFocusChangeRef.current) {
+            onFocusChangeRef.current(next);
         } else {
             setLocalFocus(next);
         }
-    }
-
-    if (!p.rightOpen) {
-        return (
-            <div ref={containerRef} {...makePartProps(p, 'arc-overhang-root')}>
-                <div {...makePartProps(p.parts?.left, 'arc-overhang-pane arc-overhang-left', { width: '100%' })}>
-                    {p.left}
-                </div>
-            </div>
-        );
-    }
-
-    const leftOnTop = focused === 'left';
-    const rightOnTop = focused === 'right';
-
-    const activeMin = focused === 'right' ? rightMin : leftMin;
-    const activeMax = containerWidth > 0 ? Math.max(activeMin, containerWidth) : undefined;
-    const activeCurrent = focused === 'right' ? geom.rightWidth : geom.leftWidth;
-
-    return (
-        <div ref={containerRef} {...makePartProps(p, cx('arc-overhang-root', geom.overhanging && 'arc-overhanging'))}>
-            <div
-                {...makePartProps(
-                    p.parts?.left,
-                    cx('arc-overhang-pane arc-overhang-left', leftOnTop && 'arc-pane-focused'),
-                    {
-                        left: 0,
-                        width: containerWidth > 0 ? geom.leftWidth : '50%',
-                        zIndex: leftOnTop ? 2 : 1,
-                    },
-                )}
-                onPointerDown={() => setFocus('left')}
-            >
-                {p.left}
-            </div>
-
-            <div
-                {...makePartProps(
-                    p.parts?.right,
-                    cx('arc-overhang-pane arc-overhang-right', rightOnTop && 'arc-pane-focused'),
-                    {
-                        right: 0,
-                        width: containerWidth > 0 ? geom.rightWidth : '50%',
-                        zIndex: rightOnTop ? 2 : 1,
-                    },
-                )}
-                onPointerDown={() => setFocus('right')}
-            >
-                {p.right}
-            </div>
-
-            <Draggable
-                tabIndex={0}
-                role="separator"
-                aria-orientation="vertical"
-                aria-label={t('Resize panels')}
-                aria-valuemin={activeMin}
-                aria-valuemax={activeMax}
-                aria-valuenow={Math.round(activeCurrent)}
-                xValue={activeHolder}
-                xPerPixel={focused === 'right' ? -1 : 1}
-                onKeyDown={handleDividerKeyDown}
-                {...makePartProps(p.parts?.divider, 'arc-overhang-divider', {
-                    left: containerWidth > 0 ? geom.dividerX - 3 : '50%',
-                    zIndex: 3,
-                })}
-            />
-        </div>
-    );
-
-    function handleDividerKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
-        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') {
-            return;
-        }
-        event.preventDefault();
-        const step = event.shiftKey ? 50 : 20;
-        const delta = event.key === 'ArrowRight' ? step : -step;
-        const sign = focused === 'right' ? -1 : 1;
-        activeHolder.set(activeHolder.get() + delta * sign);
     }
 });

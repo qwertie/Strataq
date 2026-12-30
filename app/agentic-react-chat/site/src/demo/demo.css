@@ -1,0 +1,1222 @@
+/* The live demo's views, controls, widget sets and Easter eggs (the window itself is in site.css) */
+
+.demo {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    container: demo / inline-size;
+}
+
+/* Hydral's own widgets in the window's title bar and its menus, in the demo theme's colors, as
+   ARC's chat.css sets them in an arc-shell */
+.demo-window {
+    --h-text: var(--arc-text);
+    --h-muted: var(--arc-text-muted);
+    --h-line: var(--arc-border-strong);
+    --h-field: var(--arc-surface);
+    --h-accent: var(--arc-accent);
+    --h-accent-text: var(--arc-accent-text);
+    --h-background: var(--arc-bg);
+}
+
+.demo-titlebar-start {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    min-width: 0;
+}
+
+/* ---- Menu bar (Hydral MenuButtons, flattened in each widget set's own way) ---- */
+
+.demo-menubar {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+
+#arc-demo:not(.demo-widgets-retro, .demo-widgets-mui) .demo-menu-btn {
+    padding: 2px 8px;
+    border: none;
+    border-radius: 6px;
+    background: none;
+    box-shadow: none;
+    color: var(--arc-text);
+    font: inherit;
+    font-size: 0.84rem;
+    cursor: pointer;
+}
+
+#arc-demo:not(.demo-widgets-retro, .demo-widgets-mui) .demo-menu-btn:is(:hover, [aria-expanded="true"]) {
+    background: var(--arc-accent-soft);
+    color: var(--arc-accent);
+}
+
+/* MUI: its outlined buttons become text buttons */
+#arc-demo.demo-widgets-mui .demo-menu-btn {
+    min-width: 0;
+    padding: 1px 8px;
+    border-color: transparent;
+}
+
+/* MUI's buttons are at least 64px wide, and its disabled ones have a border, unlike ARC's icon
+   buttons (its other styles come first, so that chat.css overrides them; see mui-widgets.tsx).
+   TODO: consider moving this to chat.css */
+#arc-demo.demo-widgets-mui .arc-icon-btn {
+    min-width: 0;
+}
+
+#arc-demo.demo-widgets-mui .arc-icon-btn:disabled {
+    border-color: transparent;
+}
+
+.demo-menubar .h-arrow {
+    display: none;
+}
+
+.demo-about {
+    max-width: 30em;
+    line-height: 1.55;
+}
+
+/* ---- The window's body and what fills it ---- */
+
+.demo-body > .arc-shell,
+.demo-stage {
+    height: 100%;
+}
+
+.demo-stage > .h-3d-html > .arc-shell {
+    flex: 1 1 auto;
+    min-height: 0;
+}
+
+/* The Native and Terminal sets style ARC with chat-styles.ts instead of this file */
+.demo-widgets-native .demo-body {
+    display: flex;
+    flex-direction: column;
+}
+
+/* Whole rows of text (1.2 * 14px each) */
+#arc-demo.demo-widgets-terminal .demo-body {
+    height: round(down, min(720px, 82vh), 16.8px);
+}
+
+.demo-terminal {
+    height: 100%;
+    overflow: hidden;
+    background: var(--arc-bg);
+}
+
+.demo-hint {
+    min-height: 1.5em;
+    margin: 0;
+    color: var(--site-muted);
+    font-size: 0.9rem;
+    text-align: center;
+}
+
+/* ---- Frames: a phone and a terminal, where the browser's window is in site.css ---- */
+
+.demo-on-phone .demo-window {
+    box-sizing: border-box;
+    align-self: center;
+    width: min(100%, 432px);
+    border: 10px solid #17181d;
+    border-radius: 44px;
+    box-shadow: 0 0 0 2px #4a4c57, var(--site-shadow);
+}
+
+/* The status bar, as wide as the menu and the model's status */
+.demo-on-phone .demo-titlebar {
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding-inline: 18px;
+}
+
+.demo-on-phone :is(.demo-dots, .demo-title),
+.demo-on-terminal .demo-dots {
+    display: none;
+}
+
+.demo-on-terminal .demo-window {
+    border-radius: 0;
+    box-shadow: none;
+}
+
+.demo-on-terminal .demo-titlebar {
+    font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+}
+
+.demo-on-terminal .demo-status {
+    border-radius: 0;
+}
+
+/* The lights of the Christmas theme would cover the terminal's first row */
+#arc-demo.demo-on-terminal .demo-titlebar::after {
+    content: none;
+}
+
+/* The 3D stage's lit backdrop shows through ARC's backgrounds */
+.demo-widgets-3d .arc-shell,
+.demo-widgets-3d .arc-shell :is(.arc-sidebar, .arc-conversation-area, .arc-thread-transcript) {
+    background: transparent;
+}
+
+.demo-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 6px 14px;
+    border: 1px solid var(--arc-border-strong);
+    border-radius: var(--arc-radius-sm);
+    background: var(--arc-surface);
+    box-shadow: none;
+    color: var(--arc-text);
+    font: inherit;
+    font-size: 0.9em;
+    cursor: pointer;
+}
+
+.demo-btn:hover:not(:disabled) {
+    border-color: var(--arc-accent);
+    color: var(--arc-accent);
+}
+
+.demo-btn:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+
+.demo-btn-primary,
+.demo-btn-primary:hover:not(:disabled) {
+    border-color: var(--arc-accent);
+    background: var(--arc-accent);
+    color: var(--arc-accent-text);
+}
+
+.demo-view > .arc-thread-transcript,
+.demo-view .arc-thread-transcript {
+    flex: 1 1 auto;
+    min-height: 0;
+}
+
+/* ---- Wizard ---- */
+
+.demo-wizard {
+    flex-direction: column;
+}
+
+.demo-wizard-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 16px;
+    padding: 12px 20px;
+    border-bottom: 1px solid var(--arc-border);
+    background: var(--arc-surface);
+}
+
+.demo-wizard-title {
+    flex: 1 1 12em;
+    min-width: 0;
+    overflow: hidden;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.demo-wizard-step {
+    color: var(--arc-text-muted);
+    font-size: 0.85em;
+    font-variant-numeric: tabular-nums;
+}
+
+.demo-wizard-dots {
+    display: flex;
+    gap: 6px;
+}
+
+.demo-wizard-dots i {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--arc-border-strong);
+}
+
+.demo-wizard-dots i.is-current {
+    width: 22px;
+    border-radius: 4px;
+    background: var(--arc-accent);
+}
+
+.demo-wizard-nav {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+/* ---- Customer service: a chat card floating over the shop, or a launcher under a marquee ---- */
+
+.demo-service {
+    position: relative;
+}
+
+.demo-service > .fake-co {
+    flex: 1 1 auto;
+}
+
+.demo-service-chat {
+    position: absolute;
+    right: 18px;
+    bottom: 18px;
+    z-index: 5;
+    display: flex;
+    flex-direction: column;
+    width: min(380px, calc(100% - 36px));
+    height: min(560px, calc(100% - 36px));
+    overflow: hidden;
+    border: 1px solid var(--arc-border);
+    border-radius: 22px;
+    background: var(--arc-bg);
+    box-shadow:
+        0 32px 64px -24px rgba(60, 16, 80, 0.55),
+        0 12px 28px -14px rgba(0, 0, 0, 0.35);
+    transform-origin: bottom right;
+    animation: demo-chat-pop 0.28s cubic-bezier(0.2, 0.9, 0.3, 1.15);
+}
+
+@keyframes demo-chat-pop {
+    from {
+        opacity: 0;
+        transform: translateY(16px) scale(0.8);
+    }
+}
+
+.demo-service-chat .arc-thread-transcript {
+    --arc-gutter-width: 12px;
+    --arc-right-gutter-width: 14px;
+}
+
+.demo-talk-banner {
+    position: relative;
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 12px;
+    padding: 16px 16px 16px 20px;
+    overflow: hidden;
+    background: linear-gradient(120deg, #6d28d9, #db2777 55%, #f59e0b);
+    color: #fff;
+}
+
+.demo-talk-banner::after {
+    content: '';
+    position: absolute;
+    inset: -40% -10% auto auto;
+    width: 160px;
+    height: 160px;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.14);
+}
+
+.demo-talk-text {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.demo-talk-banner strong {
+    display: block;
+    font-size: 1.35em;
+    letter-spacing: -0.01em;
+}
+
+.demo-talk-banner small {
+    opacity: 0.85;
+}
+
+.demo-talk-avatar {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 42px;
+    height: 42px;
+    border: 2px solid rgba(255, 255, 255, 0.7);
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.18);
+    font-size: 1.4em;
+}
+
+.demo-talk-close {
+    position: relative;
+    z-index: 1;
+    display: grid;
+    flex: none;
+    place-items: center;
+    padding: 0;
+    width: 34px;
+    height: 34px;
+    border: none;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.18);
+    color: #fff;
+    cursor: pointer;
+}
+
+.demo-talk-close:hover {
+    background: rgba(255, 255, 255, 0.32);
+}
+
+.demo-launcher-area {
+    position: absolute;
+    right: 22px;
+    bottom: 22px;
+    z-index: 5;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    pointer-events: none;
+}
+
+.demo-launcher {
+    display: grid;
+    place-items: center;
+    width: 62px;
+    height: 62px;
+    border: 3px solid rgba(255, 255, 255, 0.85);
+    border-radius: 50%;
+    background: linear-gradient(135deg, #6d28d9, #db2777 60%, #f59e0b);
+    color: #fff;
+    cursor: pointer;
+    pointer-events: auto;
+    animation: demo-launcher-pulse 1.8s ease-out infinite;
+    transition: transform 0.15s ease-out;
+}
+
+.demo-launcher:hover {
+    transform: scale(1.08);
+}
+
+@keyframes demo-launcher-pulse {
+    0% {
+        box-shadow: 0 12px 26px -10px rgba(109, 40, 217, 0.8), 0 0 0 0 rgba(219, 39, 119, 0.55);
+    }
+
+    70%,
+    100% {
+        box-shadow: 0 12px 26px -10px rgba(109, 40, 217, 0.8), 0 0 0 18px rgba(219, 39, 119, 0);
+    }
+}
+
+/* The marquee: red velvet, gold trim and chasing bulbs, slightly askew */
+.demo-marquee {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 5px;
+    margin-right: 58px;
+    padding: 6px 10px;
+    border: 3px solid #d4a017;
+    border-radius: 12px;
+    background: linear-gradient(#8a1238, #420820);
+    box-shadow: 0 12px 26px -10px rgba(0, 0, 0, 0.6), inset 0 0 14px rgba(0, 0, 0, 0.6);
+    transform: rotate(-5deg);
+}
+
+.demo-marquee-text {
+    color: #fff6d5;
+    font: 400 1.4rem/1.1 Impact, 'Arial Black', sans-serif;
+    letter-spacing: 0.08em;
+    /* A dark edge keeps the glow from filling the gaps in and between the letters */
+    text-shadow: 0 0 2px #2a0800, 0 0 3px #2a0800, 0 1px 3px #2a0800, 0 0 14px rgba(255, 138, 0, 0.75);
+    text-transform: uppercase;
+    white-space: nowrap;
+    animation: demo-flicker 2.6s steps(1, end) infinite;
+}
+
+@keyframes demo-flicker {
+    0% { opacity: 1; }
+    92% { opacity: 0.55; }
+    94% { opacity: 1; }
+    96% { opacity: 0.7; }
+}
+
+.demo-marquee-bulbs {
+    display: flex;
+    gap: 7px;
+}
+
+.demo-marquee-arrow {
+    margin-right: 13px;
+    overflow: visible;
+}
+
+/* Bulbs light in turn: those of the marquee in threes, those of the arrow toward its head */
+.demo-bulb {
+    --bulb: #ffd84a;
+    animation: demo-chase 0.6s steps(1, end) infinite;
+    animation-delay: calc(var(--i) * -0.2s);
+}
+
+i.demo-bulb {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--bulb);
+    box-shadow: 0 0 6px 1px var(--bulb);
+}
+
+circle.demo-bulb {
+    fill: var(--bulb);
+    filter: drop-shadow(0 0 3px var(--bulb));
+}
+
+circle.demo-arrow-bulb {
+    animation-name: demo-flow;
+    animation-duration: 0.84s;
+    animation-delay: calc(var(--i) * 0.12s - 0.84s);
+}
+
+@keyframes demo-chase {
+    0% { opacity: 1; }
+    33.3% { opacity: 0.2; }
+}
+
+@keyframes demo-flow {
+    0% { opacity: 1; }
+    28.6% { opacity: 0.2; }
+}
+
+/* At Christmas, the bulbs are red, green, gold and blue, and the marquee is pine */
+.demo-theme-christmas .demo-bulb:nth-child(4n + 1) {
+    --bulb: #ff3b3b;
+}
+
+.demo-theme-christmas .demo-bulb:nth-child(4n + 2) {
+    --bulb: #2ee05a;
+}
+
+.demo-theme-christmas .demo-bulb:nth-child(4n + 3) {
+    --bulb: #ffd23f;
+}
+
+.demo-theme-christmas .demo-bulb:nth-child(4n + 4) {
+    --bulb: #3b9bff;
+}
+
+.demo-theme-christmas .demo-marquee {
+    border-color: #c0262d;
+    background: linear-gradient(#17603a, #0a2e1a);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .demo-bulb,
+    .demo-launcher,
+    .demo-marquee-text,
+    .demo-service-chat {
+        animation: none;
+    }
+}
+
+.demo-simple-prompt {
+    position: sticky;
+    bottom: 12px;
+    display: flex;
+    gap: 8px;
+    margin-top: auto;
+    padding: 8px;
+    border: 1px solid var(--arc-border-strong);
+    border-radius: var(--arc-radius);
+    background: var(--arc-surface);
+    box-shadow: 0 8px 24px -12px rgba(0, 0, 0, 0.3);
+}
+
+.demo-simple-prompt > .h-TextBox {
+    flex: 1;
+    min-width: 0;
+}
+
+.demo-simple-prompt .h-frame {
+    border: none;
+    background: none;
+    box-shadow: none;
+}
+
+.demo-simple-prompt .h-input {
+    color: var(--arc-text);
+    font: inherit;
+}
+
+/* Fake Company Ltd: the shop around the support chat, in its own colors */
+.fake-co {
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    background: #fffaf3;
+    color: #1f1a17;
+    font-family: 'Inter', system-ui, sans-serif;
+}
+
+.fake-co-nav {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 16px 28px;
+}
+
+.fake-co-logo {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+}
+
+.fake-co-logo small {
+    color: #a16207;
+    font-weight: 600;
+}
+
+.fake-co-logo-mark {
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    background: conic-gradient(from 200deg, #f59e0b, #db2777, #6d28d9, #f59e0b);
+    color: #fff;
+    font-size: 0.95rem;
+    transform: rotate(-8deg);
+}
+
+.fake-co-nav nav {
+    display: flex;
+    gap: 18px;
+    color: #6b5d52;
+    font-size: 0.88rem;
+}
+
+.fake-co-hero {
+    padding: 28px 28px 18px;
+    text-align: center;
+}
+
+.fake-co-kicker {
+    margin: 0 0 6px;
+    color: #db2777;
+    font-size: 0.78rem;
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+}
+
+.fake-co-hero h2 {
+    margin: 0 0 10px;
+    font-family: 'Iowan Old Style', Georgia, serif;
+    font-size: clamp(1.7rem, 3.4vw, 2.5rem);
+    letter-spacing: -0.02em;
+    line-height: 1.1;
+}
+
+.fake-co-hero p {
+    max-width: 30em;
+    margin: 0 auto 18px;
+    color: #6b5d52;
+}
+
+.fake-co-cta {
+    display: inline-block;
+    padding: 9px 20px;
+    border-radius: 999px;
+    background: #1f1a17;
+    color: #fffaf3;
+    font-size: 0.9rem;
+    font-weight: 600;
+}
+
+.fake-co-products {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 16px;
+    padding: 18px 28px;
+}
+
+.fake-co-product {
+    padding: 10px 10px 14px;
+    border: 1px solid #efe3d3;
+    border-radius: 16px;
+    background: #fff;
+    box-shadow: 0 14px 30px -22px rgba(80, 40, 10, 0.5);
+}
+
+.fake-co-art {
+    display: grid;
+    place-items: center;
+    height: 130px;
+    border-radius: 11px;
+}
+
+.fake-co-product h3 {
+    margin: 12px 4px 2px;
+    font-size: 1rem;
+}
+
+.fake-co-price {
+    margin: 0 4px 6px;
+    color: #db2777;
+    font-weight: 700;
+}
+
+.fake-co-price s {
+    color: #a8998c;
+    font-weight: 400;
+}
+
+.fake-co-blurb {
+    margin: 0 4px;
+    color: #6b5d52;
+    font-size: 0.85rem;
+}
+
+.fake-co-quote {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    padding: 14px 28px 20px;
+    color: #6b5d52;
+    font-size: 0.88rem;
+}
+
+.fake-co-quote span:first-child {
+    color: #f59e0b;
+    letter-spacing: 0.2em;
+}
+
+.fake-co-quote q {
+    color: #1f1a17;
+    font-family: 'Iowan Old Style', Georgia, serif;
+    font-size: 1.15rem;
+    font-style: italic;
+}
+
+.fake-co-footer {
+    padding: 14px 28px 22px;
+    border-top: 1px solid #efe3d3;
+    color: #a8998c;
+    font-size: 0.78rem;
+    text-align: center;
+}
+
+/* ---- Projects ---- */
+
+.demo-projects {
+    flex-direction: column;
+}
+
+.demo-project-bar {
+    display: flex;
+    flex: none;
+    gap: 6px;
+    padding: 10px 14px;
+    overflow-x: auto;
+    border-bottom: 1px solid var(--arc-border);
+    scrollbar-width: thin;
+    background: var(--arc-surface);
+}
+
+.demo-project,
+.demo-dock-item {
+    text-transform: none; /* MUI's buttons are in capitals */
+}
+
+.demo-project {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 14px;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    background: none;
+    color: var(--arc-text-muted);
+    font: inherit;
+    font-size: 0.9em;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.demo-project i {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--project-color);
+}
+
+.demo-project:hover {
+    color: var(--arc-text);
+}
+
+.demo-project.is-current {
+    border-color: color-mix(in srgb, var(--project-color) 45%, transparent);
+    background: color-mix(in srgb, var(--project-color) 14%, transparent);
+    color: var(--arc-text);
+}
+
+.demo-projects-main {
+    display: flex;
+    flex: 1 1 auto;
+    min-height: 0;
+}
+
+.demo-projects-chat {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-width: 0;
+}
+
+/* The dock: a column of rounded tiles that swell near the pointer (`--mag` and `--shift`, set by
+   the view), by transforms, so that nothing is laid out again as they do */
+.demo-dock {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 6px;
+    width: 250px;
+    padding: 10px 12px;
+    overflow-x: hidden;
+    overflow-y: auto;
+    border-left: 1px solid var(--arc-border);
+    background:
+        linear-gradient(180deg, color-mix(in srgb, var(--project-color) 10%, transparent), transparent 40%),
+        var(--arc-surface-subtle);
+}
+
+.demo-dock-item {
+    --mag: 1;
+    --shift: 0px;
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 10px;
+    width: 72%;
+    height: 44px;
+    padding: 0 8px;
+    border: 1px solid var(--arc-border);
+    border-radius: 12px;
+    background: var(--arc-surface-elevated);
+    box-shadow: 0 4px 14px -8px rgba(0, 0, 0, 0.35);
+    color: var(--arc-text);
+    font: inherit;
+    font-size: 12.5px;
+    text-align: left;
+    cursor: pointer;
+    transform: translateY(var(--shift)) scale(var(--mag));
+    transform-origin: right center;
+    transition: transform 0.12s ease-out;
+}
+
+.demo-dock-item.is-current {
+    border-color: var(--project-color);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--project-color) 35%, transparent);
+}
+
+.demo-dock-icon {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 30%;
+    background: linear-gradient(140deg, var(--project-color), color-mix(in srgb, var(--project-color) 55%, #000));
+    color: #fff;
+    font-size: 0.85em;
+    font-weight: 700;
+}
+
+.demo-dock-new .demo-dock-icon {
+    background: var(--arc-accent);
+    color: var(--arc-accent-text);
+    font-size: 1.3em;
+}
+
+.demo-dock-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    line-height: 1.25;
+}
+
+.demo-dock-title,
+.demo-dock-preview {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.demo-dock-title {
+    font-weight: 600;
+}
+
+.demo-dock-preview {
+    color: var(--arc-text-muted);
+    font-size: 0.85em;
+}
+
+.demo-dock-empty {
+    align-self: stretch;
+    color: var(--arc-text-muted);
+    font-size: 0.85em;
+    text-align: center;
+}
+
+/* ---- Controls under the window: a heading at their left if there's room ---- */
+
+.demo-controls {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px 40px;
+}
+
+.demo-controls-heading {
+    display: none;
+}
+
+.demo-controls-widgets {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+
+.demo-controls-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 4px 10px;
+}
+
+.demo-platforms {
+    gap: 10px 14px;
+}
+
+.demo-platforms .h-label {
+    color: var(--site-muted);
+    font-size: 0.8rem;
+    font-weight: 600;
+    text-align: center;
+}
+
+.demo-controls-dot {
+    color: var(--site-muted);
+    font-size: 1.3rem;
+}
+
+@container demo (min-width: 700px) {
+    .demo-controls-heading {
+        display: block;
+        flex: none;
+        width: min-content; /* One phrase per line */
+        text-align: right;
+    }
+
+    .demo-controls-heading h2 {
+        margin: 0;
+        font-size: clamp(1.8rem, 4vw, 2.6rem);
+        line-height: 1.12;
+    }
+
+    .demo-controls-heading p {
+        margin: 10px 0 0;
+        color: var(--site-muted);
+        font-size: 0.85rem;
+    }
+}
+
+#arc-demo .demo-segments .h-options {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 4px;
+    padding: 4px;
+    border: 1px solid var(--site-border);
+    border-radius: 12px;
+    background: var(--site-bg);
+}
+
+#arc-demo .demo-segments .h-option {
+    padding: 6px 14px;
+    border: none;
+    border-radius: 8px;
+    background: none;
+    box-shadow: none;
+    color: var(--site-muted);
+    font: inherit;
+    font-size: 0.9rem;
+    font-weight: 500;
+    cursor: pointer;
+}
+
+#arc-demo .demo-segments .h-option:hover {
+    color: var(--site-fg);
+}
+
+#arc-demo .demo-segments .h-option:is([data-state~="checked"], [aria-pressed="true"]) {
+    background: linear-gradient(
+        135deg,
+        var(--site-accent),
+        color-mix(in srgb, var(--site-accent) 60%, var(--site-accent-2))
+    );
+    color: var(--site-accent-fg);
+    box-shadow: 0 6px 16px -8px var(--site-accent);
+}
+
+/* ---- Easter eggs ---- */
+
+.demo-egg {
+    display: inline-flex;
+    align-items: center;
+    vertical-align: middle;
+    margin: 0 2px;
+    filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.25));
+    cursor: help;
+}
+
+.demo-egg-heading {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.demo-egg-code {
+    position: relative;
+}
+
+.demo-egg-code > .demo-egg {
+    position: absolute;
+    top: -6px;
+    right: -6px;
+}
+
+/* ---- Widget set "Retro 95": bevels and gray (classes added by widget-sets.tsx) ---- */
+
+#arc-demo .w95-btn {
+    padding: 3px 10px;
+    border: 2px solid;
+    border-color: #fff #404040 #404040 #fff;
+    border-radius: 0;
+    background: #c0c0c0;
+    box-shadow: inset -1px -1px #808080, inset 1px 1px #dfdfdf;
+    color: #000;
+    font-family: Tahoma, 'MS Sans Serif', Geneva, sans-serif;
+    font-size: 12px;
+    font-weight: normal;
+    text-shadow: none;
+}
+
+#arc-demo .w95-btn:active:not(:disabled),
+#arc-demo .w95-btn[aria-pressed="true"],
+#arc-demo .w95-btn[aria-expanded="true"] {
+    border-color: #404040 #fff #fff #404040;
+    box-shadow: inset 1px 1px #808080;
+}
+
+#arc-demo .w95-btn:disabled {
+    color: #808080;
+    text-shadow: 1px 1px #fff;
+}
+
+#arc-demo .w95-btn.arc-icon-btn {
+    padding: 2px 4px;
+}
+
+#arc-demo .w95-btn .arc-icon {
+    color: #000;
+}
+
+#arc-demo .w95-field .h-frame,
+#arc-demo textarea.w95-field,
+#arc-demo .w95-field textarea {
+    border: 2px solid;
+    border-color: #808080 #fff #fff #808080;
+    border-radius: 0;
+    background: #fff;
+    box-shadow: inset 1px 1px #404040;
+    color: #000;
+}
+
+#arc-demo .w95-field .h-input {
+    color: #000;
+    font-family: Tahoma, 'MS Sans Serif', Geneva, sans-serif;
+}
+
+#arc-demo .w95-popup {
+    padding: 2px;
+    border: 2px solid;
+    border-color: #dfdfdf #404040 #404040 #dfdfdf;
+    border-radius: 0;
+    background: #c0c0c0;
+    box-shadow: 2px 2px 0 rgba(0, 0, 0, 0.5);
+    color: #000;
+    font-family: Tahoma, 'MS Sans Serif', Geneva, sans-serif;
+    font-size: 12px;
+}
+
+#arc-demo .w95-popup .h-item:is(:focus, :hover) {
+    border-radius: 0;
+    background: #000080;
+    color: #fff;
+}
+
+#arc-demo .w95-modal {
+    border: 2px solid;
+    border-color: #dfdfdf #404040 #404040 #dfdfdf;
+    border-radius: 0;
+    background: #c0c0c0;
+    color: #000;
+    font-family: Tahoma, 'MS Sans Serif', Geneva, sans-serif;
+}
+
+#arc-demo .w95-check input {
+    accent-color: #000080;
+    border-radius: 0;
+}
+
+#arc-demo .w95-infotip-icon {
+    display: inline-grid;
+    place-items: center;
+    width: 14px;
+    height: 14px;
+    border: 1px solid #000;
+    background: #ffffe1;
+    color: #000;
+    font: bold 10px Tahoma, sans-serif;
+}
+
+/* Its title bar: a gray menu bar with the caption in a navy strip */
+#arc-demo.demo-widgets-retro .demo-titlebar {
+    border-bottom: 2px solid;
+    border-color: #808080;
+    background: #c0c0c0;
+    box-shadow: inset 1px 1px #fff;
+    color: #000;
+    font-family: Tahoma, 'MS Sans Serif', Geneva, sans-serif;
+}
+
+#arc-demo.demo-widgets-retro .demo-dots {
+    display: none;
+}
+
+#arc-demo.demo-widgets-retro .demo-title {
+    padding: 1px 10px;
+    background: linear-gradient(90deg, #000080, #1084d0);
+    color: #fff;
+    font-weight: bold;
+}
+
+#arc-demo.demo-widgets-retro .demo-status {
+    border: 1px solid;
+    border-color: #808080 #fff #fff #808080;
+    border-radius: 0;
+    color: #000;
+}
+
+#arc-demo.demo-widgets-retro .demo-menu-btn {
+    padding: 1px 7px;
+    border-color: transparent;
+    background: none;
+    box-shadow: none;
+}
+
+#arc-demo.demo-widgets-retro .demo-menu-btn:is(:hover, [aria-expanded="true"]) {
+    background: #000080;
+    color: #fff;
+}
+
+/* ---- Theme "Christmas": a string of lights along the bottom of the title bar ---- */
+
+.demo-theme-christmas .demo-titlebar {
+    position: relative;
+}
+
+.demo-theme-christmas .demo-titlebar::after {
+    content: '';
+    position: absolute;
+    right: 0;
+    bottom: -7px;
+    left: 0;
+    z-index: 2;
+    height: 12px;
+    background:
+        radial-gradient(circle at 8px 7px, #ff3b3b 3.5px, transparent 4.5px),
+        radial-gradient(circle at 24px 7px, #2ee05a 3.5px, transparent 4.5px),
+        radial-gradient(circle at 40px 7px, #ffd23f 3.5px, transparent 4.5px),
+        radial-gradient(circle at 56px 7px, #3b9bff 3.5px, transparent 4.5px);
+    background-size: 64px 12px;
+    filter: drop-shadow(0 0 3px rgba(255, 214, 120, 0.9));
+    pointer-events: none;
+    animation: demo-twinkle 1.4s steps(1, end) infinite;
+}
+
+@keyframes demo-twinkle {
+    50% { filter: brightness(0.6) drop-shadow(0 0 1px rgba(255, 214, 120, 0.5)); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .demo-theme-christmas .demo-titlebar::after {
+        animation: none;
+    }
+}
+
+/* ---- Narrow screens ---- */
+
+@media (max-width: 860px) {
+    .demo-titlebar {
+        grid-template-columns: minmax(0, 1fr) auto;
+    }
+
+    .demo-titlebar .demo-title {
+        display: none;
+    }
+}
+
+@media (max-width: 720px) {
+    .fake-co-nav nav {
+        display: none;
+    }
+
+    /* The dock becomes a row above the chat, without magnifying */
+    .demo-projects-main {
+        flex-direction: column;
+    }
+
+    .demo-dock {
+        order: -1;
+        flex-direction: row;
+        width: auto;
+        padding: 8px;
+        overflow-x: auto;
+        overflow-y: hidden;
+        border-bottom: 1px solid var(--arc-border);
+        border-left: none;
+        scrollbar-width: thin;
+    }
+
+    .demo-dock-item {
+        --mag: 1 !important;
+        --shift: 0px !important;
+        width: 150px;
+    }
+
+    .demo-dock-preview {
+        display: none;
+    }
+}
