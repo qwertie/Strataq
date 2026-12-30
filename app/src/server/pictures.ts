@@ -1,8 +1,8 @@
 /**
- *  Reading the pictures of a loaded model's chat requests. Qwen models get each picture's rows from the picture
- *  reader (engine/picture-reader.ts); DeepSeek V4.1's engine reads the pixels itself with its own vision tower, so
- *  the server only decodes and resizes them. Either way the pictures reach the engine in the file that a `RUNI`
- *  request names (docs/contracts/protocol.md), which is deleted after the request.
+ *  Reading the pictures of a loaded model's chat requests. Qwen and Mistral models get each picture's rows from the
+ *  picture reader (engine/picture-reader.ts); DeepSeek V4.1's engine reads the pixels itself with its own vision
+ *  tower, so the server only decodes and resizes them. Either way the pictures reach the engine in the file that
+ *  the `generate` command names (`pictures=`, docs/contracts/protocol.md), which is deleted after the request.
  */
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -11,7 +11,7 @@ import path from 'node:path';
 
 import {
     expandPictureTokens, fitDeepSeekSize, formatDeepSeekPictureFile, getDeepSeekSpanLength, getReaderPicture,
-    getRgbPicture, type DeepSeekPictureShape, type RgbPicture,
+    getRgbPicture, PICTURE_PLACEHOLDERS, type DeepSeekPictureShape, type RgbPicture,
 } from '../chat/pictures.ts';
 import { type Tokenizer } from '../chat/tokenizer.ts';
 import { type PictureSetup } from '../engine/launch.ts';
@@ -32,7 +32,7 @@ export interface PictureInput<P extends { tokens: number } = { tokens: number }>
 export interface PictureRequest {
     /** The prompt's tokens, with each picture's run of tokens. */
     ids: number[];
-    /** The picture file of the `RUNI` request, which the caller deletes after it. */
+    /** The picture file that the `generate` command names, which the caller deletes after the request. */
     file: string;
     /** Request options for the engine, e.g. `img_keys`. */
     keys: Record<string, string>;
@@ -40,16 +40,13 @@ export interface PictureRequest {
 
 /** Starts reading a loaded model's pictures as `setup` says, with the model's tokenizer; a picture reader appends
  *  its log to `logFile`. Throws, saying why, if the model cannot read pictures. */
-export async function startPictures(setup: PictureSetup, tokenizer: Pick<Tokenizer, 'findId' | 'encode'>,
-    logFile: string): Promise<PictureInput> {
+export async function startPictures(setup: PictureSetup, tokenizer: Pick<Tokenizer, 'findId'>, logFile: string)
+    : Promise<PictureInput> {
     if ('off' in setup)
         throw new Error(setup.off);
     if ('readers' in setup) {
-        const [pad, start] = ['<|image_pad|>', '<|vision_start|>'].map(t => tokenizer.findId(t));
-        if (pad === undefined || start === undefined)
-            throw new Error('The tokenizer has no <|image_pad|> or <|vision_start|> token.');
-        return new ReaderPictures(setup.readers, await makeWorkFolder(), logFile,
-            { pad, start, literal: tokenizer.encode('<|image_pad|>') });
+        const tokens = findPictureTokens(tokenizer);
+        return new ReaderPictures(setup.readers, await makeWorkFolder(), logFile, tokens);
     }
     const keys = new Map((await readFile(path.join(setup.pack, 'ds4.txt'), 'utf8')).split(/\r?\n/)
         .map(line => line.split(' ', 2) as [string, string]));
@@ -63,8 +60,28 @@ export async function startPictures(setup: PictureSetup, tokenizer: Pick<Tokeniz
     });
 }
 
-/** Reads a Qwen model's pictures with the picture reader, which starts with the first picture (so that a model
- *  that is sent none has no reader in memory) and then keeps running. */
+/** The tokens that stand for a picture in the prompts of a model that uses the picture reader. */
+interface PictureTokens {
+    /** The placeholder that the chat template writes, which the prompt has once for each of the picture's rows. */
+    pad: number;
+    /** The token after a picture's run, if the chat template leaves it out. */
+    end?: number;
+}
+
+/** Finds Qwen's or Mistral's picture tokens. Mistral's reader puts the embedding of [IMG_BREAK] after each line of a
+ *  picture itself, so the prompt has [IMG] there too. */
+function findPictureTokens(tokenizer: Pick<Tokenizer, 'findId'>): PictureTokens {
+    const [qwen, mistral, end] = [PICTURE_PLACEHOLDERS.qwen!, PICTURE_PLACEHOLDERS.nemochonk!, '[IMG_END]']
+        .map(t => tokenizer.findId(t));
+    if (qwen !== undefined)
+        return { pad: qwen };
+    if (mistral !== undefined && end !== undefined)
+        return { pad: mistral, end };
+    throw new Error('The tokenizer has no picture tokens (<|image_pad|>, or [IMG] and [IMG_END]).');
+}
+
+/** Reads a Qwen or Mistral model's pictures with the picture reader, which starts with the first picture (so that a
+ *  model that is sent none has no reader in memory) and then keeps running. */
 class ReaderPictures implements PictureInput<EncodedPicture> {
     private reader?: Promise<PictureReader>;
     /** True once `stop` was called: a picture still being decoded then does not start the reader. */
@@ -74,9 +91,7 @@ class ReaderPictures implements PictureInput<EncodedPicture> {
         private readonly commands: PictureReaderCommand[],
         private readonly folder: string,
         private readonly logFile: string,
-        /** The ids of `<|image_pad|>`, of `<|vision_start|>` (which comes before a picture's), and of the text
-         *  "<|image_pad|>". */
-        private readonly tokens: { pad: number; start: number; literal: number[] },
+        private readonly tokens: PictureTokens,
     ) {}
 
     async prepare(bytes: Buffer) {
@@ -92,9 +107,9 @@ class ReaderPictures implements PictureInput<EncodedPicture> {
     }
 
     async build(ids: readonly number[], pictures: readonly EncodedPicture[]) {
-        const { pad, start, literal } = this.tokens;
+        const { pad, end } = this.tokens;
         return {
-            ids: expandPictureTokens(ids, pad, pictures.map(p => p.tokens), { after: start, literal }).ids,
+            ids: expandPictureTokens(ids, pad, pictures.map(p => p.tokens), end).ids,
             file: await writeRequestFile(this.folder, '.sve', pictures.map(p => p.record)),
             keys: { img_keys: pictures.map(p => p.key).join(',') },
         };

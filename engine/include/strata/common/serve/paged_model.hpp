@@ -20,6 +20,7 @@
 #include "strata/common/state/conversation_file.hpp"
 #include "strata/common/state/pool_copy.hpp"
 #include "strata/common/state/prompt_checkpoint.hpp"
+#include "strata/common/state/restore_points.hpp"
 
 #include <cstdint>
 #include <deque>
@@ -108,6 +109,11 @@ struct PagedModelFacts {
     /// forget_drafts, propose or switch_drafter
     strata::spec::DraftLimits draft_limits; ///< Defaults for the shared confidence and scheduling rules.
     bool has_drafter = false;
+    /// The planner sizes the drafter's guesses by measured costs (spec-cost's default), and sampled requests may check
+    /// what a lookup found too: a row whose guess the drafter did not draw is judged as a fixed one.
+    bool plans_drafts = false;
+    /// The numbers among the vocabulary's tokens, with which lookups continue series (spec::propose_series).
+    strata::spec::NumberTokens numbers;
     /// what the start needs for a drafter, for the refusal of `drafter on` without one ("--mtp and ...")
     std::string drafter_start;
     /// Names the loaded prediction model for the Memory settings UI.
@@ -138,10 +144,34 @@ struct PagedModelFacts {
     /// the adaptive tier (the old engine's --adapt-every, --adapt-swaps, --adapt-min-gain and --adapt-decay, a factor
     /// per 4 decode steps)
     int adapt_every = 4, adapt_swaps = 0;
+    /// adapt_every for the rounds that run beside propose, which nothing waits for (adapts_beside_guessing); 0: the
+    /// same
+    int adapt_every_beside = 0;
     float adapt_min_gain = 0, adapt_decay = 1;
     uint64_t row_bytes = 0;                 ///< the bytes of one row's hidden state, which a hop carries each way
     /// the ms the CPU takes for one routed expert of a decode step, against which a hop to another card is weighed
     double cpu_expert_ms = 0;
+    /// Its prompt reads too have the experts that a card lends (PagedCard::lent) computed there, so that the RAM's pool
+    /// needs no copies of them.
+    bool lends_for_prompts = false;
+    /// The adaptive tier also swaps the experts that the cards lend (measured for Mistral 5 Nano and Qwen4-35B-A3B).
+    bool adapts_lent_experts = false;
+    /// propose runs while_guessing, in which the adaptive tier then does its round (without pipeline stages, and only
+    /// when it moves none of the drafter's experts).  Such a model's publish_residency changes
+    /// the experts' places for the work queued after it, not for the guess that is being computed.
+    bool adapts_while_guessing = false;
+    /// That round may run on a thread of its own beside propose, which then only starts it: propose and the round share
+    /// no data on the host, and the round leaves the drafter's experts where they are.
+    bool adapts_beside_guessing = false;
+    /// The most restore points inside a read that read_prompt keeps on its way (PromptControl::points); the engine ends
+    /// its reads at the others.
+    int points_while_reading = 0;
+    /// The prompt path borrows memory only for the long runs of a read that no answer waits for (get_prompt_chunk's
+    /// `alone`), so the engine lends it none beside answers.
+    bool borrows_only_alone = false;
+    /// The adaptive tier lets an expert take the place of one of another layer (choose_swaps_across_layers): one
+    /// card runs all layers, and all experts have the same size.
+    bool swaps_across_layers = false;
 };
 
 /// The memory a prompt path borrows from the pools while it reads a prompt (PagedModel::get_prompt_buffers).
@@ -349,12 +379,23 @@ public:
         /// Gets the position the read has reached, estimated within a chunk from the layers the GPU has finished.
         /// Called on one thread at a time, at least twice a second where the model can.
         std::function<void(int64_t)> on_progress;
+        /// The restore points after `from` and before `from + n` that the model keeps as it goes past them, as
+        /// keep_restore_point would, in rising order: at most PagedModelFacts::points_while_reading.
+        /// A read that fails or is given up may have kept none.
+        std::vector<strata::core::MarkAt> points;
     };
+    /// Tells the model that the engine will read `ids` from position `from` on (all but the last token) as soon as it
+    /// has made room for them, so that it may fetch meanwhile what the read needs from the SSD.  The read may not come.
+    virtual void expect_prompt(const std::vector<int64_t>& ids, int64_t from) {
+        (void) ids;
+        (void) from;
+    }
     /// Reads `ids[from, from + n)` into the conversation of `parts`, asking `control` on the way; the drafter reads it
     /// too when `drafting`.  `took` gets the tokens read: fewer than `n` after a yield, when the engine runs other
     /// conversations' decode steps before it reads on; -1 after a failure that left the state past the chunks
     /// on_chunk reported (a stop inside a run), when the engine takes the conversation back to a restore point.
-    /// `ids` is the whole prompt; the engine reads it in spans that end at its restore points.
+    /// `ids` is the whole prompt; the engine reads it in spans that end at its restore points, but for those that the
+    /// model keeps on the way (PromptControl::points).
     virtual bool read_prompt(const PagedParts& parts, const std::vector<int64_t>& ids, int64_t from, int64_t n,
                              bool drafting, const PromptControl& control, int64_t& took, std::string& err) = 0;
     /// Supplies the consumed tokens for each row's conversation, valid until run_rows returns.
@@ -414,6 +455,9 @@ public:
     /// and receives the proposal's confidences.
     virtual int propose(PagedPart& last, int session, int32_t token, int64_t pos, int n, int32_t* out,
                         std::string& err, strata::spec::DraftContext* draft) = 0;
+    /// The engine's work between two steps, for propose to run while the GPU computes its first guess
+    /// (PagedModelFacts::adapts_while_guessing); the engine does it itself before a step without guesses.
+    std::function<void()> while_guessing;
     /// Loads (`on`) or gives back the drafter's weights; false (and `err`) when loading failed.
     virtual bool switch_drafter(bool on, std::string& err) = 0;
     /// Sets which drafts the verify rows of sampled requests keep from the next step on (draft_rule.hpp).

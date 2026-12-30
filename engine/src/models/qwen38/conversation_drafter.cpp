@@ -22,7 +22,8 @@ ConversationDrafter::~ConversationDrafter() {
 bool ConversationDrafter::init(Model& m, int sessions, std::string& err) {
     mtp_ = &m.mtp;
     row_floats_ = (uint64_t) strata::core::residual_floats(m.g);
-    const int max_t = max_rows_ = mtp_->max_t();
+    const int max_t = mtp_->max_t();
+    max_rows_ = strata::kernels::kVerifyMaxT;
     last_.assign((size_t) sessions, Last{});
     const GpuStage* st = m.get_drafter_stage();
     const strata::core::OnDevice on(device_ = mtp_->device());
@@ -93,7 +94,7 @@ int ConversationDrafter::propose(int session, const ConversationPages& pages, st
     Last& l = last_.at((size_t) session);
     if (l.rows == 0)
         return 0;
-    const int rows = l.rows;
+    int rows = l.rows, last = l.kept - 1;
     l.rows = 0;
     if (!select(pages, ss, 0, err))
         return -1;
@@ -101,11 +102,22 @@ int ConversationDrafter::propose(int session, const ConversationPages& pages, st
                               window_R + (size_t) l.row0 * row_floats_;
     if (n == 0)   // its kept rows' cells only: row t pairs with the token picked after it
         return mtp_->prefill(R, l.picks.data(), l.kept, l.pos, err) ? 0 : -1;
+    const int32_t* picks = l.picks.data();
+    int64_t pos = l.pos;
+    if (rows > mtp_->max_t()) {   // (a lookup's window: the drafter reads all kept rows but the last before)
+        if (last > 0 && !mtp_->prefill(R, picks, last, pos, err))
+            return -1;
+        R += (size_t) last * row_floats_;
+        picks += last;
+        pos += last;
+        rows = 1;
+        last = 0;
+    }
     mtp_->set_source_R(R);
     mtp_->set_max_drafts(n);
     mtp_->set_chain_rule(draft ? draft->get_stopping_rule() : std::function<bool(int, float)>{});
     int got = 0;
-    const bool ok = mtp_->draft(rows, l.picks.data(), l.pos, l.kept - 1, drafts_.data(), err, probs_.data(),
+    const bool ok = mtp_->draft(rows, picks, pos, last, drafts_.data(), err, probs_.data(),
                                 0.0f, &got);
     mtp_->set_chain_rule({});
     if (!ok)

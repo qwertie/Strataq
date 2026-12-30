@@ -43,7 +43,7 @@ export function getGreedyKeys(model: LoadedModel): Record<string, string | numbe
 export function getPromptTokens(model: LoadedModel, text: string): number[] {
     const conversation = fromOpenAI({ messages: [{ role: 'user', content: text }],
         chat_template_kwargs: { enable_thinking: false } }, model.family);
-    return model.tokenizer.encode(model.renderPrompt(conversation), true);
+    return model.makePrompt(conversation).tokens;
 }
 
 /** Gets the most tokens an answer to `prompt` may have: as many as fit in the context, up to `most`. */

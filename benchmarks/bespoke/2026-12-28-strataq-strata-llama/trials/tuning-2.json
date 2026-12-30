@@ -1,0 +1,601 @@
+[
+ {
+  "name": "ll-cache-share0.97",
+  "arm": "mistral/llama.cpp",
+  "round": 90,
+  "date": "2026-12-28T19:06:09.360Z",
+  "answers": {
+   "story": {
+    "promptTokens": 37,
+    "reusedTokens": 14,
+    "answerTokens": 384,
+    "firstTokenMs": 721.2323229999965,
+    "lastTokenMs": 12042.708367,
+    "promptSpeed": 31.889863039319316,
+    "answerSpeed": 33.82951114426259,
+    "finish": "length",
+    "start": "I'll respond to user: \"[Round 91, story] Tell the history of the bicycle for a general reader, in several paragraphs.\" I",
+    "hash": "f552f1dd8361",
+    "timings": {
+     "cache_n": 14,
+     "prompt_n": 23,
+     "prompt_ms": 644.349,
+     "prompt_per_token_ms": 28.01517391304348,
+     "prompt_per_second": 35.69494171636799,
+     "predicted_n": 384,
+     "predicted_ms": 11396.306,
+     "predicted_per_token_ms": 29.7553681462141,
+     "predicted_per_second": 33.607381198784935,
+     "draft_n": 587,
+     "draft_n_accepted": 186
+    }
+   },
+   "code": {
+    "promptTokens": 40,
+    "reusedTokens": 14,
+    "answerTokens": 384,
+    "firstTokenMs": 1014.974642000001,
+    "lastTokenMs": 13035.794656999991,
+    "promptSpeed": 25.616403527842987,
+    "answerSpeed": 31.861387120186436,
+    "finish": "length",
+    "start": "I need respond to user: \"[Round 91, code] Write a Python module that parses INI files without the standard library, with",
+    "hash": "5b69d2bd262a",
+    "timings": {
+     "cache_n": 14,
+     "prompt_n": 26,
+     "prompt_ms": 937.316,
+     "prompt_per_token_ms": 36.050615384615384,
+     "prompt_per_second": 27.738777530736698,
+     "predicted_n": 384,
+     "predicted_ms": 12096.303,
+     "predicted_per_token_ms": 31.583036553524803,
+     "predicted_per_second": 31.66256665362963,
+     "draft_n": 529,
+     "draft_n_accepted": 205
+    }
+   },
+   "list": {
+    "promptTokens": 7058,
+    "reusedTokens": 14,
+    "answerTokens": 16,
+    "firstTokenMs": 15417.455069999996,
+    "lastTokenMs": 16421.568532999998,
+    "promptSpeed": 456.8847431705213,
+    "answerSpeed": 14.938550823912195,
+    "finish": "length",
+    "start": "I'll respond to user: huge list words, summarize kinds in five sentences",
+    "hash": "634d7c92d5fe",
+    "timings": {
+     "cache_n": 14,
+     "prompt_n": 7044,
+     "prompt_ms": 15132.305,
+     "prompt_per_token_ms": 2.1482545428733673,
+     "prompt_per_second": 465.49418611374807,
+     "predicted_n": 16,
+     "predicted_ms": 1271.03,
+     "predicted_per_token_ms": 84.73533333333333,
+     "predicted_per_second": 11.801452365404437,
+     "draft_n": 24,
+     "draft_n_accepted": 6
+    }
+   }
+  },
+  "engineSha256": "652c43757ec8e1d13553bc9ec60f88c3476554197be1394b39c2b31eae5e6534",
+  "command": [
+   "WORK/llama/llama-server",
+   "-m",
+   "/var/lib/strataq/models/Mistral-5-Nano-95B-A7B-Unbound-MXFP4_MOE-F32/Mistral-5-Nano-95B-A7B-Unbound-MXFP4_MOE-00001-of-00002.gguf",
+   "--moe-cache-fit",
+   "-c",
+   "32768",
+   "-np",
+   "1",
+   "--cache-ram",
+   "0",
+   "--jinja",
+   "--spec-type",
+   "draft-mtp",
+   "--spec-draft-model",
+   "/var/lib/strataq/models/Mistral-5-Nano-95B-A7B-Unbound-MXFP4_MOE-F32/mtp-Mistral-5-Nano-95B-A7B-Unbound-MXFP4.gguf",
+   "--host",
+   "127.0.0.1",
+   "--port",
+   "8099",
+   "--moe-cache-cpu-share",
+   "0.97"
+  ],
+  "loadSeconds": 20.185676264,
+  "gpuUsedMiB": [
+   10263,
+   17951
+  ],
+  "ramFreeGiB": 39.18086242675781
+ },
+ {
+  "name": "sq-typical-0.7",
+  "arm": "mistral/strataq",
+  "round": 91,
+  "date": "2026-12-28T19:07:35.247Z",
+  "answers": {
+   "story": {
+    "promptTokens": 37,
+    "reusedTokens": 0,
+    "answerTokens": 384,
+    "firstTokenMs": 798.9799129999883,
+    "lastTokenMs": 8389.031302999996,
+    "promptSpeed": 46.30904907367871,
+    "answerSpeed": 50.46079141237536,
+    "finish": "length",
+    "start": "I need to respond to the user: \"[Round 92, story] Tell the history of the bicycle for a general reader, in several parag",
+    "hash": "5757ea7f5550",
+    "timings": {
+     "prompt_n": 37,
+     "prompt_ms": 697.53293,
+     "prompt_per_second": 53.04409069260716,
+     "predicted_n": 384,
+     "predicted_ms": 7676.913909,
+     "predicted_per_second": 50.020099815085736
+    }
+   },
+   "code": {
+    "promptTokens": 40,
+    "reusedTokens": 0,
+    "answerTokens": 384,
+    "firstTokenMs": 938.9316959999851,
+    "lastTokenMs": 7007.587845000002,
+    "promptSpeed": 42.60160794486656,
+    "answerSpeed": 63.11117166575834,
+    "finish": "length",
+    "start": "I need respond to user: \"[Round 92, code] Write a Python module that parses INI files without the standard library, with",
+    "hash": "289c0441e011",
+    "timings": {
+     "prompt_n": 40,
+     "prompt_ms": 675.37151,
+     "prompt_per_second": 59.226661782046456,
+     "predicted_n": 384,
+     "predicted_ms": 6330.830883,
+     "predicted_per_second": 60.65554539312435
+    }
+   },
+   "list": {
+    "promptTokens": 7058,
+    "reusedTokens": 0,
+    "answerTokens": 16,
+    "firstTokenMs": 9065.020977000007,
+    "lastTokenMs": 9259.006318,
+    "promptSpeed": 778.5972054458264,
+    "answerSpeed": 77.32543048188674,
+    "finish": "length",
+    "start": "I need to respond with a summary of the kinds of words in five sentences",
+    "hash": "6e1d07e084da",
+    "timings": {
+     "prompt_n": 7058,
+     "prompt_ms": 8950.696321,
+     "prompt_per_second": 788.5420024183613,
+     "predicted_n": 16,
+     "predicted_ms": 301.440364,
+     "predicted_per_second": 53.07849216901821
+    }
+   }
+  },
+  "engineSha256": "21e8f77f00a5ca03ba0dc538312d573533f587338b8c1eba32638efc7cfda423",
+  "command": [
+   "/nix/store/strataq-0.3.0-rc1/lib/strataq/app/node/node",
+   "--experimental-transform-types",
+   "--disable-warning=ExperimentalWarning",
+   "src/server/main.ts",
+   "--checkout",
+   "..",
+   "--host",
+   "127.0.0.1",
+   "--port",
+   "8099",
+   "--user-data",
+   "WORK/strataq-user-data",
+   "--logs",
+   "WORK/logs",
+   "--load",
+   "mistral"
+  ],
+  "config": {
+   "exe": "/nix/store/strata-nemochonk-373080ea2/strata-nemochonk",
+   "model": "/var/lib/strataq/models/Mistral-5-Nano-95B-A7B-Unbound-MXFP4_MOE-F32/Mistral-5-Nano-95B-A7B-Unbound-MXFP4_MOE-00001-of-00002.gguf",
+   "arch": "nemochonk",
+   "gpu": [
+    0,
+    1
+   ],
+   "lib_dirs": [
+    "/run/opengl-driver/lib"
+   ],
+   "args": [
+    "--max-context",
+    "32768",
+    "--concurrent",
+    "1",
+    "--drafter",
+    "auto",
+    "--save-on-shutdown",
+    "off",
+    "--expert-skip-hack",
+    "0",
+    "--expert-drop-pct-hack",
+    "0",
+    "--disk-skip-hack",
+    "0",
+    "--route-prior-pct",
+    "0",
+    "--draft-rule",
+    "typical",
+    "--ram-mib",
+    "30720",
+    "--vram-reserve-mib",
+    "1024"
+   ]
+  },
+  "loadSeconds": 31.429285787999994,
+  "gpuUsedMiB": [
+   10788,
+   19028
+  ],
+  "ramFreeGiB": 9.029380798339844
+ },
+ {
+  "name": "sq-speculative-0.7",
+  "arm": "mistral/strataq",
+  "round": 92,
+  "date": "2026-12-28T19:09:03.816Z",
+  "answers": {
+   "story": {
+    "promptTokens": 37,
+    "reusedTokens": 0,
+    "answerTokens": 384,
+    "firstTokenMs": 694.561194000009,
+    "lastTokenMs": 9025.055076000019,
+    "promptSpeed": 53.271044106157646,
+    "answerSpeed": 45.97566547975764,
+    "finish": "length",
+    "start": "I'll respond to user: \"[Round 93, story] Tell the history of the bicycle for a general reader, in several paragraphs.\" I",
+    "hash": "7356f2264c7b",
+    "timings": {
+     "prompt_n": 37,
+     "prompt_ms": 596.681872,
+     "prompt_per_second": 62.009592944362154,
+     "predicted_n": 384,
+     "predicted_ms": 8408.168053,
+     "predicted_per_second": 45.66987690772788
+    }
+   },
+   "code": {
+    "promptTokens": 40,
+    "reusedTokens": 0,
+    "answerTokens": 384,
+    "firstTokenMs": 824.9893359999987,
+    "lastTokenMs": 7729.97617400001,
+    "promptSpeed": 48.48547521103965,
+    "answerSpeed": 55.46715858924558,
+    "finish": "length",
+    "start": "I need to respond to User: \"[Round 93, code] Write a Python module that parses INI files without the standard library, w",
+    "hash": "83187b304e5f",
+    "timings": {
+     "prompt_n": 40,
+     "prompt_ms": 627.923748,
+     "prompt_per_second": 63.70200223737994,
+     "predicted_n": 384,
+     "predicted_ms": 7100.84073,
+     "predicted_per_second": 54.07810350930094
+    }
+   },
+   "list": {
+    "promptTokens": 7058,
+    "reusedTokens": 0,
+    "answerTokens": 16,
+    "firstTokenMs": 8023.603876999987,
+    "lastTokenMs": 8371.61054199998,
+    "promptSpeed": 879.6545926490797,
+    "answerSpeed": 43.1026227615505,
+    "finish": "length",
+    "start": "I should respond to user wants summarize kinds of words in list in five sentences",
+    "hash": "a3773e9b95fc",
+    "timings": {
+     "prompt_n": 7058,
+     "prompt_ms": 7908.49949,
+     "prompt_per_second": 892.4575400080098,
+     "predicted_n": 16,
+     "predicted_ms": 457.062969,
+     "predicted_per_second": 35.006117505004
+    }
+   }
+  },
+  "engineSha256": "21e8f77f00a5ca03ba0dc538312d573533f587338b8c1eba32638efc7cfda423",
+  "command": [
+   "/nix/store/strataq-0.3.0-rc1/lib/strataq/app/node/node",
+   "--experimental-transform-types",
+   "--disable-warning=ExperimentalWarning",
+   "src/server/main.ts",
+   "--checkout",
+   "..",
+   "--host",
+   "127.0.0.1",
+   "--port",
+   "8099",
+   "--user-data",
+   "WORK/strataq-user-data",
+   "--logs",
+   "WORK/logs",
+   "--load",
+   "mistral"
+  ],
+  "config": {
+   "exe": "/nix/store/strata-nemochonk-373080ea2/strata-nemochonk",
+   "model": "/var/lib/strataq/models/Mistral-5-Nano-95B-A7B-Unbound-MXFP4_MOE-F32/Mistral-5-Nano-95B-A7B-Unbound-MXFP4_MOE-00001-of-00002.gguf",
+   "arch": "nemochonk",
+   "gpu": [
+    0,
+    1
+   ],
+   "lib_dirs": [
+    "/run/opengl-driver/lib"
+   ],
+   "args": [
+    "--max-context",
+    "32768",
+    "--concurrent",
+    "1",
+    "--drafter",
+    "auto",
+    "--save-on-shutdown",
+    "off",
+    "--expert-skip-hack",
+    "0",
+    "--expert-drop-pct-hack",
+    "0",
+    "--disk-skip-hack",
+    "0",
+    "--route-prior-pct",
+    "0",
+    "--draft-rule",
+    "speculative",
+    "--ram-mib",
+    "30720",
+    "--vram-reserve-mib",
+    "1024"
+   ]
+  },
+  "loadSeconds": 29.571752201999974,
+  "gpuUsedMiB": [
+   10790,
+   19014
+  ],
+  "ramFreeGiB": 8.994491577148438
+ },
+ {
+  "name": "ll-cache-share1",
+  "arm": "mistral/llama.cpp",
+  "round": 93,
+  "date": "2026-12-28T19:10:34.665Z",
+  "answers": {
+   "story": {
+    "promptTokens": 37,
+    "reusedTokens": 14,
+    "answerTokens": 384,
+    "firstTokenMs": 858.850305000029,
+    "lastTokenMs": 15321.324895999976,
+    "promptSpeed": 26.77998699668532,
+    "answerSpeed": 26.48232828967889,
+    "finish": "length",
+    "start": "I'll respond to user: \"[Round 94, story] Tell the history of the bicycle for a general reader, in several paragraphs.\" I",
+    "hash": "8d965bc11e5d",
+    "timings": {
+     "cache_n": 14,
+     "prompt_n": 23,
+     "prompt_ms": 775.593,
+     "prompt_per_token_ms": 33.721434782608696,
+     "prompt_per_second": 29.65472870435912,
+     "predicted_n": 384,
+     "predicted_ms": 14543.313,
+     "predicted_per_token_ms": 37.97209660574413,
+     "predicted_per_second": 26.335127353719198,
+     "draft_n": 579,
+     "draft_n_accepted": 189
+    }
+   },
+   "code": {
+    "promptTokens": 40,
+    "reusedTokens": 14,
+    "answerTokens": 384,
+    "firstTokenMs": 1036.1367390000378,
+    "lastTokenMs": 16752.081186000025,
+    "promptSpeed": 25.09321310727025,
+    "answerSpeed": 24.370154863528473,
+    "finish": "length",
+    "start": "I need respond to user: \"[Round 94, code] Write a Python module that parses INI files without the standard library, with",
+    "hash": "9cfd40da20ca",
+    "timings": {
+     "cache_n": 14,
+     "prompt_n": 26,
+     "prompt_ms": 951.328,
+     "prompt_per_token_ms": 36.58953846153846,
+     "prompt_per_second": 27.330216287127044,
+     "predicted_n": 384,
+     "predicted_ms": 15796.905,
+     "predicted_per_token_ms": 41.24518276762402,
+     "predicted_per_second": 24.245255637101064,
+     "draft_n": 552,
+     "draft_n_accepted": 197
+    }
+   },
+   "list": {
+    "promptTokens": 7058,
+    "reusedTokens": 14,
+    "answerTokens": 16,
+    "firstTokenMs": 16356.25830799999,
+    "lastTokenMs": 17675.380558000004,
+    "promptSpeed": 430.66084353502276,
+    "answerSpeed": 11.37119777943237,
+    "finish": "length",
+    "start": "I'll respond to user: huge list words, summarize kinds in five sentences",
+    "hash": "634d7c92d5fe",
+    "timings": {
+     "cache_n": 14,
+     "prompt_n": 7044,
+     "prompt_ms": 16060.767,
+     "prompt_per_token_ms": 2.280063458262351,
+     "prompt_per_second": 438.5842842997473,
+     "predicted_n": 16,
+     "predicted_ms": 1604.453,
+     "predicted_per_token_ms": 106.96353333333333,
+     "predicted_per_second": 9.348980618316649,
+     "draft_n": 24,
+     "draft_n_accepted": 6
+    }
+   }
+  },
+  "engineSha256": "652c43757ec8e1d13553bc9ec60f88c3476554197be1394b39c2b31eae5e6534",
+  "command": [
+   "WORK/llama/llama-server",
+   "-m",
+   "/var/lib/strataq/models/Mistral-5-Nano-95B-A7B-Unbound-MXFP4_MOE-F32/Mistral-5-Nano-95B-A7B-Unbound-MXFP4_MOE-00001-of-00002.gguf",
+   "--moe-cache-fit",
+   "-c",
+   "32768",
+   "-np",
+   "1",
+   "--cache-ram",
+   "0",
+   "--jinja",
+   "--spec-type",
+   "draft-mtp",
+   "--spec-draft-model",
+   "/var/lib/strataq/models/Mistral-5-Nano-95B-A7B-Unbound-MXFP4_MOE-F32/mtp-Mistral-5-Nano-95B-A7B-Unbound-MXFP4.gguf",
+   "--host",
+   "127.0.0.1",
+   "--port",
+   "8099",
+   "--moe-cache-cpu-share",
+   "1"
+  ],
+  "loadSeconds": 20.614575933999966,
+  "gpuUsedMiB": [
+   10327,
+   17963
+  ],
+  "ramFreeGiB": 39.335853576660156
+ },
+ {
+  "name": "ll-cache-share0.95-t8",
+  "arm": "mistral/llama.cpp",
+  "round": 94,
+  "date": "2026-12-28T19:12:11.610Z",
+  "answers": {
+   "story": {
+    "promptTokens": 37,
+    "reusedTokens": 14,
+    "answerTokens": 384,
+    "firstTokenMs": 888.4644630000112,
+    "lastTokenMs": 11732.535636999994,
+    "promptSpeed": 25.88736067432301,
+    "answerSpeed": 35.31883864044441,
+    "finish": "length",
+    "start": "I'll respond to user: \"[Round 95, story] Tell the history of the bicycle for a general reader, in several paragraphs.\" I",
+    "hash": "96b109741a97",
+    "timings": {
+     "cache_n": 14,
+     "prompt_n": 23,
+     "prompt_ms": 812.92,
+     "prompt_per_token_ms": 35.34434782608695,
+     "prompt_per_second": 28.29306696845938,
+     "predicted_n": 384,
+     "predicted_ms": 10916.752,
+     "predicted_per_token_ms": 28.503268929503918,
+     "predicted_per_second": 35.08369522363428,
+     "draft_n": 598,
+     "draft_n_accepted": 183
+    }
+   },
+   "code": {
+    "promptTokens": 40,
+    "reusedTokens": 14,
+    "answerTokens": 384,
+    "firstTokenMs": 1206.6130010000197,
+    "lastTokenMs": 12637.417423000035,
+    "promptSpeed": 21.547919654811988,
+    "answerSpeed": 33.50595337480085,
+    "finish": "length",
+    "start": "I need respond to user: \"[Round 95, code] Write a Python module that parses INI files without the standard library, with",
+    "hash": "811726602a37",
+    "timings": {
+     "cache_n": 14,
+     "prompt_n": 26,
+     "prompt_ms": 1110.789,
+     "prompt_per_token_ms": 42.72265384615385,
+     "prompt_per_second": 23.40678562715331,
+     "predicted_n": 384,
+     "predicted_ms": 11524.698,
+     "predicted_per_token_ms": 30.090595300261096,
+     "predicted_per_second": 33.23297495517887,
+     "draft_n": 567,
+     "draft_n_accepted": 192
+    }
+   },
+   "list": {
+    "promptTokens": 7058,
+    "reusedTokens": 14,
+    "answerTokens": 16,
+    "firstTokenMs": 15357.19088900002,
+    "lastTokenMs": 16109.696557999996,
+    "promptSpeed": 458.67763518166885,
+    "answerSpeed": 19.93340464787976,
+    "finish": "length",
+    "start": "I'll respond to user: huge list words, summarize kinds in five sentences",
+    "hash": "634d7c92d5fe",
+    "timings": {
+     "cache_n": 14,
+     "prompt_n": 7044,
+     "prompt_ms": 15131.922,
+     "prompt_per_token_ms": 2.148200170357751,
+     "prompt_per_second": 465.5059681116516,
+     "predicted_n": 16,
+     "predicted_ms": 965.451,
+     "predicted_per_token_ms": 64.3634,
+     "predicted_per_second": 15.536780219814366,
+     "draft_n": 24,
+     "draft_n_accepted": 6
+    }
+   }
+  },
+  "engineSha256": "652c43757ec8e1d13553bc9ec60f88c3476554197be1394b39c2b31eae5e6534",
+  "command": [
+   "WORK/llama/llama-server",
+   "-m",
+   "/var/lib/strataq/models/Mistral-5-Nano-95B-A7B-Unbound-MXFP4_MOE-F32/Mistral-5-Nano-95B-A7B-Unbound-MXFP4_MOE-00001-of-00002.gguf",
+   "--moe-cache-fit",
+   "-c",
+   "32768",
+   "-np",
+   "1",
+   "--cache-ram",
+   "0",
+   "--jinja",
+   "--spec-type",
+   "draft-mtp",
+   "--spec-draft-model",
+   "/var/lib/strataq/models/Mistral-5-Nano-95B-A7B-Unbound-MXFP4_MOE-F32/mtp-Mistral-5-Nano-95B-A7B-Unbound-MXFP4.gguf",
+   "--host",
+   "127.0.0.1",
+   "--port",
+   "8099",
+   "--moe-cache-cpu-share",
+   "0.95",
+   "-t",
+   "8"
+  ],
+  "loadSeconds": 16.646624057999986,
+  "gpuUsedMiB": [
+   10327,
+   17963
+  ],
+  "ramFreeGiB": 39.65650177001953
+ }
+]

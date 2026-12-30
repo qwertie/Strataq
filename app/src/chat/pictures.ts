@@ -1,12 +1,15 @@
 /**
  *  Pictures in chat requests: reading one that a client sends, checking its format by its first bytes, decoding it
- *  (with sharp, i.e. libvips) where the model's picture path needs pixels, and making room for it in the prompt.
+ *  (with sharp, i.e. libvips) where the model's picture path needs pixels, and its place in the prompt.
  *  The server uses these; the page does not (sharp is a native module).
  */
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
+
+import { type ModelFamily } from '../base/model-configs.ts';
+import { type Conversation } from './messages.ts';
 
 /** A picture format Strataq reads. Others (SVG, HEIC, JPEG 2000, ...) are refused before any decoder sees them, so
  *  that the flaws of a rarely used decoder cannot be reached from a request. */
@@ -37,6 +40,10 @@ export const MAX_PICTURE_BYTES = 32 << 20;
 /** Most pixels a picture that sharp decodes may have, so that a small file cannot fill the memory; the DeepSeek
  *  engine's limit. Pictures that reach the picture reader as they are get only its decoder's limits. */
 const MAX_PICTURE_PIXELS = 64 << 20;
+
+/** Stands for a quoted placeholder while a prompt is rendered: two code points that Unicode keeps out of texts, in an
+ *  order that a file which lists such code points does not have. */
+const QUOTE_MARK = '\uFDD1\uFDD0';
 
 /** Seconds to wait for the server of a picture URL. */
 const DOWNLOAD_TIMEOUT_S = 60;
@@ -107,24 +114,43 @@ export async function getRgbPicture(bytes: Buffer, getSize: (width: number, heig
     });
 }
 
+/** The text that a family's chat template writes in place of a picture, which its tokenizer reads as one token. A
+ *  family that reads no pictures has none. */
+export const PICTURE_PLACEHOLDERS: Readonly<Partial<Record<ModelFamily, string>>> = {
+    qwen: '<|image_pad|>', deepseek41: '<｜deepseek_image｜>', nemochonk: '[IMG]',
+};
+
+/** Gets the prompt that `render` makes of a conversation, and its tokens. Where the conversation quotes `placeholder`
+ *  (its family's in PICTURE_PLACEHOLDERS), the prompt gets tokens that spell it out, so that the placeholder's own
+ *  token always stands for a picture. */
+export function encodePrompt(conversation: Conversation, placeholder: string | undefined,
+    render: (conversation: Conversation) => string, encode: (text: string, parseSpecial?: boolean) => number[])
+    : { text: string; tokens: number[] } {
+    if (!placeholder) {
+        const text = render(conversation);
+        return { text, tokens: encode(text, true) };
+    }
+    const parts = render(replaceInTexts(conversation, placeholder, QUOTE_MARK) as Conversation).split(QUOTE_MARK);
+    return { text: parts.join(placeholder),
+        tokens: parts.flatMap((part, i) => [...i > 0 ? encode(placeholder) : [], ...encode(part, true)]) };
+}
+
 /** Gets the prompt's tokens with each picture's placeholder token `pad` repeated to fill the positions the picture
- *  takes (`counts`, in prompt order), and where each picture's run starts. With `marker`, only a `pad` right after
- *  `marker.after` is a placeholder (Qwen's templates write `<|vision_start|><|image_pad|>`), and any other `pad`
- *  becomes the tokens of its text (`marker.literal`), since it came from a message that quotes it. Throws a
+ *  takes (`counts`, in prompt order), and where each picture's run starts. `end` follows each run, if given. Throws a
  *  RangeError if the prompt does not hold one placeholder for each picture. */
-export function expandPictureTokens(ids: readonly number[], pad: number, counts: readonly number[],
-    marker?: { after: number; literal: readonly number[] }): { ids: number[]; starts: number[] } {
+export function expandPictureTokens(ids: readonly number[], pad: number, counts: readonly number[], end?: number)
+    : { ids: number[]; starts: number[] } {
     const out: number[] = [], starts: number[] = [];
-    ids.forEach((id, i) => {
+    ids.forEach(id => {
         if (id !== pad) {
             out.push(id);
-        } else if (marker && ids[i - 1] !== marker.after) {
-            out.push(...marker.literal);
         } else {
             if (starts.length === counts.length)
                 throw new RangeError('The prompt and its pictures do not match.');
             starts.push(out.length);
             out.push(...new Array<number>(counts[starts.length - 1]).fill(pad));
+            if (end !== undefined)
+                out.push(end);
         }
     });
     if (starts.length !== counts.length)
@@ -172,6 +198,16 @@ export function formatDeepSeekPictureFile(pictures: readonly (RgbPicture & { sta
         fields.writeInt32LE(p.height, 12);
         return [fields, p.rgb];
     })]);
+}
+
+/** Gets a copy of `value` with `from` replaced in every text in it, also in the names of fields. */
+function replaceInTexts(value: unknown, from: string, to: string): unknown {
+    if (typeof value === 'string')
+        return value.replaceAll(from, to);
+    if (Array.isArray(value))
+        return value.map(v => replaceInTexts(v, from, to));
+    return value && typeof value === 'object' ? Object.fromEntries(Object.entries(value)
+        .map(([name, v]) => [name.replaceAll(from, to), replaceInTexts(v, from, to)])) : value;
 }
 
 /** Gets a picture's format; throws a RangeError for one Strataq does not read. */

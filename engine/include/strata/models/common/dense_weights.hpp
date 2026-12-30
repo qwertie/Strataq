@@ -56,7 +56,7 @@ protected:
     std::string find_layer_of(const std::string& name) const;
     /// Finds a tensor of shape `shape` (its first dimension varies fastest).
     const Tensor& find(const std::string& name, const std::vector<int64_t>& shape) const;
-    /// Gives the F32 tensor `name` a place, which `fill` writes to `at`; so `at` must stay where it is.
+    /// Gives the F32 or BF16 tensor `name` a place as F32, which `fill` writes to `at`; so `at` must stay where it is.
     void place_floats(const float*& at, const std::string& name, const std::vector<int64_t>& shape);
     /// Gives the matrices `names` (each with its rows), of `n_in` columns, places one after the other as one matrix
     /// of the rows of all of them.  BF16 weights become Q8_0 unless `keeps_bf16_`.
@@ -78,7 +78,7 @@ private:
     struct Copy {
         const uint8_t* from;
         uint64_t bytes, to;
-        bool converts;   ///< from BF16 to Q8_0
+        enum { AsIs, Widened, Quantized } how;   ///< as the file has them, or BF16 weights as F32 or as Q8_0
     };
     struct Pointer {
         const void** at;

@@ -30,6 +30,16 @@ void gpu_stream_destroy(void* stream);
 /// Tells, without waiting, whether the work queued on `stream` has ended: 1 it has, 0 not yet, -1 the runtime reports
 /// a failure.
 int gpu_stream_query(void* stream);
+/// Creates an event, which marks a point in a stream's work, on the current device; nullptr when the runtime refuses.
+void* gpu_event_create();
+void gpu_event_destroy(void* event);
+/// Marks the end of the work queued on `stream` so far.
+bool gpu_event_record(void* event, void* stream);
+/// Makes later work on `stream` wait for the point `event` marks, also one in another GPU's stream; nothing when it
+/// marks none yet.  The host does not wait.
+bool gpu_stream_wait_event(void* stream, void* event);
+/// Waits on the host for the point `event` marks.
+bool gpu_event_synchronize(void* event);
 /// Copies `bytes` between any two memories; false when the runtime refuses it. Pageable host sources may be staged
 /// before the device receives the bytes; synchronize the null stream before consuming them on another stream.
 bool gpu_copy(void* dst, const void* src, size_t bytes);
@@ -40,6 +50,8 @@ void* gpu_host_alloc_mapped(size_t bytes, void** device_view);
 void gpu_host_free(void* p);
 /// Selects GPU number `device` for the calling thread's later calls; false when the runtime refuses.
 bool gpu_set_device(int device);
+/// Gets the GPU number the calling thread's calls use.
+int gpu_get_device();
 
 /// Tells whether a GPU runtime error's text (cudaGetErrorString's, or a message that quotes it) says the device context
 /// is gone: after an illegal memory access, a launch failure or a hardware exception every later call of the process

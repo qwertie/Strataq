@@ -4,10 +4,13 @@
 // output quotes its input (edits, refactors, repeated code) the continuation is usually exact, and a verify pass
 // accepts many tokens at once. It needs no model and costs microseconds.
 //
-// Index: every trigram of the history (prompt + accepted output) maps to its WAYS most recent end positions in a
-// fixed-size open-addressing table, so memory is bounded (~20 bytes per history token) and appends are O(1).
+// Index: every trigram of the history (prompt + accepted output) maps to its WAYS most recent end positions in an
+// open-addressing table, which doubles as the history grows (64 to 128 bytes per token) up to the nominal capacity.
 // A proposal checks those candidates, extends each match backwards up to `max_match`, and takes the longest
 // (most recent on ties). Matches shorter than `min_match` propose nothing.
+// While the output goes on like the last proposal's source, the next proposal reads on there without a search (the idea
+// is Basalt-Ampere's, MIT): the source of a common trigram may have left the index, and another repeat may go on
+// differently.
 #pragma once
 
 #include <cstddef>
@@ -47,13 +50,19 @@ private:
         uint8_t n = 0;
     };
     Slot* find_slot(uint64_t key, bool insert);
+    /// Notes that the trigram that ends at `end` occurred there.
+    void index(size_t end);
+    /// Gets how many tokens before `next` equal the history's last ones, up to max_match.
+    int count_match(size_t next) const;
     uint64_t key_at(size_t end) const;
 
     int min_match_, max_match_;
     std::vector<int32_t> hist_;
     std::vector<Slot> table_;
     size_t mask_ = 0;
+    size_t most_slots_ = 1, used_slots_ = 0;
     int last_match_ = 0;
+    size_t source_ = 0;               ///< where the last proposal's source goes on; 0: none, or the output left it
 };
 
 }  // namespace strata::spec

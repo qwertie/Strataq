@@ -8,15 +8,20 @@
 namespace strata::kernels {
 namespace {
 
-constexpr int kThreads = 256, kMaxExperts = 1024;
+constexpr int kThreads = 256, kMaxExperts = 1024, kBlockExperts = 32;
 
 /// What the entries of an expert come after: those of lower experts.
 struct Before {
-    int entries = 0, groups = 0, tiles = 0;
+    int entries, groups, tiles;
     __device__ void add(int expert_entries) {
         entries += expert_entries;
         groups += expert_entries > 0;
         tiles += (expert_entries + ExpertTile::kEntries - 1) / ExpertTile::kEntries;
+    }
+    __device__ void add(const Before& b) {
+        entries += b.entries;
+        groups += b.groups;
+        tiles += b.tiles;
     }
 };
 
@@ -25,6 +30,7 @@ __global__ void __launch_bounds__(kThreads)
 group_experts_kernel(const int32_t* __restrict__ ids, int n, int k, const unsigned long long* __restrict__ addresses,
                      int n_expert, ExpertGroups out) {
     __shared__ int count[kMaxExperts], next[kMaxExperts];   // each expert's entries, and its next free place
+    __shared__ Before blocks[kMaxExperts / kBlockExperts];   // the sums of each kBlockExperts experts
     const int thread = threadIdx.x;
     for (int x = thread; x < n_expert; x += kThreads)
         count[x] = 0;
@@ -33,9 +39,18 @@ group_experts_kernel(const int32_t* __restrict__ ids, int n, int k, const unsign
         if (addresses[ids[e]])
             atomicAdd(&count[ids[e]], 1);
     __syncthreads();
+    if (const int first = thread * kBlockExperts; first < n_expert) {
+        Before sum{};
+        for (int x = first; x < min(first + kBlockExperts, n_expert); ++x)
+            sum.add(count[x]);
+        blocks[thread] = sum;
+    }
+    __syncthreads();
     for (int x = thread; x < n_expert; x += kThreads) {
-        Before before;
-        for (int lower = 0; lower < x; ++lower)
+        Before before{};
+        for (int block = 0; block < x / kBlockExperts; ++block)
+            before.add(blocks[block]);
+        for (int lower = x / kBlockExperts * kBlockExperts; lower < x; ++lower)
             before.add(count[lower]);
         next[x] = before.entries;
         if (count[x] > 0) {

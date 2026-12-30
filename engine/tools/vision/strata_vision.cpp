@@ -1,8 +1,8 @@
 // tools/vision/strata_vision.cpp - the image half of Strata's multimodal path.
 //
-// Turns an image into the embeddings the text model reads in place of its <|image_pad|> tokens, with llama.cpp's
-// mtmd library and the model's mmproj file (vision encoder + projector).  The engine does the rest: it places the
-// rows at the image's pad tokens and gives them their 2-D M-RoPE positions (see --serve GENI in generate.cpp).
+// Turns an image into the embeddings the text model reads in place of its image tokens (Qwen's <|image_pad|>, Mistral's
+// [IMG]), with llama.cpp's mtmd library and the model's mmproj file (vision encoder + projector).  The engine does the
+// rest: it places the rows at the image's tokens and gives Qwen's their 2-D M-RoPE positions (prompt_images.hpp).
 //
 //   strata-vision --mmproj <mmproj.gguf> --model <text model .gguf, first split> [--gpu] [--threads N]
 //                 [--max-tokens N] [--min-tokens N] [--flash-attn on|off|auto]
@@ -12,7 +12,9 @@
 //   ENC <image path> <output path>   ->  "OK <n_tokens> <nx> <ny> <ms>"  or  "ERR <message>"
 //   QUIT
 // The output file is  int32 {0x31455653 'SVE1', n_tokens, nx, ny, n_embd}  then float32 [n_tokens][n_embd],
-// row i at grid position (x = i % nx, y = i / nx).  The text model is opened vocab-only (no weights).
+// row i at grid position (x = i % nx, y = i / nx).  For a text model without 2-D positions the rows are one sequence
+// (nx = n_tokens, ny = 1), Mistral's with the embedding of [IMG_BREAK] after each line of the picture but the last.
+// The text model is opened vocab-only (no weights).
 #include "ggml-backend.h"
 #include "ggml-cpu.h"
 #include "gguf.h"
@@ -283,10 +285,13 @@ int main(int argc, char** argv) {
             const int n = (int) mtmd_input_chunk_get_n_tokens(ichunk);
             // the grid from the decoder positions (nx/ny getters are deprecated): x and y of the last token
             const mtmd_decoder_pos last = mtmd_image_tokens_get_decoder_pos(it, 0, (size_t) n - 1);
-            const int nx = (int) last.x + 1, ny = (int) last.y + 1;
+            const bool has_grid = mtmd_decode_use_mrope(ctx);
+            const int nx = has_grid ? (int) last.x + 1 : n, ny = has_grid ? (int) last.y + 1 : 1;
             if (nx * ny != n) err = "the image grid is not rectangular (" + std::to_string(n) + " tokens)";
             // never silently produce many times the budget (I7, #3690): over the limit (a rounding margin of an eighth) the picture is refused
-            if (err.empty() && max_tokens > 0 && n > max_tokens + max_tokens / 8)
+            // (mtmd's limit leaves out Mistral's break after each line, and a line has at least one other token)
+            const int most = has_grid ? max_tokens + max_tokens / 8 : 2 * max_tokens;
+            if (err.empty() && max_tokens > 0 && n > most)
                 err = "the picture became " + std::to_string(n) + " image tokens, over the limit of " + std::to_string(max_tokens) +
                       " (vision.max_tokens); send a smaller picture or raise the limit";
             const float* embd = mtmd_get_output_embd(ctx);

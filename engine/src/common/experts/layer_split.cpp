@@ -8,11 +8,13 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <numeric>
 
 namespace strata::core {
 
 namespace {
 std::vector<int64_t> find_prompt_stages(const SplitProblem& p);
+std::vector<int64_t> get_cuts_filling_cards(const SplitProblem& p);
 }
 
 SplitPlan plan_layer_split(const SplitProblem& p, const char* log_prefix) {
@@ -242,10 +244,19 @@ SplitPlan plan_layer_split(const SplitProblem& p, const char* log_prefix) {
         best_mass = 0;
         best_held = 0;
     };
-    search();
+    if (p.fills_cards_in_order) {
+        check_run = true;
+        at = get_cuts_filling_cards(p);
+        consider();
+        check_run = false;
+    }
+    const bool is_filled = !best.empty();
+    if (!is_filled)
+        search();
     // ---- #1616: a card with one or two layers holds a handful of experts, and the prompt chunk of every card is
     // clamped to what the smallest pool can lend: look again among placements with at least kMinStageLayers per card.
-    const bool tiny = !best.empty() && rules::restriction_possible(L, ns) && rules::has_tiny_stage(best, L);
+    const bool tiny = !is_filled && !best.empty() && rules::restriction_possible(L, ns) &&
+                      rules::has_tiny_stage(best, L);
     check_run = true;
     if (tiny) {
         const std::vector<int64_t> first = best;
@@ -309,7 +320,7 @@ SplitPlan plan_layer_split(const SplitProblem& p, const char* log_prefix) {
                              (long long) rules::kMinStageLayers, format_cuts(best).c_str(), best_ms, first_ms);
             }
         }
-    } else if (p.can_run) {
+    } else if (p.can_run && !is_filled) {
         reset_best();
         search();
     }
@@ -399,6 +410,7 @@ SplitProblem make_paged_split_problem(const LayerSizes& sizes, const std::vector
     for (size_t k = 0; k < pool_bytes.size(); ++k)
         p.cards.push_back({layer_ms[k], miss_scale[k], link_gbps[k]});
     p.prompt_price = sizes.prompt;
+    p.fills_cards_in_order = sizes.fills_cards_in_order;
     p.expert_bytes = [expert = sizes.expert](int64_t layer) { return (int64_t) expert[(size_t) layer]; };
     p.room = [sizes, pool_bytes, conversations, tokens](int card, int64_t lb, int64_t le) {
         return (int64_t) pool_bytes[(size_t) card] - (int64_t) sizes.get_range_bytes(lb, le, conversations, tokens);
@@ -408,6 +420,32 @@ SplitProblem make_paged_split_problem(const LayerSizes& sizes, const std::vector
 
 namespace {
 
+/// Gets the bytes of the profiled experts of layers [0, l), for each l up to the number of layers.
+std::vector<int64_t> get_expert_bytes_before(const SplitProblem& p) {
+    std::vector<int64_t> before((size_t) p.n_layers + 1, 0);
+    for (const int32_t l : p.ranked_layers)
+        before[(size_t) l + 1] += p.expert_bytes(l);
+    std::partial_sum(before.begin(), before.end(), before.begin());
+    return before;
+}
+
+/// Gets the cuts of SplitProblem::fills_cards_in_order.  A card that cannot hold every expert of any layers that it can
+/// run gets one layer.
+std::vector<int64_t> get_cuts_filling_cards(const SplitProblem& p) {
+    const std::vector<int64_t> before = get_expert_bytes_before(p);
+    const int64_t later = (int64_t) p.cards.size() - 1;   // cards after this one, which need a layer each
+    std::vector<int64_t> cuts;
+    for (int64_t i = 0, lb = 0; i < later; ++i) {
+        int64_t end = lb + 1;
+        for (int64_t le = lb + 1; le <= p.n_layers - (later - i); ++le)
+            if (before[(size_t) le] - before[(size_t) lb] <= p.room((int) i, lb, le) &&
+                (!p.can_run || p.can_run(lb, le)))
+                end = le;
+        cuts.push_back(lb = end);
+    }
+    return cuts;
+}
+
 /// Gets each card's layers in the stages that read a prompt chunk fastest (split_rules::get_prompt_chunk_ms) among
 /// those of at least kMinStageLayers layers that their cards can run (SplitProblem::can_run); empty when there are
 /// none.  A chunk goes through the cards in turn, so its time is the sum of the stages' times.  Used by
@@ -415,11 +453,7 @@ namespace {
 std::vector<int64_t> find_prompt_stages(const SplitProblem& p) {
     namespace rules = strata::program::split_rules;
     const int64_t L = p.n_layers, ns = (int64_t) p.cards.size(), least = rules::kMinStageLayers;
-    std::vector<int64_t> before((size_t) L + 1, 0);   // the bytes of the profiled experts of layers [0, l)
-    for (const int32_t l : p.ranked_layers)
-        before[(size_t) l + 1] += p.expert_bytes(l);
-    for (int64_t l = 0; l < L; ++l)
-        before[(size_t) l + 1] += before[(size_t) l];
+    const std::vector<int64_t> before = get_expert_bytes_before(p);
     const auto get_stage_ms = [&](int64_t i, int64_t lb, int64_t le) {
         if (p.can_run && !p.can_run(lb, le))
             return HUGE_VAL;

@@ -66,10 +66,11 @@ If a change moves or renames CMake source paths and leaves stale Ninja state in 
 
 ### The picture reader
 
-Qwen models read pictures through `strata-vision` (llama.cpp's mtmd library and the model's mmproj file), a separate
-CMake project in `engine/tools/vision`. `Build-engine` builds it after the engines (`Build-engine strata-vision`
-builds only it): it downloads llama.cpp's source at the shared pin into `engine/third_party/llama.cpp` with curl and tar,
-builds the readers in revision-specific `engine/build/vision-*` folders and copies them beside the engines.
+Qwen and Mistral models read pictures through `strata-vision` (llama.cpp's mtmd library and the model's mmproj file), a
+separate CMake project in `engine/tools/vision`. `Build-engine` builds it after the engines
+(`Build-engine strata-vision` builds only it): it downloads llama.cpp's source at the shared pin into
+`engine/third_party/llama.cpp` with curl and tar, builds the readers in revision-specific `engine/build/vision-*`
+folders and copies them beside the engines.
 By hand, the top of its `CMakeLists.txt` gives the commands (`-DLLAMA_DIR=` names the llama.cpp checkout).
 With `-DSTRATA_VISION_HIP=ON` it is the AMD GPU reader, `strata-vision-hip`; with `-DSTRATA_VISION_CUDA=ON`,
 `strata-vision` reads on an NVIDIA card; otherwise it reads on the CPU. The app looks for it beside the engine
@@ -138,9 +139,11 @@ start log names what it set.
 
 `STRATA_HC_Q8` makes strata-qwen4 read the hyper-connection down and up projections as 8-bit (Q8_0) weights instead of
 bf16: the file's own Q8_0 bytes, or a copy made when a bf16 pack loads. Unset or `auto`, it is on for Strix Halo
-(gfx1151) and RDNA4 (gfx12) cards, and off on every other card, NVIDIA included; `STRATA_GFX12_DEFAULTS=0` keeps it off
-on gfx12. `1` turns it on, any other value off. The answers are not the same: a greedy answer can take another token at
-a near tie. Upstream measured decode about 9% faster on Strix Halo, and on an RTX A4000 (IQ3_XXS, five texts of 1,000
+(gfx1151) and RDNA4 (gfx12) cards; `STRATA_GFX12_DEFAULTS=0` keeps it off on gfx12. On NVIDIA cards it is on for a file
+that stores these weights as Q8_0. That was measured with Qwen4-35B-A3B on an RTX 3080 only
+([sm_86.md](gpu/sm_86.md)), not on other cards or with Qwen3.8 files. `1` turns it on, any other value off. The answers
+are not the same: a greedy answer can take another token at a near tie. Upstream measured decode about 9% faster on
+Strix Halo, and on an RTX A4000 (IQ3_XXS, five texts of 1,000
 tokens) the same top token as bf16 at 95.4% of positions, KL 0.025.
 
 #### Qwen-3.8-Flash-Next: Community AMD changes

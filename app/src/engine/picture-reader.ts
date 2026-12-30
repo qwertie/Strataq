@@ -20,7 +20,7 @@ export interface PictureReaderCommand {
 export interface EncodedPicture {
     /** A hash of the picture's bytes (16 hex digits), by which the engine's conversation cache knows the picture. */
     key: string;
-    /** Prompt positions (`<|image_pad|>` tokens) the picture takes: one for each of its rows. */
+    /** Prompt positions (`<|image_pad|>` or `[IMG]` tokens) the picture takes: one for each of its rows. */
     tokens: number;
     /** The reader's record of the rows (int32 'SVE1', rows, nx, ny, width, then the float rows), which a request's
      *  picture file holds one after another. */
@@ -39,7 +39,7 @@ const LOG_TAIL_LINES = 12;
 
 /**
  *  The picture reader `strata-vision` (engine/tools/vision: llama.cpp's mtmd library and the model's mmproj file),
- *  which turns a picture into the rows the Qwen engines read in place of its `<|image_pad|>` tokens. It is a
+ *  which turns a picture into the rows that Qwen's and Mistral's engines read in place of its image tokens. It is a
  *  separate program that keeps running: it prints `READY <width>`, then answers each `ENC <picture> <output>` line
  *  with `OK <rows> <nx> <ny> <ms>` (or `ERR <reason>`) once it has written the output file, and ends at `QUIT`.
  *  One picture is read at a time; the rows of recent pictures are kept in the work folder.

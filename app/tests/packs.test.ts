@@ -284,6 +284,11 @@ describe('model configurations', () => {
         expect(await findMistralDrafterFile(model)).toBeUndefined();
         await writeFile(path.join(folder, 'mtp-Z.gguf'), makeGguf(header(8), layer));
         expect(await findMistralDrafterFile(model)).toBe(path.join(folder, 'mtp-Z.gguf'));
+        expect(await findAddon(model, 'nemochonk', 'drafter')).toBe(path.join(folder, 'mtp-Z.gguf'));
+        expect(await findAddon(model, 'nemochonk', 'pictures')).toBeUndefined();
+        await writeFile(path.join(folder, 'mmproj-BF16.gguf'), makeGguf([['general.architecture', 'clip'],
+            ['clip.has_vision_encoder', true], ['clip.vision.projection_dim', 32]], []));
+        expect(await findAddon(model, 'nemochonk', 'pictures')).toBe(path.join(folder, 'mmproj-BF16.gguf'));
     });
 
     it("find a Qwen3.8 drafter beside the model by its header, whatever its name", async () => {
@@ -535,15 +540,25 @@ describe('buildQwen38Pack (a made-up model)', () => {
         // ISTA-DASLab's Coder, whose files are named like the original's, has a ranking of its own
         const coderFile = await writeModel(await mkdtemp(path.join(scratch, 'q38-')), GGML.F32, sizes(48, 256));
         expect((await preparePack(coderFile, () => {})).expertProfile).toMatch(/data[\\/]expert-profile-coder\.bin$/);
-        const otherFile = await writeModel(await mkdtemp(path.join(scratch, 'q38-')), GGML.F32, sizes(40, 256));
+        const qwen4File = await writeModel(await mkdtemp(path.join(scratch, 'q4-')), GGML.F32, sizes(40, 256));
+        expect((await preparePack(qwen4File, () => {})).expertProfile).toMatch(/data[\\/]expert-profile-qwen4\.bin$/);
+        // (not for Qwen3.6-35B-A3B, which has as many layers and experts)
+        const qwen36File = path.join(await mkdtemp(path.join(scratch, 'q36-')), 'q36.gguf');
+        await writeFile(qwen36File, makeGguf([['general.architecture', 'qwen35moe'], ['qwen35moe.block_count', 40],
+            ['qwen35moe.expert_count', 256], ['tokenizer.ggml.model', 'gpt2'], ['tokenizer.ggml.pre', 'qwen35'],
+            ['tokenizer.ggml.tokens', ['a', 'b']], ['tokenizer.ggml.merges', []]],
+        [f32Tensor('blk.0.ffn_gate_inp.weight', [32, 2], i => i),
+            ...['gate', 'up', 'down'].map(role => q8Tensor(`blk.0.ffn_${role}_exps.weight`, [32, 2, 2], 0))]));
+        expect((await preparePack(qwen36File, () => {})).expertProfile).toBeUndefined();
+        const otherFile = await writeModel(await mkdtemp(path.join(scratch, 'q38-')), GGML.F32, sizes(40, 128));
         const other = await preparePack(otherFile, () => {});
         expect(other.expertProfile).toBeUndefined();
 
         // the ranking the engine learned in the pack comes first, if it is for the model's counts
-        await writeFile(path.join(flashNext.pack, 'expert-profile.bin'), makeProfileHeader(40, 256));
+        await writeFile(path.join(flashNext.pack, 'expert-profile.bin'), makeProfileHeader(40, 128));
         expect((await preparePack(flashNextFile, () => {})).expertProfile).toMatch(/data[\\/]expert-profile\.bin$/);
         const learned = path.join(other.pack, 'expert-profile.bin');
-        const invalid = makeProfileHeader(40, 256);
+        const invalid = makeProfileHeader(40, 128);
         invalid.write('oops');
         await writeFile(learned, invalid);
         expect((await preparePack(otherFile, () => {})).expertProfile).toBeUndefined();
@@ -551,19 +566,19 @@ describe('buildQwen38Pack (a made-up model)', () => {
         invalid.writeUInt32LE(2, 4);
         await writeFile(learned, invalid);
         expect((await preparePack(otherFile, () => {})).expertProfile).toBeUndefined();
-        await writeFile(learned, makeProfileHeader(40, 256));
+        await writeFile(learned, makeProfileHeader(40, 128));
         expect((await preparePack(otherFile, () => {})).expertProfile).toBe(learned);
         // and survives the pack being made again
         await appendFile(path.join(path.dirname(otherFile), 'm-00002-of-00002.gguf'), Buffer.alloc(32));
         const steps: string[] = [];
         expect((await preparePack(otherFile, line => steps.push(line))).expertProfile).toBe(learned);
         expect(steps.some(line => line.startsWith('Preparing'))).toBe(true);
-        expect(await readFile(learned)).toEqual(makeProfileHeader(40, 256));
+        expect(await readFile(learned)).toEqual(makeProfileHeader(40, 128));
         // even if the process that made it ended after moving the old pack aside (no process can have this number)
         await rename(other.pack, `${other.pack}.old-4294967295`);
         await appendFile(path.join(path.dirname(otherFile), 'm-00002-of-00002.gguf'), Buffer.alloc(32));
         await preparePack(otherFile, () => {});
-        expect(await readFile(learned)).toEqual(makeProfileHeader(40, 256));
+        expect(await readFile(learned)).toEqual(makeProfileHeader(40, 128));
         expect(await readdir(path.dirname(other.pack))).toEqual([path.basename(other.pack)]);
         // A learned profile can grow independently of the generated pack files.
         await appendFile(learned, Buffer.alloc(32));

@@ -5,6 +5,7 @@
 #include "strata/models/qwen38/session.hpp"
 
 #include <string>
+#include <vector>
 
 namespace strata::core {
 
@@ -29,6 +30,15 @@ bool describe_conversation(const ModelGeometry& g, uint64_t kv_cell_bytes, State
 /// history, then per QSA layer the indexer's tail, dead key and block position), to `out`.  Synchronizes the device.
 bool conversation_unpaged_save(const SessionState& session, const ModelGeometry& g, std::vector<uint8_t>& out,
                                std::string& error);
+/// A copy of the state that reading a token changes in place, after `at` tokens.
+struct RunningStateCopy {
+    int64_t at = -1;
+    std::vector<uint8_t> unpaged;   ///< what conversation_unpaged_save copies
+    std::vector<uint8_t> gdn;       ///< the session's GDN rows
+};
+/// Sizes `copy` for `session`'s state, for a prompt read that fills it in as it goes past `copy.at`.
+bool resize_running_copy(const SessionState& session, const ModelGeometry& g, RunningStateCopy& copy,
+                         std::string& error);
 /// Puts what conversation_unpaged_save copied back into `session`, whose conversation holds the tokens `ids`.
 bool conversation_unpaged_restore(const std::vector<uint8_t>& saved, SessionState& session, const ModelGeometry& g,
                                   const std::vector<int32_t>& ids, std::string& error);

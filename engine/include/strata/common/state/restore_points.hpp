@@ -5,11 +5,11 @@
 // on its own (DeepSeek: the end of its last prompt, the position before it, the anchor; Qwen3.8: its checkpoint
 // chain), the server may ask for more on a request line (marks=<pos>,..., tail=<pos> and shared=<pos>): the start of
 // the last user message, a point near the prompt's tail, the end of a start that other conversations share (a system
-// prompt and its tools).  The read stops at each to keep it, so a prompt that differs from the conversation after one
-// of them - its last message edited, a new question after the same document, a history rendered again - goes back
-// there instead of further.  From Project Maya's ds4_marks.hpp (upstream src/dsv41/ds4_marks.hpp); strata-dsv41's
-// serve loop and the paged engine (src/common/serve/paged_engine.cpp) plan with it.  No GPU dependencies
-// (restore_points_test.cpp).
+// prompt and its tools).  The read stops at each to keep it, or the model copies it on the way, so a prompt that
+// differs from the conversation after one of them - its last message edited, a new question after the same document, a
+// history rendered again - goes back there instead of further.  From Project Maya's ds4_marks.hpp (upstream
+// src/dsv41/ds4_marks.hpp); strata-dsv41's serve loop and the paged engine (src/common/serve/paged_engine.cpp) plan
+// with it.  No GPU dependencies (restore_points_test.cpp).
 #pragma once
 
 #include "strata/base/settings.hpp"

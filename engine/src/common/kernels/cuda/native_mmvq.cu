@@ -39,6 +39,7 @@
 #include "q8_1_il.cuh"
 #endif
 #include "strata/common/kernels/pdl.hpp"
+#include "native_q8_0_mma.hpp"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -2122,13 +2123,19 @@ void q8_0_pair_launch(const Q80Block* w1, const Q80Block* w2, const Q81Block* x,
 bool native_mmvq_pair(int ggml_type, const void* w1, const void* w2, const void* x_q8_1, float* y1, float* y2,
                       int n_in, int n_out, int ncols, void* stream) {
     using F = SmallTraits<Q80Block, 8>;
-    // only where both calls would run native_mmvq_multi_kernel<F, ncols, WARPS, 1> (exact layout, not packed)
+    // only where both calls would run the exact layout, not packed
     if (ggml_type != 8 || (!g_multi_exact && ncols > 1) || ncols < 1 || ncols > 8 || n_out <= 0 || n_in <= 0 ||
         n_in % 32 != 0 || n_in / F::DIV < F::BPI || !w1 || !w2 || !x_q8_1 || !y1 || !y2 || !stream)
         return false;
     const auto& reg = q8_packed_registry();
     if (reg.count(w1) || reg.count(w2))
         return false;
+    if (detail::is_q8_0_mma_wanted(w1, n_in, 2 * n_out, ncols) &&
+        detail::is_q8_0_mma_wanted(w2, n_in, 2 * n_out, ncols)) {
+        detail::launch_q8_0_mma(w1, x_q8_1, y1, n_in, n_out, ncols, stream, w2, y2);
+        launch_check();
+        return true;
+    }
     const auto* a = static_cast<const Q80Block*>(w1);
     const auto* b = static_cast<const Q80Block*>(w2);
     const auto* x = static_cast<const Q81Block*>(x_q8_1);
@@ -2140,10 +2147,24 @@ bool native_mmvq_pair(int ggml_type, const void* w1, const void* w2, const void*
     return true;
 }
 
+/// Launches the tensor-core kernel (native_q8_0_mma.hpp) where it is wanted, which takes up to 16 columns in any build.
+/// Returns false, having launched nothing, for a call that the other kernels should do (or refuse).
+static bool try_q8_0_mma(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols,
+                         void* stream) {
+    if (!g_multi_exact || n_out <= 0 || !weights || !x_q8_1 || !y || !stream ||
+        !detail::is_q8_0_mma_wanted(weights, n_in, n_out, ncols))
+        return false;
+    detail::launch_q8_0_mma(weights, x_q8_1, y, n_in, n_out, ncols, stream);
+    launch_check();
+    return true;
+}
+
 void native_q8_0_mmvq(const void* weights, const void* x_q8_1, float* y,
                        int n_in, int n_out, int ncols, void* stream) {
     if (q8_packed_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream))
         return;   // STRATA_Q8_PACKED=1 tensors
+    if (try_q8_0_mma(weights, x_q8_1, y, n_in, n_out, ncols, stream))
+        return;
     dispatch_mmvq<SmallTraits<Q80Block, 8>>(weights, x_q8_1, y, n_in, n_out, ncols, stream);
 }
 
@@ -2202,6 +2223,10 @@ void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* 
     // multi-column pass is bitwise the single-column result (bench/micro/native_mmvq_multi.cpp), so the split changes no
     // arithmetic.  Column j starts at activation block j * (n_in / Q8K) and writes y + j * n_out.  (Never reached by a
     // window of up to 16 rows in a wide build, nor of up to 8 in a narrow one: a guard for a caller that asks for more.)
+    // The exception is a Q8_0 product that the tensor-core kernel takes whole.
+    if (ncols > MAX_NCOLS && ggml_type == 8 && !q8_packed_registry().count(weights) &&
+        try_q8_0_mma(weights, x_q8_1, y, n_in, n_out, ncols, stream))
+        return;
     if (ncols > MAX_NCOLS) {
         const std::size_t col_blocks = std::size_t(n_in / Q8K);
         for (int j = 0; j < ncols; j += MAX_NCOLS) {

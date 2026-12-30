@@ -36,11 +36,6 @@ __device__ __forceinline__ float warp_max(float v) {
     for (int o = 16; o > 0; o >>= 1) v = fmaxf(v, __shfl_xor_sync(0xffffffffu, v, o));
     return v;
 }
-__device__ __forceinline__ uint16_t bf(float f) {
-    uint32_t u = __float_as_uint(f);
-    u += 0x7fffu + ((u >> 16) & 1u);
-    return (uint16_t) (u >> 16);
-}
 // The BF16 GEMMs' second operand (STRATA_PREFILL_BF16X2): what the BF16 image `hi` left out of f, itself in BF16.
 // W.hi + W.lo carries ~16 mantissa bits of the activation - the decode path's FP32 x to within ~1e-5.
 __device__ __forceinline__ uint16_t bf_lo(float f, uint16_t hi) { return bf(f - __uint_as_float((uint32_t) hi << 16)); }
@@ -650,7 +645,13 @@ __global__ void __launch_bounds__(512) gr_upmix_kernel(const uint16_t* __restric
 constexpr int UC_BM = 128, UC_BD = 32;   // tokens, columns a stream
 #if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 800   // cp.async, bf16 mma: the kernel is empty before sm_80
 constexpr int UC_KC = 32, UC_LD = UC_KC + 8;   // k a slice, a staged row
-__device__ __forceinline__ void uc_pf_l2(const float* p) { asm volatile("prefetch.global.L2 [%0];" ::"l"(p)); }
+__device__ __forceinline__ void uc_pf_l2(const void* p) { asm volatile("prefetch.global.L2 [%0];" ::"l"(p)); }
+// two adjacent residual values, FP32 or BF16
+__device__ __forceinline__ float2 uc_two(const float* p) { return *reinterpret_cast<const float2*>(p); }
+__device__ __forceinline__ float2 uc_two(const uint16_t* p) {
+    const uint32_t u = *reinterpret_cast<const uint32_t*>(p);
+    return make_float2(__uint_as_float(u << 16), __uint_as_float(u & 0xffff0000u));
+}
 __device__ __forceinline__ void uc_cp16(void* s, const void* g) {
     asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"((unsigned) __cvta_generic_to_shared(s)), "l"(g));
 }
@@ -666,10 +667,10 @@ __device__ __forceinline__ void uc_mma(float (&d)[4], const unsigned (&a)[4], un
                  : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
 }
 #endif
-template <class Shape>
+template <class Shape, class Residual>
 __global__ void __launch_bounds__(256, 2) gr_upmix_cuda_kernel(const uint16_t* __restrict__ lo16,
                                                               const uint16_t* __restrict__ wu,
-                                                              const float* __restrict__ R, const float* __restrict__ rs,
+                                                              const Residual* __restrict__ R, const float* __restrict__ rs,
                                                               const float* __restrict__ w, float* __restrict__ mixed,
                                                               uint16_t* __restrict__ mixed16,
                                                               uint16_t* __restrict__ mixed_h,
@@ -750,7 +751,7 @@ __global__ void __launch_bounds__(256, 2) gr_upmix_cuda_kernel(const uint16_t* _
                 float sm[2] = {0.0f, 0.0f};
 #pragma unroll
                 for (int c = 0; c < HC; ++c) {
-                    const float2 r2 = *reinterpret_cast<const float2*>(R + t * D + c * N + d);
+                    const float2 r2 = uc_two(R + t * D + c * N + d);
                     const float2 w2 = *reinterpret_cast<const float2*>(w + c * N + d);
                     const float rsc = rs[t * HC + c];
                     const float x0 = r2.x * rsc * w2.x, x1 = r2.y * rsc * w2.y;   // gr_mix_r_kernel's order
@@ -759,7 +760,8 @@ __global__ void __launch_bounds__(256, 2) gr_upmix_cuda_kernel(const uint16_t* _
                 }
                 sm[0] /= (float) HC;
                 sm[1] /= (float) HC;
-                *reinterpret_cast<float2*>(mixed + t * N + d) = make_float2(sm[0], sm[1]);
+                if (mixed)
+                    *reinterpret_cast<float2*>(mixed + t * N + d) = make_float2(sm[0], sm[1]);
                 if (mixed16)
                     *reinterpret_cast<uint32_t*>(mixed16 + t * N + d) =
                         (uint32_t) act16(sm[0]) | ((uint32_t) act16(sm[1]) << 16);
@@ -828,10 +830,30 @@ void gr_mix_r(const float* R, const float* rs, const float* w_norm, const float*
         check("gr_mix_r");
     });
 }
-bool gr_upmix(const uint16_t* lo16, const uint16_t* w_up, const float* R, const float* rs, const float* w_norm,
+bool runs_here_as_measured(int asked) {
+#if defined(__HIPCC__)
+    (void) asked;
+    return false;
+#else
+    int device = 0, major = 0, minor = 0;
+    if (asked == 0 || cudaGetDevice(&device) != cudaSuccess ||
+        cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device) != cudaSuccess ||
+        cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, device) != cudaSuccess)
+        return false;
+    major = strata::cc_major_of(major);
+    // (Qwen3.6-35B-A3B runs on the same compiled shape, without hyper-connections)
+    const core::ModelGeometry& g = core::get_kernel_geometry();
+    return asked == 1 ? major >= 8 : major == 8 && strata::cc_minor_of(minor) == 6 && g.ssm_v_heads == 32 &&
+                                         g.has_hyper_connections();
+#endif
+}
+template <class Residual>
+bool gr_upmix(const uint16_t* lo16, const uint16_t* w_up, const Residual* R, const float* rs, const float* w_norm,
               float* mixed, uint16_t* mixed16, uint16_t* mixed_h, int64_t T, void* stream) {
     return core::with_kernel_shape([&]<class Shape, int N = Shape::g.n_embd>() {
 #if defined(__HIPCC__)
+        if constexpr (sizeof(Residual) != 4) return false;   // (no kernel over BF16 rows)
+        else {
         static const bool gfx11 = [] {
             int dev = 0;
             cudaDeviceProp p;
@@ -843,6 +865,7 @@ bool gr_upmix(const uint16_t* lo16, const uint16_t* w_up, const float* R, const 
             lo16, w_up, R, rs, w_norm, mixed, mixed16, mixed_h, T);
         check("gr_upmix");
         return true;
+        }
 #else
         static int ok_dev[64] = {};   // per device: 0 not asked yet, 1 sm_80+, 2 no
         int dev = 0;
@@ -854,14 +877,18 @@ bool gr_upmix(const uint16_t* lo16, const uint16_t* w_up, const float* R, const 
             cudaGetLastError();
         }
         if (ok_dev[dev] != 1) return false;
-        gr_upmix_cuda_kernel<Shape><<<dim3(N / UC_BD, (unsigned) ((T + UC_BM - 1) / UC_BM)), 256, 0,
-                                      (cudaStream_t) stream>>>(
+        gr_upmix_cuda_kernel<Shape, Residual><<<dim3(N / UC_BD, (unsigned) ((T + UC_BM - 1) / UC_BM)), 256, 0,
+                                                (cudaStream_t) stream>>>(
             lo16, w_up, R, rs, w_norm, mixed, mixed16, mixed_h, T);
         check("gr_upmix");
         return true;
 #endif
     });
 }
+template bool gr_upmix<float>(const uint16_t*, const uint16_t*, const float*, const float*, const float*, float*,
+                              uint16_t*, uint16_t*, int64_t, void*);
+template bool gr_upmix<uint16_t>(const uint16_t*, const uint16_t*, const uint16_t*, const float*, const float*, float*,
+                                 uint16_t*, uint16_t*, int64_t, void*);
 void gr_write_norm_rs(float* R, const float* bo, const float* inj, int64_t inj_ld, const float* w_norm_next, float eps,
                       float* rs, uint16_t* xn16, int64_t T, void* stream, uint16_t* xn16_lo, int64_t ldx, bool f16img) {
     core::with_kernel_shape([&]<class Shape, int HC = Shape::g.hc, int D = Shape::g.n_embd * HC>() {

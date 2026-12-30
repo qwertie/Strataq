@@ -120,6 +120,12 @@ int main() {
     check(strata::kernels::pick_verified_token(spec, three.ids.data(), three.p.data(), 3, 10, 0.7, q, rounded,
                                                true) == 30,
           "empty residual keeps the DeepSeek sampler fallback");
+    for (const auto& [text, keeps] : {std::pair{"exact", true}, {"speculative", true}, {"typical", false},
+                                      {"lower-temperature", false}, {"top-90", false}}) {
+        DraftRule rule;
+        check(strata::kernels::parse_draft_rule(text, rule) && strata::kernels::keeps_distribution(rule) == keeps,
+              std::string(text) + (keeps ? " keeps" : " changes") + " what answers are drawn from");
+    }
     if (failures == 0)
         std::puts("draft_rule_test: passed");
     return failures == 0 ? 0 : 1;

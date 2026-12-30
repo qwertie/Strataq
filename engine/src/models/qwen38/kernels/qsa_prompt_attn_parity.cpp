@@ -229,15 +229,23 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps, bool dense = false) {
     };
     float* d_im = nullptr;
     ck(cudaMalloc(&d_im, nq * NH * HD * 4), "malloc");
+    void* d_tiles = nullptr;   // the scratch, which lets them run
+    const uint64_t tiles_bytes = NH == 8 * NKV ? (uint64_t) nq * 4096 + 65536 : 0;
+    if (tiles_bytes > 0)
+        ck(cudaMalloc(&d_tiles, tiles_bytes), "malloc");
     auto imma_run = [&]() {
         k::qsa_prompt_attn_set_imma(1);
-        const bool ok = k::qsa_prompt_attn_batch(d_q, pl, d_ids, d_steps, cap, s, d_im, nq, nullptr);
+        const bool ok = k::qsa_prompt_attn_batch(d_q, pl, d_ids, d_steps, cap, s, d_im, nq, nullptr, d_tiles,
+                                                 tiles_bytes);
         k::qsa_prompt_attn_set_imma(0);
         if (!ok) { std::fprintf(stderr, "qsa_prompt_attn_batch refused the pools (imma)\n"); std::exit(2); }
     };
     old_run();
     new_run();
-    const bool imma = fmt == 1 && !dense;   // the INT8-MMA kernel takes selections only
+    // eight query heads per KV head: the kernels that share the cells of eight queries stand in for the INT8-MMA one,
+    // and for FP16 K/V's
+    const bool shares_cells = (fmt == 1 || fmt == 0) && !dense && NH == 8 * NKV;
+    const bool imma = shares_cells || (fmt == 1 && !dense);   // the INT8-MMA kernel takes selections only
     if (imma) imma_run();
     ck(cudaDeviceSynchronize(), "run");
     std::vector<float> o((size_t) (nq * NH * HD)), nw(o.size()), im(imma ? o.size() : 0);
@@ -342,7 +350,10 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps, bool dense = false) {
         float ms_im = 0, ms_v2 = 0;
         for (int round = 0; round < 2; ++round) {   // alternating, v2 then imma, twice; the second round counts
             cudaEventRecord(e0);
-            for (int r = 0; r < reps; ++r) new_run();
+            for (int r = 0; r < reps; ++r) {
+                k::qsa_prompt_attn_set_imma(shares_cells);   // (against the kernel it stands in for)
+                new_run();
+            }
             cudaEventRecord(e1);
             ck(cudaEventSynchronize(e1), "time");
             cudaEventElapsedTime(&ms_v2, e0, e1);
@@ -352,13 +363,19 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps, bool dense = false) {
             ck(cudaEventSynchronize(e1), "time");
             cudaEventElapsedTime(&ms_im, e0, e1);
         }
-        ok_im = err_im <= std::max(4.0 * err_old, 1e-6 * ref_scale) && d_iv <= 1e-4 * scale;
-        std::printf("%s int8 IMMA ctx %lld, %lld queries: vs FP64 %.3g (v2 %.3g, FP32 %.3g); IMMA vs v2 %.3g (%.2g of scale); "
-                    "v2 %.3f -> IMMA %.3f ms per chunk (%.2fx)\n", ok_im ? "PASS" : "FAIL", (long long) ctx, (long long) nq,
+        // (the shared cells' V and probabilities are FP16)
+        const double tol = shares_cells ? 1e-3 : 1e-6, tol_v2 = shares_cells ? 1e-3 : 1e-4;
+        ok_im = std::all_of(im.begin(), im.end(), [](float x) { return std::isfinite(x); }) &&
+                err_im <= std::max(4.0 * err_old, tol * ref_scale) && d_iv <= tol_v2 * scale;
+        std::printf("%s %s %s ctx %lld, %lld queries: vs FP64 %.3g (v2 %.3g, FP32 %.3g); IMMA vs v2 %.3g (%.2g of "
+                    "scale); "
+                    "v2 %.3f -> IMMA %.3f ms per chunk (%.2fx)\n", ok_im ? "PASS" : "FAIL", fmt == 0 ? "fp16" : "int8",
+                    shares_cells ? "shared cells" : "IMMA", (long long) ctx, (long long) nq,
                     err_im, err_new, err_old, d_iv, d_iv / scale, ms_v2 / reps, ms_im / reps, ms_v2 / ms_im);
     }
     k::qsa_prompt_attn_set_imma(-1);
     cudaFree(d_im);
+    cudaFree(d_tiles);
     // the dense kernel rounds q, K, V and p to FP16 (2^-11): a few of those of the output scale
     const double tol = dense ? 2e-3 : 1e-6, tol_diff = dense ? 2e-3 : 1e-4;
     const bool ok1 = err_new <= std::max(4.0 * err_old, tol * ref_scale) && ok_im;
@@ -425,6 +442,19 @@ int main(int argc, char** argv) {
 #endif
     fails += run(1, 1500, std::min<int64_t>(nq, 1500), reps);   // short context: the selection is every cell
     fails += run(1, 2100, std::min<int64_t>(nq, 256), reps);    // the identity-to-sparse edge
+#if !defined(__HIP_PLATFORM_AMD__)
+    {   // Qwen4-35B-A3B's shape: eight queries share the cells they read (qsa_prompt_union.cuh)
+        strata::core::set_kernel_shape(1, strata::core::kCompiledGeometries[1]);
+        for (const int fmt : {1, 0})
+            for (const int64_t n : {ctx, (int64_t) 1500, (int64_t) 2100, (int64_t) 5})
+                fails += run(fmt, n, std::min(nq, n), reps);
+        // random selections, which hardly overlap: most tiles' unions are too wide
+        strata::settings().set("QA_SAME", "3");
+        for (const int fmt : {1, 0})
+            fails += run(fmt, ctx, std::min<int64_t>(nq, 64), reps);
+        strata::core::set_kernel_shape(0, strata::core::kCompiledGeometries[0]);
+    }
+#endif
 #if defined(__HIP_PLATFORM_AMD__)
     for (int fmt = 0; fmt < 4; ++fmt) {
         fails += run_dense(fmt, ctx / 2, nq / 2, 1);

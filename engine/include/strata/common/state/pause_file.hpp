@@ -44,6 +44,30 @@ public:
     PauseStream() : unique_ptr(nullptr, &std::fclose) {}
 };
 
+/// Writes a pause file in two steps, so that the second can run beside other work: only the first reads the pages.
+/// The result is write_pause_file's.
+class PauseFileWriter {
+public:
+    PauseFileWriter() = default;
+    PauseFileWriter(PauseFileWriter&&) = default;
+    PauseFileWriter& operator=(PauseFileWriter&&) = delete;
+    /// Removes what was written unless `finish` completed the file.
+    ~PauseFileWriter();
+    /// Writes `sections` where they belong behind `head`.  False (and `err`) on failure.
+    bool start(const std::string& path, const PauseHeader& head, const std::vector<PauseSection>& sections,
+               std::string& err);
+    /// Gets the bytes that the whole file will have (after `start`).
+    uint64_t bytes() const { return bytes_; }
+    /// Writes `head`, the one `start` was given, bound to `identity`, flushes the file to the drive and gives it its
+    /// name.  May run on another thread than `start`.
+    bool finish(const SessionFileIdentity& identity, const PauseHeader& head, std::string& err);
+
+private:
+    std::string path_, temporary_;
+    PauseStream file_;
+    uint64_t bytes_ = 0;
+};
+
 /// Writes the pause file `path`: `head`, bound to `identity`, then each of `sections`.  It is written beside `path`
 /// under another name, flushed to the drive and renamed over it, so a failure preserves an existing destination.
 /// Returns false with `err` on failure.

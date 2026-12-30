@@ -80,6 +80,17 @@ __device__ __forceinline__ void mma16816(float* c, const uint32_t* a, const uint
 #endif
 }
 
+__device__ __forceinline__ void imma16832(int* c, const uint32_t* a, const uint32_t* b) {
+#if !STRATA_PA_SM80
+    __trap();
+#else
+    asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, "
+                 "{%0,%1,%2,%3};\n"
+                 : "+r"(c[0]), "+r"(c[1]), "+r"(c[2]), "+r"(c[3])
+                 : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b[0]), "r"(b[1]));
+#endif
+}
+
 // Two int8 codes (low byte first) as an exact half2: 1024 + (c + 128) built in the mantissa, minus 1152.
 __device__ __forceinline__ uint32_t i8x2_to_h2(uint32_t x) {
     uint32_t y = ((x & 0xffu) | ((x & 0xff00u) << 8)) ^ 0x00800080u;
@@ -93,6 +104,15 @@ __device__ __forceinline__ uint32_t pack_h2(float lo_k, float hi_k) {   // eleme
     __half2 h = __floats2half2_rn(lo_k, hi_k);
     return *reinterpret_cast<uint32_t*>(&h);
 }
+
+#if !defined(__HIPCC__)
+#include "qsa_prompt_union.cuh"
+#else
+namespace block_union {
+struct Tile;   // (CUDA only)
+__device__ __forceinline__ bool is_left_out(const Tile*, int) { return true; }
+}  // namespace block_union
+#endif
 
 // KV_MODE 1: int8 codes + fp16 scale per 64 values. KV_MODE 0: fp16 values (scales 1).
 // KV_MODE 3 (hybrid K8V4): K as mode 1, V as mode 0 - the row's q4_0 blocks are dequantized to fp16 at
@@ -130,11 +150,13 @@ __global__ void __launch_bounds__(THREADS) prompt_attn_kernel(const float* __res
                                                               const int32_t* __restrict__ ids,
                                                               const int32_t* __restrict__ steps, int n_kv_heads,
                                                               int page_size, float scale_log2, float* __restrict__ attn,
-                                                              int cap) {
+                                                              int cap, const block_union::Tile* __restrict__ tiles) {
     extern __shared__ __align__(16) unsigned char smem_raw[];
     constexpr int G = Sizes<Shape>::G;
     Smem<KV_MODE, PF>& S = *reinterpret_cast<Smem<KV_MODE, PF>*>(smem_raw);
     const int qi = blockIdx.x, kvh = blockIdx.y;
+    if (!block_union::is_left_out(tiles, qi))
+        return;
     const int n_head = n_kv_heads * G;
     q += (size_t) qi * n_head * HD + (size_t) kvh * G * HD;
     attn += (size_t) qi * n_head * HD + (size_t) kvh * G * HD;
@@ -860,16 +882,6 @@ bool launch_i8(const float* q, const QsaAttnPools& pools, const int32_t* ids, co
 // FP32 as h + (l * 256 + m) / 65536 (m unsigned: a u8 x s8 MMA).  INT8 MMA runs ~3.1x FP16's rate on sm_120 (732 vs 233 measured), so three INT8
 // MMAs cost about one FP16 MMA where v2 spends two.  p.v takes each thread's 8 consecutive dims across the 8 n-tiles
 // (n-tile j, column n = dim n * 8 + j), so a thread reads 8 bytes of a V row per cell and byte-transposes 4 cells.
-__device__ __forceinline__ void imma16832(int* c, const uint32_t* a, const uint32_t* b) {
-#if !STRATA_PA_SM80
-    __trap();
-#else
-    asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, "
-                 "{%0,%1,%2,%3};\n"
-                 : "+r"(c[0]), "+r"(c[1]), "+r"(c[2]), "+r"(c[3])
-                 : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b[0]), "r"(b[1]));
-#endif
-}
 // the low part's MMA: unsigned A (m in 0..255), signed B
 __device__ __forceinline__ void imma16832_us(int* c, const uint32_t* a, const uint32_t* b) {
 #if !STRATA_PA_SM80
@@ -927,11 +939,14 @@ __global__ void __launch_bounds__(THREADS, 3) prompt_attn_i8v3_kernel(const floa
                                                                       const int32_t* __restrict__ ids,
                                                                       const int32_t* __restrict__ steps, int n_kv_heads,
                                                                       int page_size, float scale_log2,
-                                                                      float* __restrict__ attn, int cap) {
+                                                                      float* __restrict__ attn, int cap,
+                                                                      const block_union::Tile* __restrict__ tiles) {
     extern __shared__ __align__(16) unsigned char smem_raw[];
     constexpr int G = Sizes<Shape>::G;
     Smem3<Shape>& S = *reinterpret_cast<Smem3<Shape>*>(smem_raw);
     const int qi = blockIdx.x, kvh = blockIdx.y;
+    if (!block_union::is_left_out(tiles, qi))
+        return;
     const int n_head = n_kv_heads * G;
     q += (size_t) qi * n_head * HD + (size_t) kvh * G * HD;
     attn += (size_t) qi * n_head * HD + (size_t) kvh * G * HD;
@@ -1173,7 +1188,8 @@ __global__ void __launch_bounds__(THREADS, 3) prompt_attn_i8v3_kernel(const floa
 
 template <class Shape, bool ALL_CELLS>
 bool launch_i8v3(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps, int64_t cap,
-                 const QsaShapes& s, float* attn, int64_t n_q, cudaStream_t st) {
+                 const QsaShapes& s, float* attn, int64_t n_q, cudaStream_t st,
+                 const block_union::Tile* tiles = nullptr) {
     static bool attr[64] = {};
     int dev = 0;
     cudaGetDevice(&dev);
@@ -1196,7 +1212,7 @@ bool launch_i8v3(const float* q, const QsaAttnPools& pools, const int32_t* ids, 
         const int64_t nb = n_q - q0 < 65535 ? n_q - q0 : 65535;
         prompt_attn_i8v3_kernel<Shape, ALL_CELLS><<<dim3((unsigned) nb, (unsigned) s.n_head_kv), THREADS, bytes, st>>>(
             q + q0 * s.n_head * HD, pools, get_selection_row(ids, q0, cap), steps + q0 * kStepCount, (int) s.n_head_kv,
-            (int) s.page_size, scale_log2, attn + q0 * s.n_head * HD, (int) cap);
+            (int) s.page_size, scale_log2, attn + q0 * s.n_head * HD, (int) cap, tiles);
     }
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
@@ -1208,7 +1224,8 @@ bool launch_i8v3(const float* q, const QsaAttnPools& pools, const int32_t* ids, 
 
 template <class Shape, bool ALL_CELLS, int KV_MODE, bool PF = false>
 bool launch(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps, int64_t cap,
-            const QsaShapes& s, float* attn, int64_t n_q, cudaStream_t st) {
+            const QsaShapes& s, float* attn, int64_t n_q, cudaStream_t st,
+            const block_union::Tile* tiles = nullptr) {
     static bool attr[64] = {};   // per device, as above
     int dev = 0;
     cudaGetDevice(&dev);
@@ -1228,7 +1245,7 @@ bool launch(const float* q, const QsaAttnPools& pools, const int32_t* ids, const
         prompt_attn_kernel<Shape, ALL_CELLS, KV_MODE, PF>
             <<<dim3((unsigned) nb, (unsigned) s.n_head_kv), THREADS, bytes, st>>>(
             q + q0 * s.n_head * HD, pools, get_selection_row(ids, q0, cap), steps + q0 * kStepCount, (int) s.n_head_kv,
-            (int) s.page_size, scale_log2, attn + q0 * s.n_head * HD, (int) cap);
+            (int) s.page_size, scale_log2, attn + q0 * s.n_head * HD, (int) cap, tiles);
     }
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
@@ -2162,7 +2179,9 @@ bool qsa_prompt_attn_batch_gated(const float* q, const QsaAttnPools& pools, cons
 }
 
 bool qsa_prompt_attn_batch(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps,
-                           int64_t cap, const QsaShapes& s, float* attn, int64_t n_q, void* stream) {
+                           int64_t cap, const QsaShapes& s, float* attn, int64_t n_q, void* stream, void* scratch,
+                           uint64_t scratch_bytes) {
+    (void) scratch; (void) scratch_bytes;   // (HIP)
     return with_kernel_shape_and_cells(ids, [&]<class Shape, bool A, int G = Sizes<Shape>::G>() {
         if (n_q <= 0) return true;
         bool turing = false, t75 = false;   // per call, from the CURRENT device (a layer split can mix Turing with newer cards)
@@ -2214,6 +2233,18 @@ bool qsa_prompt_attn_batch(const float* q, const QsaAttnPools& pools, const int3
             || !(pools.page_table || pools.units))
             return false;
         cudaStream_t st = (cudaStream_t) stream;
+#if !defined(__HIPCC__)
+        // --prompt-attn-union: eight neighbouring queries read their K/V cells once.  Gets which queries are done
+        // (null: none); the kernels below take the others.
+        const auto share_cells = [&]<bool ALL_CELLS, bool INT8>() -> const block_union::Tile* {
+            static const bool on = strata::settings().is_on("prompt-attn-union", true);
+            if constexpr (!ALL_CELLS)
+                if (on && !turing && n_q <= 65535)
+                    return block_union::launch<INT8>(q, pools, ids, steps, cap, s, attn, n_q, scratch, scratch_bytes,
+                                                     st);
+            return nullptr;
+        };
+#endif
         if (pools.k_q4 != nullptr) {   // Q4_0 K and V (--kv q4_0): mode 4.  STRATA_PROMPT_ATTN_Q4=0: the old kernel (A/B)
             static const bool q4_off = !strata::settings().is_on("prompt-attn-q4", true);
             // Turing runs mode 4 as pairs of m16n8k8 MMAs (another summation order than the FP32 kernel it replaces): manual
@@ -2251,10 +2282,19 @@ bool qsa_prompt_attn_batch(const float* q, const QsaAttnPools& pools, const int3
                 const int on = strata::settings().tri("prompt-attn-imma");
                 g_pa_imma = on < 0 ? 2 : on;   // 2: the default (on where the kernel can run)
             }
+#if !defined(__HIPCC__)
+            if (g_pa_imma != 0)   // (the kernel for the queries left over is its)
+                if (const auto* tiles = share_cells.template operator()<A, true>())
+                    return launch_i8v3<Shape, A>(q, pools, ids, steps, cap, s, attn, n_q, st, tiles);
+#endif
             if (!turing && (g_pa_imma == 1 || (g_pa_imma == 2 && strata::prompt_attn_imma_default(false, 80)))) return launch_i8v3<Shape, A>(q, pools, ids, steps, cap, s, attn, n_q, st);
             return launch_i8<Shape, A>(q, pools, ids, steps, cap, s, attn, n_q, st);
         }
         if (!pools.k_pool || !pools.v_pool) return false;
+#if !defined(__HIPCC__)
+        if (const auto* tiles = share_cells.template operator()<A, false>())
+            return launch<Shape, A, 0>(q, pools, ids, steps, cap, s, attn, n_q, st, tiles);
+#endif
         return launch<Shape, A, 0>(q, pools, ids, steps, cap, s, attn, n_q, st);
     });
 }

@@ -1,6 +1,8 @@
 // src/common/serve/paged_engine_settings.cpp - memory reporting, live settings, resizing, layer cuts, and drafter control.
 #include "paged_engine_internal.hpp"
 
+#include <climits>
+
 namespace strata::serve::detail {
 
 strata::serve::MemoryReport PagedEngine::describe_memory() const {
@@ -9,7 +11,8 @@ strata::serve::MemoryReport PagedEngine::describe_memory() const {
     report.experts_loaded = !filling_since_;
     report.experts_pending = filling_since_ ? ram_.pages().get_missing_count() : 0;
     report.pause_directory = std::filesystem::absolute(pause_prefix_).parent_path().string();
-    for (const PagedCard& card : cards_) {
+    for (const size_t at : listed_order_) {
+        const PagedCard& card = cards_[at];
         const strata::core::PagePoolReport r = card.experts.pool().report();
         strata::serve::Memory& gpu = report.at(card.id);
         strata::core::read_reported_gpu_memory(card.dev, gpu.name, gpu.total, gpu.shared, gpu.free, gpu.unified,
@@ -86,6 +89,7 @@ strata::serve::MemoryReport PagedEngine::describe_memory() const {
                          {"rows", settings_.step.rows},
                          {"rows_capacity", facts_.max_rows},
                          {"lookahead", settings_.step.lookahead},
+                         {"lookup-rows", settings_.step.lookup_rows},
                          {"tokens-min", settings_.tokens_min},
                          {"tokens-max", settings_.tokens_max},
                          {"ssd-pause-mib", settings_.ssd_pause_mib},
@@ -155,7 +159,8 @@ strata::serve::MemoryReport PagedEngine::describe_memory() const {
 
 std::string PagedEngine::get_gpu_mib(bool asked) const {
     std::string mib;
-    for (const PagedCard& card : cards_) {
+    for (const size_t at : listed_order_) {
+        const PagedCard& card = cards_[at];
         const int64_t given = asked ? settings_.get_gpu_mib(card.index) : -1;
         mib += (mib.empty() ? "" : ",") + std::to_string(given >= 0 ? given : get_card_mib(card));
     }
@@ -198,6 +203,8 @@ std::string PagedEngine::change_settings(const SettingValues& values, std::strin
     }
     if (const std::string why = read_paged_settings(change, s); !why.empty())
         return why;
+    if (change.text("gpu-mib") != nullptr)
+        s.gpu_mib = strata::core::get_in_card_order(s.gpu_mib, listed_order_);
     if (change.text("ram-mib") != nullptr)
         ram_bytes = round_to_chunks(ram_.pages().pool(), std::max((uint64_t) s.ram_mib << 20, ram_.ring_bytes()) -
                                                          ram_.ring_bytes()) + ram_.ring_bytes();
@@ -661,11 +668,10 @@ bool PagedEngine::set_layers(const std::vector<int64_t>& cut, std::string& err, 
     return true;
 }
 
-void PagedEngine::place_card_experts(bool lend) {
+strata::core::ExpertPlacement PagedEngine::spread_experts(const std::vector<strata::core::ExpertKey>& ranking,
+                                                          bool lend) {
     using namespace strata::core;
-    const int64_t n_layers = facts_.n_layers, n_expert = facts_.n_expert;
     ExpertPlacement placed;
-    const std::vector<ExpertKey>& first = facts_.split_ranking;
     if (lend && !holder_.empty()) {
         const uint64_t page = cards_[0].experts.pool().page_bytes();
         std::vector<CardPool> pools;   // each card's pages less those kept for --tokens-min
@@ -677,12 +683,20 @@ void PagedEngine::place_card_experts(bool lend) {
         std::vector<uint64_t> bytes;
         for (const uint64_t b : facts_.expert_bytes)
             bytes.push_back((b + page - 1) / page * page);
-        placed = place_experts(pools, first, n_layers, n_expert, bytes,
+        placed = place_experts(pools, ranking, facts_.n_layers, facts_.n_expert, bytes,
                                [&](int, int holder) { return is_hop_wanted(cards_[(size_t) holder]); });
     }
     if (!holder_.empty())   // in place: the model's hop holders point into it
-        for (int64_t l = 0; l < n_layers; ++l)
+        for (int64_t l = 0; l < facts_.n_layers; ++l)
             holder_[(size_t) l] = placed.remote.empty() ? -1 : placed.remote[(size_t) l];
+    return placed;
+}
+
+void PagedEngine::place_card_experts(bool lend) {
+    using namespace strata::core;
+    const int64_t n_layers = facts_.n_layers, n_expert = facts_.n_expert;
+    const std::vector<ExpertKey>& first = facts_.split_ranking;
+    const ExpertPlacement placed = spread_experts(first, lend);
     std::string lenders;
     for (PagedCard& card : cards_) {
         int64_t max_experts = facts_.gpu_experts;
@@ -720,10 +734,14 @@ bool PagedEngine::pin_experts(const std::vector<strata::core::ExpertKey>* expert
     if (!pinned_) {
         place_card_experts(true);
     } else {
+        const strata::core::ExpertPlacement placed = spread_experts(*experts, true);
         for (PagedCard& card : cards_) {
             std::vector<ExpertKey> ranking;
-            std::copy_if(experts->begin(), experts->end(), std::back_inserter(ranking),
-                         [&](const ExpertKey& k) { return k.layer >= card.lb && k.layer < card.le; });
+            std::copy_if(experts->begin(), experts->end(), std::back_inserter(ranking), [&](const ExpertKey& k) {
+                const int32_t at = placed.card.empty() ? -1
+                                                       : placed.card[(size_t) (k.layer * facts_.n_expert + k.expert)];
+                return at < 0 ? k.layer >= card.lb && k.layer < card.le : at == (int32_t) card.index;
+            });
             const strata::core::OnDevice on(card.dev);
             card.experts.set_ranking(ranking, (int64_t) ranking.size());
         }
@@ -743,10 +761,7 @@ bool PagedEngine::pin_experts(const std::vector<strata::core::ExpertKey>* expert
         ram_.place(&order);
     } else if (ram_was_placed) {
         ram_.place(nullptr);   // as after the start-up fill: the RAM's pool leaves the GPUs' experts to them
-        const std::vector<int32_t>& residency = model_.get_residency();
-        ram_.pages().stop_wanting_if([&](ExpertKey k) {
-            return residency[(size_t) (k.layer * facts_.n_expert + k.expert)] >= 0;
-        });
+        ram_.pages().stop_wanting_if([&](ExpertKey k) { return is_ram_copy_spare(k); });
     } else {
         return true;
     }
@@ -781,6 +796,14 @@ std::vector<int64_t> PagedEngine::get_cut() const {
     std::vector<int64_t> cut;
     for (size_t k = 1; k < cards_.size(); ++k)
         cut.push_back(cards_[k].lb);
+    return cut;
+}
+
+std::vector<int64_t> PagedEngine::get_saved_cut() const {
+    std::vector<int64_t> cut;
+    for (const PagedCard& card : cards_)
+        if (card.lb > 0 && card.lb < card.le)
+            cut.push_back(card.lb);
     return cut;
 }
 
@@ -910,6 +933,10 @@ uint64_t PagedEngine::get_weight_bytes(uint64_t& experts) const {
 
 void PagedEngine::apply_settings() {
     step_.settings = settings_.step;
+    step_.settings.lookup_rows = std::min(settings_.step.lookup_rows, facts_.max_rows);
+    if (!facts_.plans_drafts)
+        step_.settings.lookup_rows = std::min({step_.settings.lookup_rows, settings_.step.rows,
+                                               settings_.step.lookahead + 1});
     const int stages = model_.get_pipeline_stages();
     const int concurrent = settings_.step.concurrent;
     int groups = settings_.batch_groups == 0 ? std::min(stages, concurrent) : (int) settings_.batch_groups;

@@ -1,0 +1,462 @@
+{
+ "release": [
+  {
+   "kind": "continue",
+   "size": 1100,
+   "text": "docs/ENGINE_NOTES_QWEN.md",
+   "score": 2.1474257800000007
+  },
+  {
+   "kind": "copy",
+   "size": 1100,
+   "text": "docs/ENGINE_NOTES_QWEN.md",
+   "score": 0.02064783999999999
+  },
+  {
+   "kind": "continue",
+   "size": 1100,
+   "text": "docs/ENGINE_NOTES_RTX_3000.md",
+   "score": 2.5376665050000007
+  },
+  {
+   "kind": "copy",
+   "size": 1100,
+   "text": "docs/ENGINE_NOTES_RTX_3000.md",
+   "score": 0.011950839999999994
+  },
+  {
+   "kind": "continue",
+   "size": 1100,
+   "text": "docs/DEVELOPING.md",
+   "score": 1.41305683
+  },
+  {
+   "kind": "copy",
+   "size": 1100,
+   "text": "docs/DEVELOPING.md",
+   "score": 0.004491573333333334
+  },
+  {
+   "kind": "continue",
+   "size": 1100,
+   "text": "docs/UPSTREAM_PORTING.md",
+   "score": 2.5300791599999997
+  },
+  {
+   "kind": "copy",
+   "size": 1100,
+   "text": "docs/UPSTREAM_PORTING.md",
+   "score": 0.03118637999999999
+  },
+  {
+   "kind": "continue",
+   "size": 1100,
+   "text": "engine/src/models/qwen38/paged_model.cpp",
+   "score": 2.3185635750000007
+  },
+  {
+   "kind": "copy",
+   "size": 1100,
+   "text": "engine/src/models/qwen38/paged_model.cpp",
+   "score": 0.003626966666666665
+  },
+  {
+   "kind": "continue",
+   "size": 1100,
+   "text": "app/src/base/settings.ts",
+   "score": 2.2435566699999994
+  },
+  {
+   "kind": "copy",
+   "size": 1100,
+   "text": "app/src/base/settings.ts",
+   "score": 0.033354413333333346
+  },
+  {
+   "kind": "continue",
+   "size": 4300,
+   "text": "docs/ENGINE_NOTES_QWEN.md",
+   "score": 2.5999831350000004
+  },
+  {
+   "kind": "copy",
+   "size": 4300,
+   "text": "docs/ENGINE_NOTES_QWEN.md",
+   "score": 0.023321380000000013
+  },
+  {
+   "kind": "continue",
+   "size": 4300,
+   "text": "docs/ENGINE_NOTES_RTX_3000.md",
+   "score": 1.8136803099999992
+  },
+  {
+   "kind": "copy",
+   "size": 4300,
+   "text": "docs/ENGINE_NOTES_RTX_3000.md",
+   "score": 0.025650279999999973
+  },
+  {
+   "kind": "continue",
+   "size": 4300,
+   "text": "docs/DEVELOPING.md",
+   "score": 2.391778005
+  },
+  {
+   "kind": "copy",
+   "size": 4300,
+   "text": "docs/DEVELOPING.md",
+   "score": 0.0034156399999999997
+  },
+  {
+   "kind": "continue",
+   "size": 4300,
+   "text": "docs/UPSTREAM_PORTING.md",
+   "score": 1.819816579999999
+  },
+  {
+   "kind": "copy",
+   "size": 4300,
+   "text": "docs/UPSTREAM_PORTING.md",
+   "score": 0.048015319999999986
+  },
+  {
+   "kind": "continue",
+   "size": 4300,
+   "text": "engine/src/models/qwen38/paged_model.cpp",
+   "score": 2.0505347549999997
+  },
+  {
+   "kind": "copy",
+   "size": 4300,
+   "text": "engine/src/models/qwen38/paged_model.cpp",
+   "score": 0.001260666666666667
+  },
+  {
+   "kind": "continue",
+   "size": 4300,
+   "text": "app/src/base/settings.ts",
+   "score": 1.0594363000000002
+  },
+  {
+   "kind": "copy",
+   "size": 4300,
+   "text": "app/src/base/settings.ts",
+   "score": 0.01381205333333333
+  },
+  {
+   "kind": "continue",
+   "size": 7300,
+   "text": "docs/ENGINE_NOTES_QWEN.md",
+   "score": 1.3378482349999985
+  },
+  {
+   "kind": "copy",
+   "size": 7300,
+   "text": "docs/ENGINE_NOTES_QWEN.md",
+   "score": 0.01002522666666667
+  },
+  {
+   "kind": "continue",
+   "size": 7300,
+   "text": "docs/ENGINE_NOTES_RTX_3000.md",
+   "score": 1.768751015
+  },
+  {
+   "kind": "copy",
+   "size": 7300,
+   "text": "docs/ENGINE_NOTES_RTX_3000.md",
+   "score": 0.05376864666666668
+  },
+  {
+   "kind": "continue",
+   "size": 7300,
+   "text": "docs/UPSTREAM_PORTING.md",
+   "score": 2.4146633250000002
+  },
+  {
+   "kind": "copy",
+   "size": 7300,
+   "text": "docs/UPSTREAM_PORTING.md",
+   "score": 0.020858440000000002
+  },
+  {
+   "kind": "continue",
+   "size": 7300,
+   "text": "engine/src/models/qwen38/paged_model.cpp",
+   "score": 1.37603338
+  },
+  {
+   "kind": "copy",
+   "size": 7300,
+   "text": "engine/src/models/qwen38/paged_model.cpp",
+   "score": 0.00989468
+  },
+  {
+   "kind": "continue",
+   "size": 7300,
+   "text": "app/src/base/settings.ts",
+   "score": 0.7523243149999995
+  },
+  {
+   "kind": "copy",
+   "size": 7300,
+   "text": "app/src/base/settings.ts",
+   "score": 0.024203519999999996
+  },
+  {
+   "kind": "continue",
+   "size": 12600,
+   "text": "docs/ENGINE_NOTES_RTX_3000.md",
+   "score": 2.4860311100000003
+  },
+  {
+   "kind": "copy",
+   "size": 12600,
+   "text": "docs/ENGINE_NOTES_RTX_3000.md",
+   "score": 0.0007697733333333336
+  },
+  {
+   "kind": "continue",
+   "size": 12600,
+   "text": "engine/src/models/qwen38/paged_model.cpp",
+   "score": 0.7372109150000002
+  },
+  {
+   "kind": "copy",
+   "size": 12600,
+   "text": "engine/src/models/qwen38/paged_model.cpp",
+   "score": 0.03834058666666668
+  }
+ ],
+ "new": [
+  {
+   "kind": "continue",
+   "size": 1100,
+   "text": "docs/ENGINE_NOTES_QWEN.md",
+   "score": 2.143297365
+  },
+  {
+   "kind": "copy",
+   "size": 1100,
+   "text": "docs/ENGINE_NOTES_QWEN.md",
+   "score": 0.027901240000000035
+  },
+  {
+   "kind": "continue",
+   "size": 1100,
+   "text": "docs/ENGINE_NOTES_RTX_3000.md",
+   "score": 2.5928624900000004
+  },
+  {
+   "kind": "copy",
+   "size": 1100,
+   "text": "docs/ENGINE_NOTES_RTX_3000.md",
+   "score": 0.017287339999999988
+  },
+  {
+   "kind": "continue",
+   "size": 1100,
+   "text": "docs/DEVELOPING.md",
+   "score": 1.3997431700000007
+  },
+  {
+   "kind": "copy",
+   "size": 1100,
+   "text": "docs/DEVELOPING.md",
+   "score": 0.007688426666666667
+  },
+  {
+   "kind": "continue",
+   "size": 1100,
+   "text": "docs/UPSTREAM_PORTING.md",
+   "score": 2.513261389999999
+  },
+  {
+   "kind": "copy",
+   "size": 1100,
+   "text": "docs/UPSTREAM_PORTING.md",
+   "score": 0.03484660000000002
+  },
+  {
+   "kind": "continue",
+   "size": 1100,
+   "text": "engine/src/models/qwen38/paged_model.cpp",
+   "score": 2.3184674549999995
+  },
+  {
+   "kind": "copy",
+   "size": 1100,
+   "text": "engine/src/models/qwen38/paged_model.cpp",
+   "score": 0.002340453333333334
+  },
+  {
+   "kind": "continue",
+   "size": 1100,
+   "text": "app/src/base/settings.ts",
+   "score": 2.231065505000001
+  },
+  {
+   "kind": "copy",
+   "size": 1100,
+   "text": "app/src/base/settings.ts",
+   "score": 0.04637820666666668
+  },
+  {
+   "kind": "continue",
+   "size": 4300,
+   "text": "docs/ENGINE_NOTES_QWEN.md",
+   "score": 2.60731399
+  },
+  {
+   "kind": "copy",
+   "size": 4300,
+   "text": "docs/ENGINE_NOTES_QWEN.md",
+   "score": 0.026525219999999995
+  },
+  {
+   "kind": "continue",
+   "size": 4300,
+   "text": "docs/ENGINE_NOTES_RTX_3000.md",
+   "score": 1.7982323449999993
+  },
+  {
+   "kind": "copy",
+   "size": 4300,
+   "text": "docs/ENGINE_NOTES_RTX_3000.md",
+   "score": 0.018565053333333335
+  },
+  {
+   "kind": "continue",
+   "size": 4300,
+   "text": "docs/DEVELOPING.md",
+   "score": 2.4002635699999986
+  },
+  {
+   "kind": "copy",
+   "size": 4300,
+   "text": "docs/DEVELOPING.md",
+   "score": 0.0015726133333333343
+  },
+  {
+   "kind": "continue",
+   "size": 4300,
+   "text": "docs/UPSTREAM_PORTING.md",
+   "score": 1.8228278150000008
+  },
+  {
+   "kind": "copy",
+   "size": 4300,
+   "text": "docs/UPSTREAM_PORTING.md",
+   "score": 0.03420196000000001
+  },
+  {
+   "kind": "continue",
+   "size": 4300,
+   "text": "engine/src/models/qwen38/paged_model.cpp",
+   "score": 2.0978266200000006
+  },
+  {
+   "kind": "copy",
+   "size": 4300,
+   "text": "engine/src/models/qwen38/paged_model.cpp",
+   "score": 0.0013733400000000007
+  },
+  {
+   "kind": "continue",
+   "size": 4300,
+   "text": "app/src/base/settings.ts",
+   "score": 1.0268113499999993
+  },
+  {
+   "kind": "copy",
+   "size": 4300,
+   "text": "app/src/base/settings.ts",
+   "score": 0.013870846666666669
+  },
+  {
+   "kind": "continue",
+   "size": 7300,
+   "text": "docs/ENGINE_NOTES_QWEN.md",
+   "score": 1.3305183100000002
+  },
+  {
+   "kind": "copy",
+   "size": 7300,
+   "text": "docs/ENGINE_NOTES_QWEN.md",
+   "score": 0.008050373333333331
+  },
+  {
+   "kind": "continue",
+   "size": 7300,
+   "text": "docs/ENGINE_NOTES_RTX_3000.md",
+   "score": 1.7485723799999995
+  },
+  {
+   "kind": "copy",
+   "size": 7300,
+   "text": "docs/ENGINE_NOTES_RTX_3000.md",
+   "score": 0.05579211333333331
+  },
+  {
+   "kind": "continue",
+   "size": 7300,
+   "text": "docs/UPSTREAM_PORTING.md",
+   "score": 2.4448266549999986
+  },
+  {
+   "kind": "copy",
+   "size": 7300,
+   "text": "docs/UPSTREAM_PORTING.md",
+   "score": 0.0075035933333333325
+  },
+  {
+   "kind": "continue",
+   "size": 7300,
+   "text": "engine/src/models/qwen38/paged_model.cpp",
+   "score": 1.3738888650000005
+  },
+  {
+   "kind": "copy",
+   "size": 7300,
+   "text": "engine/src/models/qwen38/paged_model.cpp",
+   "score": 0.012161726666666671
+  },
+  {
+   "kind": "continue",
+   "size": 7300,
+   "text": "app/src/base/settings.ts",
+   "score": 0.7463776799999995
+  },
+  {
+   "kind": "copy",
+   "size": 7300,
+   "text": "app/src/base/settings.ts",
+   "score": 0.01161467333333334
+  },
+  {
+   "kind": "continue",
+   "size": 12600,
+   "text": "docs/ENGINE_NOTES_RTX_3000.md",
+   "score": 2.48036061
+  },
+  {
+   "kind": "copy",
+   "size": 12600,
+   "text": "docs/ENGINE_NOTES_RTX_3000.md",
+   "score": 0.0011338199999999998
+  },
+  {
+   "kind": "continue",
+   "size": 12600,
+   "text": "engine/src/models/qwen38/paged_model.cpp",
+   "score": 0.7507199050000004
+  },
+  {
+   "kind": "copy",
+   "size": 12600,
+   "text": "engine/src/models/qwen38/paged_model.cpp",
+   "score": 0.03743177333333332
+  }
+ ]
+}

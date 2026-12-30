@@ -77,9 +77,11 @@ const DenseWeights::Tensor& DenseWeights::find(const std::string& name, const st
 
 void DenseWeights::place_floats(const float*& at, const std::string& name, const std::vector<int64_t>& shape) {
     const Tensor& t = find(name, shape);
-    if (t.info->type != kF32)
-        throw std::runtime_error(name + " is " + t.info->type_name() + ", this engine takes F32 there");
-    copies_.push_back({t.data(), t.info->elements() * 4, reserve(t.info->elements() * 4), false});
+    const bool is_bf16 = t.info->type == kBf16;
+    if (t.info->type != kF32 && !is_bf16)
+        throw std::runtime_error(name + " is " + t.info->type_name() + ", this engine takes F32 or BF16 there");
+    const uint64_t n = t.info->elements();
+    copies_.push_back({t.data(), n * (is_bf16 ? 2 : 4), reserve(n * 4), is_bf16 ? Copy::Widened : Copy::AsIs});
     pointers_.push_back({(const void**) &at, copies_.back().to});
 }
 
@@ -101,7 +103,7 @@ void DenseWeights::place_matrix(Matrix& m, const std::vector<std::pair<std::stri
         const Tensor& t = find(name, {n_in, n_out});
         if (t.info->type != first.type)
             throw std::runtime_error(name + " and " + first.name + " have different formats");
-        copies_.push_back({t.data(), (uint64_t) n_out * row_in_file, to, converts});
+        copies_.push_back({t.data(), (uint64_t) n_out * row_in_file, to, converts ? Copy::Quantized : Copy::AsIs});
         to += (uint64_t) n_out * row;
     }
 }
@@ -116,7 +118,9 @@ void DenseWeights::fill(int64_t block) {
     const std::vector<Copy> copies = std::exchange(copies_, {});
     const std::vector<Pointer> pointers = std::exchange(pointers_, {});
     const uint64_t bytes = std::exchange(placed_bytes_, 0);
-    const bool converts = std::any_of(copies.begin(), copies.end(), [](const Copy& c) { return c.converts; });
+    const bool converts = std::any_of(copies.begin(), copies.end(), [](const Copy& c) {
+        return c.how == Copy::Quantized;
+    });
     uint8_t* const memory = (uint8_t*) core::gpu_alloc((size_t) bytes, "Dense weights");
     void* const staging = converts ? core::gpu_alloc((size_t) kStagingBytes, "Weights being converted") : nullptr;
     const bool has_memory = memory && (staging || !converts);
@@ -149,10 +153,16 @@ void DenseWeights::release(int64_t block) {
     blocks_.erase(it);
 }
 
-/// Copies the weights of `c` to `to` on the GPU, through its buffer `staging` if they are converted.
+/// Copies the weights of `c` to `to` on the GPU, through its buffer `staging` if they are quantized.
 bool DenseWeights::copy(const Copy& c, uint8_t* to, void* staging) {
-    if (!c.converts)
+    if (c.how == Copy::AsIs)
         return core::gpu_copy(to, c.from, (size_t) c.bytes);
+    if (c.how == Copy::Widened) {   // (a BF16 number is the upper half of the same F32 one)
+        std::vector<uint32_t> wide((size_t) c.bytes / 2);
+        const uint16_t* const from = (const uint16_t*) c.from;
+        std::transform(from, from + wide.size(), wide.begin(), [](uint16_t v) { return (uint32_t) v << 16; });
+        return core::gpu_copy(to, wide.data(), wide.size() * sizeof(uint32_t));
+    }
     for (uint64_t at = 0; at < c.bytes; at += kStagingBytes) {
         const uint64_t n = std::min(kStagingBytes, c.bytes - at);
         if (!core::gpu_copy(staging, c.from + at, (size_t) n))

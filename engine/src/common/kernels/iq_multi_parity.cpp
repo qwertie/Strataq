@@ -406,6 +406,10 @@ int main(int argc, char** argv) {
     // gate/up formats whose rows are not 80 dots at n_embd 2560 (IQ4_NL 160; Q8_0 320, split with STRATA_KQ_SPLIT=1):
     // the grid's rows a block must be the kernel's, or the up rows are never computed (gu_rows_per_block)
     for (int gu : {20, 8}) check_grouped(gu, 42, 2560, 640, s, rng);
+    // Qwen4-35B-A3B's Q6_K and Q8_0 experts
+    for (int gu : {14, 8})
+        for (int dt : {14, 8})
+            check_grouped(gu, dt, 2048, 512, s, rng);
     check_grouped(20, 16, 2048, 512, s, rng);
     check_q8_1_finite(s, rng);
     if (do_bench) bench(s, rng);

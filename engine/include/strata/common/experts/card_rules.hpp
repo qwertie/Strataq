@@ -72,4 +72,33 @@ ExpertPlacement place_experts(const std::vector<CardPool>& cards, const std::vec
                               int64_t n_layers, int64_t n_expert, const std::vector<uint64_t>& expert_bytes,
                               const std::function<bool(int owner, int holder)>& may_hold);
 
+/// A GPU as plan_lending weighs it.
+struct LendingCard {
+    int device = 0;
+    double speed = 0;     ///< get_card_speed
+    uint64_t room = 0;    ///< bytes for weights and experts: what is free, less the reserve and the engine's buffers
+};
+
+/// Which GPU runs every layer and which ones lend it experts, or why none do and the GPUs split the layers.
+struct LendingPlan {
+    int main = -1;
+    std::vector<int> lenders;   ///< in the order of `cards`
+    std::string refusal;
+};
+
+/// Chooses the GPU that runs every layer, the fastest with room for the model's `dense_bytes` and kLeastMainExperts of
+/// experts, and has each other GPU with room for kLeastLentExperts lend to it.  Unless `forced`, it refuses where only
+/// a layer split was measured or lending would read from the SSD: when these GPUs hold all `expert_bytes` together, or
+/// when `ram_bytes` cannot hold the experts that the first GPU lacks, which it reads from RAM for a prompt.
+LendingPlan plan_lending(const std::vector<LendingCard>& cards, uint64_t dense_bytes, uint64_t expert_bytes,
+                         uint64_t ram_bytes, bool forced);
+
+constexpr uint64_t kLeastMainExperts = 4ull << 30, kLeastLentExperts = 1ull << 30;
+
+/// Gets the cards' indexes in the order in which --gpu-mib and the memory report list them: the cards' own, but that of
+/// the GPUs' numbers (`devices`: each card's) when some cards only lend experts, as the engine puts those first.
+std::vector<size_t> get_listed_order(const std::vector<int>& devices, bool has_lenders);
+/// Gets --gpu-mib's `listed` sizes in the cards' order; the last one serves the cards beyond it.
+std::vector<int64_t> get_in_card_order(const std::vector<int64_t>& listed, const std::vector<size_t>& order);
+
 }  // namespace strata::core

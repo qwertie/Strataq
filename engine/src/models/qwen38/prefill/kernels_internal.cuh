@@ -28,6 +28,13 @@ __device__ __forceinline__ uint16_t hf(float f) {
     return __half_as_ushort(__float2half_rn(f));
 }
 
+/// The nearest BF16 value's bits.
+__device__ __forceinline__ uint16_t bf(float f) {
+    uint32_t u = __float_as_uint(f);
+    u += 0x7fffu + ((u >> 16) & 1u);
+    return (uint16_t) (u >> 16);
+}
+
 inline void check(const char* what) {
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {

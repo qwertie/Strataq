@@ -158,7 +158,7 @@ Decisions that still explain the code:
 
 | Upstream | Decision | Here | Notes |
 |---|---|---|---|
-| f4612b1a (#3416) gated proposals | carry over | `strata::spec::WindowPlanner` | the planner got `choose_gated_root()`; `spec_cost` is `cost_aware` |
+| f4612b1a (#3416) gated proposals | carry over | `strata::spec::WindowPlanner` | not in the planner: it chooses lookups before the drafter draws, so they need no gated root |
 | 0f7224d1, ca378670 checkpoint opt-ins (`STRATA_CKPT_ASYNC`, `VRAM_SLOTS`, `GATHER`) | carry over | `engine/src/models/qwen38/conversation_state.cpp` | the sync path stays one `copy_running_state`; the async and gather paths are upstream's |
 | 6c01f85a (#3911), 31c3a16f (#4590) Qwen3.6 penalties | carry over | `engine/include/strata/models/qwen36/sampling.hpp` | over `serve::Sampling` (deleted with `strata-q36` in December 2026) |
 | af7759b6 compiled geometry (`STRATA_GEOMETRY`) | carry over | `CompiledShapes` ([special cases](#special-cases)) | |

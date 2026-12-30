@@ -270,7 +270,8 @@ parallelism. The new step has one shared way:
   cut (most of the expert profile on the GPUs, the faster card last) moves from `generate.cpp` to shared code; models
   give per-layer sizes (dense weights, experts, K/V bytes per token).
   Mistral 5 Nano has it too (December 2026), without the experts on other cards and the groups below: a card computes
-  only its own layers' experts, and the cards run one after another.
+  only its own layers' experts, and the cards run one after another. On NVIDIA cards its `--layer-split auto` puts all
+  layers on the last card instead, and the others lend it experts (`LentExperts`).
 - **Experts may live on any card.** A card with free pages may hold another card's experts and compute them there,
   all of one layer's remote experts in one hop. This replaces today's helper caches and peer tier with one rule.
 - **Links are measured, not assumed.** At start, each card's round-trip latency and its bandwidth each way are

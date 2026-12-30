@@ -13,6 +13,8 @@
 #include "strata/models/qwen38/kernels/fused_gr.hpp"
 #include "strata/common/kernels/bf16_bits.hpp"
 #include "strata/common/kernels/dp4a.hpp"
+#include "strata/common/kernels/int8_mma.cuh"
+#include "strata/common/kernels/mma_card.hpp"
 #include "strata/models/qwen38/kernels/verify_kernels.hpp"
 #include "strata/base/gpu/gfx_arch.hpp"
 #include "strata/common/kernels/s26_tsum.cuh"
@@ -2082,21 +2084,107 @@ template <class Shape> struct Q8PlanarSizes : Q8Sizes<Shape> {
         (G::N % 512 == 0) && ((G::D / 512) * (G::PR + 1) <= G::D) && (G::LR % 64 == 0) && ((G::N % Q32_COLS) == 0);
 };
 
-// Planar Q8_0 down projection: 512-column chunks quantized in LDS to int8 (32-val blocks) so each warp computes 4 rows
-// via non-temporal 16-byte uint4 loads + 4x dp4a per 16 weights (zero idle lanes, 12x fewer ALU ops than FP32 unpack).
+/// The two values of a chunk this thread holds for each token: R' * w_norm at the columns 32 (warp + 8 b) + lane, and
+/// the sum of the squares of its R' values.  Every token's values are loaded before the first is used.
 template <class Shape, int T, class Sz = Q8PlanarSizes<Shape>>
-__global__ void __launch_bounds__(THREADS) gr_down_q8_planar_kernel(GrMulti m, float* __restrict__ part,
-                                                                    float* __restrict__ ssg) {
-    constexpr int N = Sz::N, HC = Sz::HC, D = Sz::D, LR = Sz::LR, PR = Sz::PR, P_RG = Sz::P_RG,
-                  P_KC = Sz::P_KC, P_NKC = Sz::P_NKC, P_CPS = Sz::P_CPS, P_RPW = Sz::P_RPW;
-    __shared__ __align__(16) union {
-        int8_t xq[T][P_KC];
-        float xf_inj[T][P_KC];
-    } sbuf;
-    __shared__ float xd[T][P_KC / 32];
-    __shared__ float red[WARPS][T];
+__device__ __forceinline__ void gr_read_chunk(const GrMulti& m, int kc, float (&v)[T][2], float (&ssp)[T]) {
+    constexpr int N = Sz::N, HC = Sz::HC, P_KC = Sz::P_KC, P_CPS = Sz::P_CPS;
+    const int c = kc / P_CPS, col0 = kc * P_KC + (int) threadIdx.x;
+    float bo[T][2], inj[T], w_norm[2];
+#pragma unroll
+    for (int b = 0; b < 2; ++b) w_norm[b] = m.a[0].w_norm[col0 + b * THREADS];
+#pragma unroll
+    for (int k = 0; k < T; ++k) {
+        const FusedGrArgs& a = m.a[k];
+#pragma unroll
+        for (int b = 0; b < 2; ++b) {
+            v[k][b] = a.R[col0 + b * THREADS];
+            if (a.apply) bo[k][b] = a.bo_prev[col0 + b * THREADS - c * N];
+        }
+        if (a.apply) inj[k] = a.inj_prev[c];
+    }
+#pragma unroll
+    for (int k = 0; k < T; ++k) {
+        const float gw = m.a[k].apply ? 2.0f * sigmoidf_(inj[k] / (float) HC) : 0.0f;
+        ssp[k] = 0.0f;
+#pragma unroll
+        for (int b = 0; b < 2; ++b) {
+            float r = v[k][b];
+            if (m.a[k].apply)
+                r = fmaf(bo[k][b], gw, r);
+            ssp[k] += r * r;
+            v[k][b] = r * w_norm[b];
+        }
+    }
+}
+
+/// Quantizes gr_read_chunk's values as gr_quant32_warp does: codes[k] gets token k's chunk, scales[k] a scale per 32
+/// columns.  All groups' butterflies advance together, so that none waits for another's.
+template <int T, class Codes, class Scales>
+__device__ __forceinline__ void gr_quantize_chunk(const float (&v)[T][2], Codes& codes, Scales& scales) {
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    float amax[T][2];
+#pragma unroll
+    for (int k = 0; k < T; ++k)
+#pragma unroll
+        for (int b = 0; b < 2; ++b) amax[k][b] = fabsf(v[k][b]);
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1)
+#pragma unroll
+        for (int k = 0; k < T; ++k)
+#pragma unroll
+            for (int b = 0; b < 2; ++b) amax[k][b] = fmaxf(amax[k][b], __shfl_xor_sync(0xffffffffu, amax[k][b], o));
+#pragma unroll
+    for (int k = 0; k < T; ++k)
+#pragma unroll
+        for (int b = 0; b < 2; ++b) {
+            const int blk = warp + b * WARPS;
+            const float d = amax[k][b] / 127.0f;
+            codes[k][blk * 32 + lane] = (int8_t) (amax[k][b] > 0.0f ? __float2int_rn(v[k][b] / d) : 0);
+            if (lane == 0)
+                scales[k][blk] = d;
+        }
+}
+
+/// Stores a chunk's sum of squares for each token.  Contains a barrier; `red` is shared memory for it to use.
+template <class Shape, int T, class Sz = Q8PlanarSizes<Shape>>
+__device__ __forceinline__ void gr_store_chunk_squares(int kc, const float (&ssp)[T], float (*red)[T],
+                                                       float* __restrict__ ssg) {
     const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
-    const int rg = blockIdx.x, kc = blockIdx.y, c = kc / P_CPS;
+#pragma unroll
+    for (int k = 0; k < T; ++k) {
+        const float v = warp_sum(ssp[k]);
+        if (lane == 0)
+            red[warp][k] = v;
+    }
+    __syncthreads();
+    if (t < T) {
+        float s = 0.0f;
+        for (int w = 0; w < WARPS; ++w)
+            s += red[w][t];
+        ssg[t * Sz::P_NKC + kc] = s;
+    }
+}
+
+/// The shared memory of gr_down_q8_planar_block.
+template <class Shape, int T, class Sz = Q8PlanarSizes<Shape>> struct GrDownPlanarSmem {
+    union {
+        int8_t xq[T][Sz::P_KC];
+        float xf_inj[T][Sz::P_KC];
+    };
+    float xd[T][Sz::P_KC / 32];
+    float red[WARPS][T];
+};
+
+// Block (rg, kc) of the planar Q8_0 down projection: 512-column chunks quantized in LDS to int8 (32-val blocks) so each
+// warp computes 4 rows via non-temporal 16-byte uint4 loads + 4x dp4a per 16 weights (zero idle lanes, 12x fewer ALU ops
+// than FP32 unpack).
+template <class Shape, int T, class Sz = Q8PlanarSizes<Shape>>
+__device__ __forceinline__ void gr_down_q8_planar_block(const GrMulti& m, int rg, int kc, GrDownPlanarSmem<Shape, T>& sm,
+                                                        float* __restrict__ part, float* __restrict__ ssg) {
+    constexpr int HC = Sz::HC, D = Sz::D, LR = Sz::LR, PR = Sz::PR, P_RG = Sz::P_RG, P_KC = Sz::P_KC,
+                  P_NKC = Sz::P_NKC, P_RPW = Sz::P_RPW;
+    const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
     const bool inj = rg == P_RG;
     const bool inj_bf16 = inj && m.a[0].q8_inject == nullptr;
     const int nrows = inj ? (((m.a[0].q8_inject != nullptr || m.a[0].w_inject != nullptr) && warp < HC) ? 1 : 0) : P_RPW;
@@ -2116,44 +2204,22 @@ __global__ void __launch_bounds__(THREADS) gr_down_q8_planar_kernel(GrMulti m, f
         qv[r] = gr_nt_ld_u4(reinterpret_cast<const uint4*>(qs_base + r_off + lane * 16));
         dq[r] = q8_half(__ldg(d_base + d_off + (lane >> 1)));
     }
-    float ssp[T];
+    float v[T][2], ssp[T];
+    gr_read_chunk<Shape>(m, kc, v, ssp);
+    // 512 cols = 16 blocks of 32: 8 warps each quantize 2 blocks directly into xq/xd without float staging in LDS.
+    if (inj_bf16) {
 #pragma unroll
-    for (int k = 0; k < T; ++k) {
-        ssp[k] = 0.0f;
-        const FusedGrArgs& a = m.a[k];
-        const float gw = a.apply ? 2.0f * sigmoidf_(a.inj_prev[c] / (float) HC) : 0.0f;
-        // 512 cols = 16 blocks of 32: 8 warps each quantize 2 blocks directly into xq/xd without float staging in LDS.
+        for (int k = 0; k < T; ++k)
 #pragma unroll
-        for (int b = 0; b < 2; ++b) {
-            const int blk = warp + b * WARPS;
-            const int local = blk * 32 + lane;
-            const int col = kc * P_KC + local;
-            float r = a.R[col];
-            if (a.apply)
-                r = fmaf(a.bo_prev[col - c * N], gw, r);
-            ssp[k] += r * r;
-            const float v = r * a.w_norm[col];
-            if (inj_bf16)
-                sbuf.xf_inj[k][local] = v;
-            else
-                gr_quant32_warp(v, lane, &sbuf.xq[k][blk * 32], &xd[k][blk]);
-        }
+            for (int b = 0; b < 2; ++b)
+                sm.xf_inj[k][t + b * THREADS] = v[k][b];
+    } else {
+        gr_quantize_chunk(v, sm.xq, sm.xd);
     }
-    if (rg == 0) {
-#pragma unroll
-        for (int k = 0; k < T; ++k) {
-            const float v = warp_sum(ssp[k]);
-            if (lane == 0)
-                red[warp][k] = v;
-        }
-    }
-    __syncthreads();
-    if (rg == 0 && t < T) {
-        float s = 0.0f;
-        for (int w = 0; w < WARPS; ++w)
-            s += red[w][t];
-        ssg[t * P_NKC + kc] = s;
-    }
+    if (rg == 0)
+        gr_store_chunk_squares<Shape>(kc, ssp, sm.red, ssg);
+    else
+        __syncthreads();
     if (nrows == 0)
         return;
     if (inj_bf16) {
@@ -2167,7 +2233,7 @@ __global__ void __launch_bounds__(THREADS) gr_down_q8_planar_kernel(GrMulti m, f
             float acc = 0.0f;
 #pragma unroll
             for (int j = 0; j < 4; ++j) {
-                const float4 x = *reinterpret_cast<const float4*>(&sbuf.xf_inj[k][v + 4 * j]);
+                const float4 x = *reinterpret_cast<const float4*>(&sm.xf_inj[k][v + 4 * j]);
                 const uint32_t u0 = bw[2 * j], u1 = bw[2 * j + 1];
                 acc = fmaf(__uint_as_float(u0 << 16), x.x, acc);
                 acc = fmaf(__uint_as_float(u0 & 0xffff0000u), x.y, acc);
@@ -2188,11 +2254,49 @@ __global__ void __launch_bounds__(THREADS) gr_down_q8_planar_kernel(GrMulti m, f
         const int prow = inj ? LR + warp : row0 + r;
 #pragma unroll
         for (int k = 0; k < T; ++k) {
-            const int4 x4 = *reinterpret_cast<const int4*>(&sbuf.xq[k][lane * 16]);
-            const float prod = (dq[r] * xd[k][blk]) * (float) gr_dot16_i8(qv[r], x4);
+            const int4 x4 = *reinterpret_cast<const int4*>(&sm.xq[k][lane * 16]);
+            const float prod = (dq[r] * sm.xd[k][blk]) * (float) gr_dot16_i8(qv[r], x4);
             const float v = warp_sum(prod);
             if (lane == 0)
                 part[((size_t) k * P_NKC + kc) * PR + prow] = v;
+        }
+    }
+}
+
+template <class Shape, int T>
+__global__ void __launch_bounds__(THREADS) gr_down_q8_planar_kernel(GrMulti m, float* __restrict__ part,
+                                                                    float* __restrict__ ssg) {
+    __shared__ __align__(16) GrDownPlanarSmem<Shape, T> sm;
+    gr_down_q8_planar_block<Shape, T>(m, blockIdx.x, blockIdx.y, sm, part, ssg);
+}
+
+/// Finishes an `up` block: stores `mixed` (and its q8_1 image) for the columns d0.. from g, the gated values
+/// [token][stream][column].
+template <class Shape, int HC = GrSizes<Shape>::HC>
+__device__ __forceinline__ void gr_store_mixed(const GrMulti& m, int T, int d0, const float (*g)[HC][Q32_COLS]) {
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    static_assert(Q32_COLS == 32, "one warp owns all Q32_COLS outputs of a token");
+    for (int k = warp; k < T; k += WARPS) {
+        float sum = 0.0f;
+#pragma unroll
+        for (int c = 0; c < HC; ++c)
+            sum += g[k][c][lane];
+        const float xi = sum / (float) HC;
+        m.a[k].mixed[d0 + lane] = xi;
+        if (m.a[0].q8_mixed != nullptr) {
+            float amax = fabsf(xi), qsum = xi;
+#pragma unroll
+            for (int o = 16; o > 0; o >>= 1)
+                amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, o));
+#pragma unroll
+            for (int o = 16; o > 0; o >>= 1)
+                qsum += __shfl_xor_sync(0xffffffffu, qsum, o);
+            const float d = q8_1_finite(q81_div(amax, 127.0f));
+            const int8_t qv = q8_1_quant(xi, d, amax);
+            GrQ81* y = reinterpret_cast<GrQ81*>(m.a[k].q8_mixed) + d0 / 32;
+            y->qs[lane] = qv;
+            if (lane == 0)
+                y->ds = q8_1_ds(d, qsum);
         }
     }
 }
@@ -2295,31 +2399,10 @@ __global__ void __launch_bounds__(THREADS) gr_up_q8_planar_q32_kernel(GrMulti m,
         }
     }
     __syncthreads();
-    static_assert(Q32_COLS == 32, "one warp owns all Q32_COLS outputs of a token");
-    for (int k = warp; k < T; k += WARPS) {
-        float sum = 0.0f;
-#pragma unroll
-        for (int c = 0; c < HC; ++c)
-            sum += g[k][c][lane];
-        const float xi = sum / (float) HC;
-        m.a[k].mixed[d0 + lane] = xi;
-        if (m.a[0].q8_mixed != nullptr) {
-            float amax = fabsf(xi), qsum = xi;
-#pragma unroll
-            for (int o = 16; o > 0; o >>= 1)
-                amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, o));
-#pragma unroll
-            for (int o = 16; o > 0; o >>= 1)
-                qsum += __shfl_xor_sync(0xffffffffu, qsum, o);
-            const float d = q8_1_finite(q81_div(amax, 127.0f));
-            const int8_t qv = q8_1_quant(xi, d, amax);
-            GrQ81* y = reinterpret_cast<GrQ81*>(m.a[k].q8_mixed) + d0 / 32;
-            y->qs[lane] = qv;
-            if (lane == 0)
-                y->ds = q8_1_ds(d, qsum);
-        }
-    }
+    gr_store_mixed<Shape>(m, T, d0, g);
 }
+
+#include "gr_q8_mma.cuh"
 
 template <class Shape, int T, class Sz = Q8Sizes<Shape>>
 __global__ void __launch_bounds__(THREADS) gr_down_q8_kernel(GrMulti m, float* __restrict__ part, float* __restrict__ ssg) {
@@ -2932,6 +3015,14 @@ void launch_q8_t(const GrMulti& m, float* part, float* ssg, cudaStream_t st, uns
     constexpr int LR = Sz::LR, UPM_BLOCKS = Sz::UPM_BLOCKS, Q8_RG = Sz::Q8_RG, Q8_NKC = Sz::Q8_NKC;
     if constexpr (Q8PlanarSizes<Shape>::kSupported) {
         if (planar) {
+#if !defined(__HIPCC__)
+            if constexpr (Q8MmaSizes<Shape>::kSupported) {
+                if (is_gr_q8_mma_wanted(T)) {
+                    launch_q8_mma<Shape, T>(m, part, ssg, st, stamp_buf, stamp_i0);
+                    return;
+                }
+            }
+#endif
             constexpr int P_RG = Q8PlanarSizes<Shape>::P_RG;
             constexpr int P_NKC = Q8PlanarSizes<Shape>::P_NKC;
             constexpr int Q32_BLOCKS = Sz::Q32_BLOCKS;
@@ -3010,6 +3101,9 @@ static bool gr_fast() {
 int g_gr_fast = -1;
 #endif
 void fused_gr_set_fast(int on) { g_gr_fast = on; }
+#if !defined(__HIPCC__)
+void fused_gr_set_q8_mma(int on) { g_gr_q8_mma = on; }
+#endif
 
 // STRATA_GR_V3: the stream-split hyper-connection read (gr_down_v3_kernel / gr_up_v3_kernel).  Another summation order than the default
 // read (~1e-7; a greedy tie can flip, so the answers are not byte-identical to 0.2.6's).  0.2.7: ON by default on a compute capability 12.0

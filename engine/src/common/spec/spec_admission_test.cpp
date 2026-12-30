@@ -1,7 +1,6 @@
 // Enumerate proposal and acceptance branches exactly; no Monte Carlo or GPU.
 #include "strata/common/kernels/spec_prob.hpp"
 #include "strata/common/spec/gated_proposal.hpp"
-#include "strata/common/spec/draft_policy.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -80,22 +79,15 @@ int main(int argc,char** argv) {
             }
         }
     }
-    // A planner must not learn from draws it may select, including discarded position-keyed lookahead.
-    strata::spec::DraftPolicy live(6);
-    for(int i=0;i<5;++i) { live.observe(false,4,3,24,1.0);live.observe(false,6,5,24,1.5); }
-    const auto request_plan=live;
-    auto short_chain=live,long_chain=live;
-    short_chain.observe(false,4,3,24,0.2);long_chain.observe(false,4,3,24,8.0);
-    const bool short_lookup=short_chain.choose(4,5,24).lookup,long_lookup=long_chain.choose(4,5,24).lookup;
-    check(!short_lookup && long_lookup,"draw-dependent chain time can change the actual policy choice");
-    Dist conditional{},planned{};
+    // A lookup replaces the drafter's guess before it is drawn. Were it taken because of the draw, p would change.
+    const Dist looked_up=judged(p,{1.0f,0.0f},0);   // (a fixed guess: a point mass)
+    check(equal(looked_up,p),"a looked-up guess preserves p");
+    Dist conditional{};
     for(int d=0;d<2;++d) {
-        const auto selected=(d==0?long_lookup:short_lookup)?p:judged(p,q,d);
-        const auto fixed=request_plan.choose(4,5,24).lookup?p:judged(p,q,d);
-        for(int i=0;i<2;++i) { conditional[i]+=q[d]*selected[i];planned[i]+=q[d]*fixed[i]; }
+        const auto selected=d==0?looked_up:judged(p,q,d);
+        for(int i=0;i<2;++i)conditional[i]+=q[d]*selected[i];
     }
-    check(equal(conditional,Dist{0.4375,0.5625}),"LEGACY negative: D-conditioned source without common first measure changes proposal law");
-    check(equal(planned,p),"request plan preserves p despite subsequent timing observations");
+    check(equal(conditional,Dist{0.4375,0.5625}),"negative control: a lookup chosen by the draw it replaces changes p");
     std::printf("spec_admission_test: %d Top compatibility cases, %d actual mu-packet cases, legacy negatives; %d failures\n",top_cases,proposal_cases,failures);
     return failures?1:0;
 }

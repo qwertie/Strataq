@@ -11,9 +11,9 @@ import { readGguf, type GgufFile } from './gguf.ts';
 /** Names the file of a picture reader's weights (llama.cpp's "mmproj" file). */
 export const PICTURE_READER_FILE = /^mmproj.*\.gguf$/i;
 
-/** Finds the weights of the picture reader (strata-vision) for the Qwen model whose (first) file is `modelFile`: an
- *  mmproj file among its companion folders whose output rows are as wide as the model's own, so that one Qwen
- *  model's reader is not taken for another's. Returns undefined if there is none. */
+/** Finds the weights of the picture reader (strata-vision) for the Qwen or Mistral model whose (first) file is
+ *  `modelFile`: an mmproj file among its companion folders whose output rows are as wide as the model's own, so that
+ *  one model's reader is not taken for another's. Returns undefined if there is none. */
 export async function findPictureReaderWeights(modelFile: string): Promise<string | undefined> {
     const model = (await readGguf(modelFile)).metadata;
     const width = model[`${model['general.architecture']}.embedding_length`];

@@ -5,10 +5,10 @@ import { pathToFileURL } from 'node:url';
 import sharp from 'sharp';
 import { afterAll, describe, expect, it } from 'vitest';
 
-import { fromAnthropic, fromOpenAI, fromResponses } from '../src/chat/messages.ts';
+import { fromAnthropic, fromOpenAI, fromResponses, type Conversation } from '../src/chat/messages.ts';
 import {
-    expandPictureTokens, fitDeepSeekSize, formatDeepSeekPictureFile, getDeepSeekSpanLength, getPictureFormat,
-    getReaderPicture, getRgbPicture, readPicture,
+    encodePrompt, expandPictureTokens, fitDeepSeekSize, formatDeepSeekPictureFile, getDeepSeekSpanLength,
+    getPictureFormat, getReaderPicture, getRgbPicture, readPicture,
 } from '../src/chat/pictures.ts';
 import { PictureReader, type PictureReaderCommand } from '../src/engine/picture-reader.ts';
 import { startPictures } from '../src/server/pictures.ts';
@@ -103,7 +103,7 @@ describe("DeepSeek V4.1's pictures", () => {
         await writeFile(path.join(pack, 'ds4.txt'), ['hidden_size 5120', 'vision.num_hidden_layers 24',
             'vision.patch_size 14', 'vision.downsample_ratio 3', 'vision.max_image_tokens 1024',
             `image_token_id ${imageToken}`].join('\n'));
-        const pictures = await startPictures({ pack }, { findId: () => undefined, encode: () => [] }, '');
+        const pictures = await startPictures({ pack }, { findId: () => undefined }, '');
         const a = await pictures.prepare(await makePng(42, 42, [0, 255, 0]));
         const b = await pictures.prepare(await makePng(84, 42, [0, 0, 255]));
         const request = await pictures.build([1, imageToken, 2, 3, imageToken, 4], [a, b]);
@@ -119,7 +119,7 @@ describe("DeepSeek V4.1's pictures", () => {
         await expect(pictures.build([1, 2], [a])).rejects.toThrow(/do not match/);
         await pictures.stop();
         await writeFile(path.join(pack, 'ds4.txt'), 'hidden_size 5120\n');
-        await expect(startPictures({ pack }, { findId: () => undefined, encode: () => [] }, ''))
+        await expect(startPictures({ pack }, { findId: () => undefined }, ''))
             .rejects.toThrow(/no vision tower/);
     });
 
@@ -132,12 +132,45 @@ describe("DeepSeek V4.1's pictures", () => {
 });
 
 describe('expandPictureTokens', () => {
-    it("repeats Qwen's placeholder after <|vision_start|> only, keeping a quoted one as text", () => {
-        const marker = { after: 10, literal: [7, 8] };
-        expect(expandPictureTokens([1, 10, 11, 12, 11, 2], 11, [3], marker))
-            .toEqual({ ids: [1, 10, 11, 11, 11, 12, 7, 8, 2], starts: [2] });
-        expect(() => expandPictureTokens([10, 11, 10, 11], 11, [1], marker)).toThrow(/do not match/);
-        expect(() => expandPictureTokens([10, 11], 11, [1, 1], marker)).toThrow(/do not match/);
+    it('repeats each placeholder, with `end` after each run if given', () => {
+        expect(expandPictureTokens([1, 11, 12, 11, 2], 11, [3, 1]))
+            .toEqual({ ids: [1, 11, 11, 11, 12, 11, 2], starts: [1, 5] });
+        expect(expandPictureTokens([3, 10, 4], 10, [2], 13)).toEqual({ ids: [3, 10, 10, 13, 4], starts: [1] });
+        expect(() => expandPictureTokens([11, 11], 11, [1])).toThrow(/do not match/);
+        expect(() => expandPictureTokens([11], 11, [1, 1])).toThrow(/do not match/);
+    });
+});
+
+describe('encodePrompt', () => {
+    /** A stand-in tokenizer: [IMG] is token 10 where special tokens are read, and any other character its code. */
+    const encode = (text: string, special = false) => text.split(special ? /(\[IMG\])/ : /(?!)/)
+        .flatMap(part => (special && part === '[IMG]' ? [10] : [...part].map(c => c.codePointAt(0)!)));
+    const render = (c: Conversation) => c.messages.map(m => (typeof m.content === 'string' ? m.content
+        : m.content.map(p => (p.type === 'text' ? p.text : '[IMG]')).join(''))
+        + JSON.stringify(m.tool_calls ?? '') + JSON.stringify(c.tools ?? '')).join('|');
+
+    it("keeps a placeholder that a message, a tool call or a tool quotes as text, but not a picture's", () => {
+        const conversation: Conversation = { kwargs: {}, tools: [{ name: 't', description: 'Finds [IMG]' }], messages: [
+            { role: 'user', content: [{ type: 'text', text: 'What is [IMG]?' }, { type: 'image', source: 'x' }] },
+            { role: 'assistant', content: '', tool_calls: [{ function: { name: 't', arguments: { q: '[IMG]' } } }] },
+            { role: 'tool', content: '[img] [IMG]' }] };
+        const { text, tokens } = encodePrompt(conversation, '[IMG]', render, encode);
+        expect(text).toBe(render(conversation));
+        expect(tokens.filter(t => t === 10)).toHaveLength(1);
+        expect(tokens.indexOf(10)).toBe('What is [IMG]?'.length);
+        const literal = encode('[IMG]').join();
+        expect(tokens.join().split(literal)).toHaveLength(1 + 6);   // (the message, the call, the result and 3 tools)
+    });
+
+    it('keeps the code points that Unicode reserves for programs, which stand for quotes meanwhile', () => {
+        const conversation: Conversation = { kwargs: {}, messages: [{ role: 'user', content: 'a \uFDD0 \uFDD1 b' }] };
+        expect(encodePrompt(conversation, '[IMG]', render, encode))
+            .toEqual({ text: render(conversation), tokens: encode(render(conversation)) });
+    });
+
+    it('changes nothing for a family that reads no pictures', () => {
+        const conversation: Conversation = { kwargs: {}, messages: [{ role: 'user', content: 'Is [IMG] kept?' }] };
+        expect(encodePrompt(conversation, undefined, render, encode).tokens).toContain(10);
     });
 });
 
@@ -184,9 +217,9 @@ describe('PictureReader (a stand-in program)', () => {
     it('can start again after all readers failed to start', async () => {
         const program = path.join(scratch, 'retry-reader.mjs');
         const cmd = { ...command('ok', false), args: [program, 'ok'] };
-        const ids: Record<string, number> = { '<|image_pad|>': 11, '<|vision_start|>': 10 };
+        const ids: Record<string, number> = { '<|image_pad|>': 11 };
         const pictures = await startPictures({ readers: [cmd] },
-            { findId: t => ids[t], encode: () => [7, 8] }, path.join(scratch, 'retry.log'));
+            { findId: t => ids[t] }, path.join(scratch, 'retry.log'));
         try {
             const png = await makePng(3, 3, [1, 1, 1]);
             await expect(pictures.prepare(png)).rejects.toThrow(/ended/);
@@ -199,17 +232,32 @@ describe('PictureReader (a stand-in program)', () => {
 
     it("gives the Qwen engine a picture's rows at its placeholder", async () => {
         await writeFile(fake, FAKE_READER);
-        const ids: Record<string, number> = { '<|image_pad|>': 11, '<|vision_start|>': 10 };
+        const ids: Record<string, number> = { '<|image_pad|>': 11 };
         const pictures = await startPictures({ readers: [command('ok', false)] },
-            { findId: t => ids[t], encode: () => [7, 8] }, path.join(scratch, 'q.log'));
+            { findId: t => ids[t] }, path.join(scratch, 'q.log'));
         const png = await makePng(3, 3, [1, 1, 1]);
         const picture = await pictures.prepare(png);
         expect(picture.tokens).toBe(png.length);
-        const request = await pictures.build([1, 10, 11, 12, 11], [picture]);
-        expect(request.ids).toEqual([1, 10, ...Array(png.length).fill(11), 12, 7, 8]);
+        const request = await pictures.build([1, 10, 11, 12], [picture]);
+        expect(request.ids).toEqual([1, 10, ...Array(png.length).fill(11), 12]);
         expect(request.keys.img_keys).toMatch(/^[0-9a-f]{16}$/);
         expect((await readFile(request.file)).readInt32LE(4)).toBe(png.length);
         await pictures.stop();
+    });
+
+    it("gives Mistral's engine a picture's rows at [IMG], with [IMG_END] after them", async () => {
+        await writeFile(fake, FAKE_READER);
+        const ids: Record<string, number> = { '[IMG]': 10, '[IMG_END]': 13 };
+        const pictures = await startPictures({ readers: [command('ok', false)] },
+            { findId: t => ids[t] }, path.join(scratch, 'm.log'));
+        const [a, b] = [await pictures.prepare(await makePng(3, 3, [1, 1, 1])),
+            await pictures.prepare(await makePng(9, 9, [1, 2, 3]))];
+        const request = await pictures.build([1, 3, 10, 50, 10, 4], [a, b]);
+        expect(request.ids).toEqual([1, 3, ...Array(a.tokens).fill(10), 13, 50, ...Array(b.tokens).fill(10), 13, 4]);
+        expect(request.keys.img_keys.split(',')).toHaveLength(2);
+        await pictures.stop();
+        await expect(startPictures({ readers: [command('ok', false)] },
+            { findId: () => undefined }, '')).rejects.toThrow(/no picture tokens/);
     });
 });
 

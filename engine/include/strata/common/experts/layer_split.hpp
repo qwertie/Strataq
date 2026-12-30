@@ -65,6 +65,9 @@ struct SplitProblem {
     /// When no placement can start: true chooses one by decode time alone (SplitPlan::start_unchecked), false gives
     /// no placement (the old engine first tries a smaller K/V window, split_walk.hpp)
     bool choose_unchecked = true;
+    /// Gives each card but the last as many layers as it can hold every profiled expert of, instead of searching for
+    /// the least predicted time (LayerSizes::fills_cards_in_order)
+    bool fills_cards_in_order = false;
     double miss_ms = 190.0;        ///< the predicted cost of a window whose routed experts no card holds
     /// Weights the profile by the coverage curve 1 - (1 - f)^cover_b of the held share f, not by (rank + 1)^-1.2
     bool coverage_curve = false;
@@ -110,6 +113,8 @@ struct LayerSizes {
     std::vector<uint64_t> fixed_state;    ///< per layer: a conversation's fixed state (recurrent state) bytes
     std::vector<uint64_t> token_bytes;    ///< per layer: a conversation's bytes per token (K/V)
     PromptPrice prompt;                   ///< what the model measured of its prompt path (zero: unknown)
+    /// SplitProblem::fills_cards_in_order: for a model that was measured to run faster that way (Mistral 5 Nano)
+    bool fills_cards_in_order = false;
 
     /// Gets what layers [lb, le) take on a card besides experts: their dense weights, and the state of
     /// `conversations` conversations of `tokens` tokens each.

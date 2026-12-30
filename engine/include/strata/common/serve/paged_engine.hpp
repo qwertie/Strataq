@@ -169,7 +169,8 @@ struct PagedSettings {
     /// them, those their pools lack from their copies in the RAM's page-locked pool (PagedModel::publish_residency's
     /// `host`); only an expert in neither pool is left to the CPU.  For app/scripts/model-parity.ts' gpu_stream setup.
     bool gpu_experts_only = false;
-    strata::spec::StepSettings step;               ///< --rows, --lookahead and --concurrent (get_default_concurrent)
+    /// --rows, --lookahead, --lookup-rows and --concurrent (get_default_concurrent)
+    strata::spec::StepSettings step{.lookup_rows = strata::spec::DraftPolicy::kMaxT};
 
     /// Gets vram_reserve_mib in bytes.
     uint64_t get_vram_reserve_bytes() const { return (uint64_t) vram_reserve_mib << 20; }
@@ -320,6 +321,10 @@ double get_popularity_decay(int64_t half_life);
 /// Gets the decode steps in which the factor `decay` per step halves a routing count, rounded to the live protocol's
 /// range (1 to INT32_MAX); 0 for 1, when counts never fade.
 int64_t get_half_life(double decay);
+
+/// Chooses the drafting settings that were not given, for a model with PagedModelFacts::plans_drafts: lookups beside a
+/// drafter, and as many guesses as its windows hold, of which the planner checks those that pay.
+void set_planned_draft_defaults(PagedSettings& s, bool has_drafter);
 
 /// Gets why the engine cannot decode with `s` on a model whose steps run at most `max_rows` rows (empty: it can).
 std::string get_step_settings_problem(const strata::spec::StepSettings& s, int max_rows);

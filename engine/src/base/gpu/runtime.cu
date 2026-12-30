@@ -61,6 +61,29 @@ int gpu_stream_query(void* stream) {
     return -1;
 }
 
+void* gpu_event_create() {
+    cudaEvent_t e = nullptr;
+    if (gpu::create_event_with_flags(&e, cudaEventDisableTiming) == cudaSuccess)
+        return (void*) e;
+    (void) cudaGetLastError();
+    return nullptr;
+}
+
+void gpu_event_destroy(void* event) {
+    if (event)
+        (void) gpu::destroy_event((cudaEvent_t) event);
+}
+
+bool gpu_event_record(void* event, void* stream) {
+    return gpu::record_event((cudaEvent_t) event, (cudaStream_t) stream) == cudaSuccess;
+}
+
+bool gpu_stream_wait_event(void* stream, void* event) {
+    return gpu::queue_wait_for_event((cudaStream_t) stream, (cudaEvent_t) event) == cudaSuccess;
+}
+
+bool gpu_event_synchronize(void* event) { return gpu::synchronize_event((cudaEvent_t) event) == cudaSuccess; }
+
 bool gpu_copy(void* dst, const void* src, size_t bytes) {
     if (gpu::copy(dst, src, bytes, cudaMemcpyDefault) == cudaSuccess)
         return true;
@@ -84,6 +107,12 @@ void* gpu_host_alloc_mapped(size_t bytes, void** device_view) {
 void gpu_host_free(void* p) { (void) strata::core::release_host(p); }
 
 bool gpu_set_device(int device) { return cudaSetDevice(device) == cudaSuccess; }
+
+int gpu_get_device() {
+    int device = 0;
+    (void) cudaGetDevice(&device);
+    return device;
+}
 
 std::string get_lost_context_error() {
     const cudaError_t sticky = cudaPeekAtLastError();

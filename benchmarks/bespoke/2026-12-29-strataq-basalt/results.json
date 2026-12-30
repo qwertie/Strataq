@@ -1,0 +1,981 @@
+[
+ {
+  "label": "qwen4-base",
+  "date": "2026-12-29T08:33:54.496Z",
+  "config": {
+   "model": "MODELS/Qwen4-35B-A3B-Unbound-Q6_K-Paired/Qwen4-35B-A3B-Unbound-Q6_K-Paired-00001-of-00002.gguf",
+   "arch": "qwen4exp",
+   "exe": "/nix/store/yf1yc2g21b7nyw0pifgqwz9q4skfh0c5-strataq-engines-0.3.0-rc1/release/strata-qwen4",
+   "lib_dirs": [
+    "/run/opengl-driver/lib"
+   ],
+   "args": [
+    "--max-context",
+    "16384",
+    "--draft-rule",
+    "speculative",
+    "--drafter",
+    "auto",
+    "--concurrent",
+    "1",
+    "--ssd-pause-mib",
+    "512",
+    "--mtp",
+    "MODELS/Qwen4-35B-A3B-Unbound-Q6_K-Paired/drafter",
+    "--lookahead",
+    "3",
+    "--draft-confidence-pct",
+    "75",
+    "--vram-reserve-mib",
+    "1024",
+    "--save-on-shutdown",
+    "off",
+    "--save-expert-profile",
+    "0",
+    "--expert-profile",
+    "WORK/qwen4.eprof"
+   ],
+   "gpu": [
+    0,
+    1
+   ],
+   "layer_split": 11
+  },
+  "rounds": [
+   {
+    "conv": {
+     "promptTokens": 49,
+     "reusedTokens": 0,
+     "answerTokens": 976,
+     "firstTokenMs": 443.04475000000093,
+     "lastTokenMs": 9173.848176,
+     "promptSpeed": 110.59830863586556,
+     "answerSpeed": 111.67357142602562,
+     "finish": "stop",
+     "start": "# B-Tree vs. LSM Tree\n\n## B-Tree\n\nA B-tree is a balanced, in-place data structure. Every node holds a sorted list of key",
+     "hash": "79cd079290b0",
+     "timings": {
+      "prompt_n": 49,
+      "prompt_ms": 426.003002,
+      "prompt_per_second": 115.02266361963336,
+      "predicted_n": 976,
+      "predicted_ms": 8776.239339,
+      "predicted_per_second": 111.2093645467068
+     }
+    },
+    "struct": {
+     "promptTokens": 109,
+     "reusedTokens": 0,
+     "answerTokens": 7230,
+     "firstTokenMs": 484.06004300000495,
+     "lastTokenMs": 47784.204843,
+     "promptSpeed": 225.1786768526955,
+     "answerSpeed": 152.8325131046956,
+     "finish": "stop",
+     "start": "[{\"id\":1,\"name\":\"item_1\",\"category\":\"alpha\",\"value\":7,\"active\":false,\"tags\":[\"t1\",\"t2\"]},{\"id\":2,\"name\":\"item_2\",\"catego",
+     "hash": "5551b25ed868",
+     "timings": {
+      "prompt_n": 109,
+      "prompt_ms": 441.430538,
+      "prompt_per_second": 246.92446629054922,
+      "predicted_n": 7230,
+      "predicted_ms": 47335.109385,
+      "predicted_per_second": 152.74074770155934
+     }
+    },
+    "prose": {
+     "promptTokens": 30,
+     "reusedTokens": 0,
+     "answerTokens": 1200,
+     "firstTokenMs": 971.1109880000004,
+     "lastTokenMs": 14910.807002999994,
+     "promptSpeed": 30.892452428928742,
+     "answerSpeed": 86.0133534267749,
+     "finish": "length",
+     "start": "# The Odyssey: An Enduring Exploration of Home, Identity, and the Human Condition\n\nHomer's *Odyssey* is not merely a tal",
+     "hash": "39e19cbffb85",
+     "timings": {
+      "prompt_n": 30,
+      "prompt_ms": 952.132973,
+      "prompt_per_second": 31.508204054183093,
+      "predicted_n": 1200,
+      "predicted_ms": 13955.982279,
+      "predicted_per_second": 85.98463196715844
+     }
+    }
+   },
+   {
+    "conv": {
+     "promptTokens": 49,
+     "reusedTokens": 44,
+     "answerTokens": 1061,
+     "firstTokenMs": 1090.3621589999966,
+     "lastTokenMs": 10287.617740999995,
+     "promptSpeed": 4.585632359605773,
+     "answerSpeed": 115.25177163441364,
+     "finish": "stop",
+     "start": "# B-Tree vs. LSM Tree\n\n## Core Design Philosophy\n\nA **B-tree** maintains data in sorted order through in-place updates. ",
+     "hash": "345b0915292e",
+     "timings": {
+      "prompt_n": 49,
+      "prompt_ms": 1076.496817,
+      "prompt_per_second": 45.51801661295576,
+      "predicted_n": 1061,
+      "predicted_ms": 9209.301657,
+      "predicted_per_second": 115.20960432363867
+     }
+    },
+    "struct": {
+     "promptTokens": 109,
+     "reusedTokens": 104,
+     "answerTokens": 7230,
+     "firstTokenMs": 383.50034400000004,
+     "lastTokenMs": 44905.145669000005,
+     "promptSpeed": 13.037797953057376,
+     "answerSpeed": 162.37045929523944,
+     "finish": "stop",
+     "start": "[{\"id\":1,\"name\":\"item_1\",\"category\":\"alpha\",\"value\":7,\"active\":false,\"tags\":[\"t1\",\"t2\"]},{\"id\":2,\"name\":\"item_2\",\"catego",
+     "hash": "5551b25ed868",
+     "timings": {
+      "prompt_n": 109,
+      "prompt_ms": 366.821621,
+      "prompt_per_second": 297.1471520758587,
+      "predicted_n": 7230,
+      "predicted_ms": 44535.973009,
+      "predicted_per_second": 162.3406767948897
+     }
+    },
+    "prose": {
+     "promptTokens": 30,
+     "reusedTokens": 25,
+     "answerTokens": 1200,
+     "firstTokenMs": 561.2211419999949,
+     "lastTokenMs": 12164.64465599999,
+     "promptSpeed": 8.909144053593131,
+     "answerSpeed": 103.3315726650293,
+     "finish": "length",
+     "start": "# The Odyssey: Homecoming, Identity, and the Art of Return\n\nHomer's *Odyssey* is not merely a tale of adventure. It is a",
+     "hash": "ba2d241dd254",
+     "timings": {
+      "prompt_n": 30,
+      "prompt_ms": 544.082182,
+      "prompt_per_second": 55.13872902384442,
+      "predicted_n": 1200,
+      "predicted_ms": 11618.678254,
+      "predicted_per_second": 103.28197181868532
+     }
+    }
+   }
+  ]
+ },
+ {
+  "label": "mistral-base",
+  "date": "2026-12-29T08:37:52.369Z",
+  "config": {
+   "model": "MODELS/Mistral-5-Nano-95B-A7B-Unbound-MXFP4_MOE-F32/Mistral-5-Nano-95B-A7B-Unbound-MXFP4_MOE-00001-of-00002.gguf",
+   "arch": "nemochonk",
+   "exe": "/nix/store/yf1yc2g21b7nyw0pifgqwz9q4skfh0c5-strataq-engines-0.3.0-rc1/release/strata-nemochonk",
+   "lib_dirs": [
+    "/run/opengl-driver/lib"
+   ],
+   "args": [
+    "--max-context",
+    "16384",
+    "--draft-rule",
+    "speculative",
+    "--drafter",
+    "auto",
+    "--concurrent",
+    "1",
+    "--ram-mib",
+    "30720",
+    "--vram-reserve-mib",
+    "1024",
+    "--ssd-pause-mib",
+    "0",
+    "--save-on-shutdown",
+    "off"
+   ],
+   "gpu": [
+    0,
+    1
+   ]
+  },
+  "rounds": [
+   {
+    "conv": {
+     "promptTokens": 39,
+     "reusedTokens": 0,
+     "answerTokens": 1200,
+     "firstTokenMs": 525.8958370000037,
+     "lastTokenMs": 17641.794189999993,
+     "promptSpeed": 74.15917232293994,
+     "answerSpeed": 70.0518298994131,
+     "finish": "length",
+     "start": "I'll respond to user: \"Explain how a B-tree differs from an LSM tree, with a worked example of each. About 600 words.\" I",
+     "hash": "ded880121e10",
+     "timings": {
+      "prompt_n": 39,
+      "prompt_ms": 437.722536,
+      "prompt_per_second": 89.09753734955059,
+      "predicted_n": 1200,
+      "predicted_ms": 17201.647988,
+      "predicted_per_second": 69.76075785512697
+     }
+    },
+    "struct": {
+     "promptTokens": 97,
+     "reusedTokens": 0,
+     "answerTokens": 7479,
+     "firstTokenMs": 570.999072000006,
+     "lastTokenMs": 53387.260762000005,
+     "promptSpeed": 169.87768414446563,
+     "answerSpeed": 141.58518154676312,
+     "finish": "stop",
+     "start": "I'll produce JSON array 200 objects exact keys order. No prose fence. Make sure the values are correct. I can generate m",
+     "hash": "35330a85ac8e",
+     "timings": {
+      "prompt_n": 97,
+      "prompt_ms": 492.646985,
+      "prompt_per_second": 196.8955518930051,
+      "predicted_n": 7479,
+      "predicted_ms": 52919.804857,
+      "predicted_per_second": 141.32705175708355
+     }
+    },
+    "prose": {
+     "promptTokens": 22,
+     "reusedTokens": 0,
+     "answerTokens": 1003,
+     "firstTokenMs": 624.4240040000004,
+     "lastTokenMs": 14836.901800000007,
+     "promptSpeed": 35.23247001888157,
+     "answerSpeed": 70.50142940466054,
+     "finish": "stop",
+     "start": "I'll write an essay on the Odyssey. Should decide scope, length, likely school essay. I'll produce polished essay with i",
+     "hash": "1d8baaf4d2bb",
+     "timings": {
+      "prompt_n": 22,
+      "prompt_ms": 550.900254,
+      "prompt_per_second": 39.93463397459243,
+      "predicted_n": 1003,
+      "predicted_ms": 14284.439593,
+      "predicted_per_second": 70.2162652913254
+     }
+    }
+   },
+   {
+    "conv": {
+     "promptTokens": 39,
+     "reusedTokens": 0,
+     "answerTokens": 1200,
+     "firstTokenMs": 537.5930629999784,
+     "lastTokenMs": 17771.96996799999,
+     "promptSpeed": 72.54557895960343,
+     "answerSpeed": 69.57025522936938,
+     "finish": "length",
+     "start": "I'll craft ~600 words explaining B-tree vs LSM tree with worked example each. Make sure it's accurate and clear. Should ",
+     "hash": "af00fa3e8811",
+     "timings": {
+      "prompt_n": 39,
+      "prompt_ms": 469.264721,
+      "prompt_per_second": 83.10874066324708,
+      "predicted_n": 1200,
+      "predicted_ms": 17301.173461,
+      "predicted_per_second": 69.35945718971138
+     }
+    },
+    "struct": {
+     "promptTokens": 97,
+     "reusedTokens": 0,
+     "answerTokens": 7473,
+     "firstTokenMs": 579.3107690000033,
+     "lastTokenMs": 53428.701382,
+     "promptSpeed": 167.44035359024966,
+     "answerSpeed": 141.38289795458914,
+     "finish": "stop",
+     "start": "I'll produce JSON array 200 objects exact keys order. No prose fence. Make sure the values are correct. I can generate m",
+     "hash": "514f5f2f507c",
+     "timings": {
+      "prompt_n": 97,
+      "prompt_ms": 494.177487,
+      "prompt_per_second": 196.28575269354593,
+      "predicted_n": 7473,
+      "predicted_ms": 52963.420046,
+      "predicted_per_second": 141.09738369443514
+     }
+    },
+    "prose": {
+     "promptTokens": 22,
+     "reusedTokens": 21,
+     "answerTokens": 1200,
+     "firstTokenMs": 364.81519500000286,
+     "lastTokenMs": 16694.470020000008,
+     "promptSpeed": 2.7411138946665643,
+     "answerSpeed": 73.42469959404053,
+     "finish": "length",
+     "start": "I should write an essay on the Odyssey. Should decide scope. User generic. I'll produce a well-structured essay, perhaps",
+     "hash": "72b7320d430c",
+     "timings": {
+      "prompt_n": 22,
+      "prompt_ms": 300.39622,
+      "prompt_per_second": 73.23660730484558,
+      "predicted_n": 1200,
+      "predicted_ms": 16393.197068,
+      "predicted_per_second": 73.20109646839023
+     }
+    }
+   }
+  ]
+ },
+ {
+  "label": "Z-qwen4-1",
+  "date": "2026-12-30T00:58:49.560Z",
+  "config": {
+   "model": "MODELS/Qwen4-35B-A3B-Unbound-Q6_K-Paired/Qwen4-35B-A3B-Unbound-Q6_K-Paired-00001-of-00002.gguf",
+   "arch": "qwen4exp",
+   "exe": "CHECKOUT/engine/build/strata-qwen4",
+   "lib_dirs": [
+    "/run/opengl-driver/lib"
+   ],
+   "args": [
+    "--max-context",
+    "16384",
+    "--draft-rule",
+    "speculative",
+    "--drafter",
+    "auto",
+    "--concurrent",
+    "1",
+    "--ssd-pause-mib",
+    "512",
+    "--mtp",
+    "MODELS/Qwen4-35B-A3B-Unbound-Q6_K-Paired/drafter",
+    "--vram-reserve-mib",
+    "1024",
+    "--save-on-shutdown",
+    "off",
+    "--save-expert-profile",
+    "0",
+    "--expert-profile",
+    "WORK/qwen4.eprof"
+   ],
+   "gpu": [
+    0,
+    1
+   ],
+   "layer_split": "auto"
+  },
+  "rounds": [
+   {
+    "conv": {
+     "promptTokens": 49,
+     "reusedTokens": 0,
+     "answerTokens": 1137,
+     "firstTokenMs": 268.9364480000004,
+     "lastTokenMs": 6923.132196000006,
+     "promptSpeed": 182.19917889299978,
+     "answerSpeed": 170.71935407692774,
+     "finish": "stop",
+     "start": "# B-Tree vs. LSM Tree\n\n## B-Tree: Balanced In-Place Updates\n\nA B-tree is a self-balancing tree structure where every nod",
+     "hash": "dfcedd275de6",
+     "timings": {
+      "prompt_n": 49,
+      "prompt_ms": 256.796755,
+      "prompt_per_second": 190.81238000846233,
+      "predicted_n": 1137,
+      "predicted_ms": 6663.761071,
+      "predicted_per_second": 170.62436481225393
+     }
+    },
+    "struct": {
+     "promptTokens": 109,
+     "reusedTokens": 0,
+     "answerTokens": 7230,
+     "firstTokenMs": 441.8834859999988,
+     "lastTokenMs": 14947.352562999993,
+     "promptSpeed": 246.6713589744793,
+     "answerSpeed": 498.3637524319961,
+     "finish": "stop",
+     "start": "[{\"id\":1,\"name\":\"item_1\",\"category\":\"alpha\",\"value\":7,\"active\":false,\"tags\":[\"t1\",\"t2\"]},{\"id\":2,\"name\":\"item_2\",\"catego",
+     "hash": "5551b25ed868",
+     "timings": {
+      "prompt_n": 109,
+      "prompt_ms": 428.253986,
+      "prompt_per_second": 254.52185750350492,
+      "predicted_n": 7230,
+      "predicted_ms": 14546.665466,
+      "predicted_per_second": 497.0211226001394
+     }
+    },
+    "prose": {
+     "promptTokens": 30,
+     "reusedTokens": 0,
+     "answerTokens": 1200,
+     "firstTokenMs": 746.4052599999995,
+     "lastTokenMs": 8973.454673,
+     "promptSpeed": 40.192642801043526,
+     "answerSpeed": 145.73876244202398,
+     "finish": "length",
+     "start": "# The Odyssey: Homecoming, Identity, and the Human Condition\n\nHomer's *Odyssey* endures as one of the foundational achie",
+     "hash": "d6b61f837925",
+     "timings": {
+      "prompt_n": 30,
+      "prompt_ms": 718.883795,
+      "prompt_per_second": 41.73136215986062,
+      "predicted_n": 1200,
+      "predicted_ms": 8252.827313,
+      "predicted_per_second": 145.40471458911284
+     }
+    }
+   },
+   {
+    "conv": {
+     "promptTokens": 49,
+     "reusedTokens": 44,
+     "answerTokens": 1013,
+     "firstTokenMs": 446.4767290000018,
+     "lastTokenMs": 6143.314016999997,
+     "promptSpeed": 11.198791953163543,
+     "answerSpeed": 177.64242663762047,
+     "finish": "stop",
+     "start": "# B-Tree vs. LSM Tree\n\n## B-Tree\n\nA B-tree is a balanced, self-ordering tree that stores data in sorted nodes. Every nod",
+     "hash": "d6d1ac841ea3",
+     "timings": {
+      "prompt_n": 49,
+      "prompt_ms": 434.711741,
+      "prompt_per_second": 112.71837261004643,
+      "predicted_n": 1013,
+      "predicted_ms": 5706.743643,
+      "predicted_per_second": 177.50928784799456
+     }
+    },
+    "struct": {
+     "promptTokens": 109,
+     "reusedTokens": 104,
+     "answerTokens": 7230,
+     "firstTokenMs": 345.61570100000245,
+     "lastTokenMs": 14694.896783999997,
+     "promptSpeed": 14.466935343310588,
+     "answerSpeed": 503.78830536426,
+     "finish": "stop",
+     "start": "[{\"id\":1,\"name\":\"item_1\",\"category\":\"alpha\",\"value\":7,\"active\":false,\"tags\":[\"t1\",\"t2\"]},{\"id\":2,\"name\":\"item_2\",\"catego",
+     "hash": "5551b25ed868",
+     "timings": {
+      "prompt_n": 109,
+      "prompt_ms": 332.518393,
+      "prompt_per_second": 327.8014157851412,
+      "predicted_n": 7230,
+      "predicted_ms": 14391.414229,
+      "predicted_per_second": 502.38287113096203
+     }
+    },
+    "prose": {
+     "promptTokens": 30,
+     "reusedTokens": 25,
+     "answerTokens": 1200,
+     "firstTokenMs": 216.96072499999718,
+     "lastTokenMs": 8345.223941999997,
+     "promptSpeed": 23.04564570384831,
+     "answerSpeed": 147.509986818873,
+     "finish": "length",
+     "start": "# The Odyssey: An Enduring Exploration of Home, Identity, and the Human Spirit\n\nHomer's *Odyssey* is not merely a story ",
+     "hash": "dc6a5c9bb20f",
+     "timings": {
+      "prompt_n": 30,
+      "prompt_ms": 200.721438,
+      "prompt_per_second": 149.46086625784335,
+      "predicted_n": 1200,
+      "predicted_ms": 8142.688106,
+      "predicted_per_second": 147.3714803242643
+     }
+    }
+   }
+  ]
+ },
+ {
+  "label": "Z-qwen4-2",
+  "date": "2026-12-30T01:04:31.293Z",
+  "config": {
+   "model": "MODELS/Qwen4-35B-A3B-Unbound-Q6_K-Paired/Qwen4-35B-A3B-Unbound-Q6_K-Paired-00001-of-00002.gguf",
+   "arch": "qwen4exp",
+   "exe": "CHECKOUT/engine/build/strata-qwen4",
+   "lib_dirs": [
+    "/run/opengl-driver/lib"
+   ],
+   "args": [
+    "--max-context",
+    "16384",
+    "--draft-rule",
+    "speculative",
+    "--drafter",
+    "auto",
+    "--concurrent",
+    "1",
+    "--ssd-pause-mib",
+    "512",
+    "--mtp",
+    "MODELS/Qwen4-35B-A3B-Unbound-Q6_K-Paired/drafter",
+    "--vram-reserve-mib",
+    "1024",
+    "--save-on-shutdown",
+    "off",
+    "--save-expert-profile",
+    "0",
+    "--expert-profile",
+    "WORK/qwen4.eprof"
+   ],
+   "gpu": [
+    0,
+    1
+   ],
+   "layer_split": "auto"
+  },
+  "rounds": [
+   {
+    "conv": {
+     "promptTokens": 49,
+     "reusedTokens": 0,
+     "answerTokens": 950,
+     "firstTokenMs": 284.5527789999978,
+     "lastTokenMs": 5926.212075999996,
+     "promptSpeed": 172.2000402603707,
+     "answerSpeed": 168.21292283719418,
+     "finish": "stop",
+     "start": "# B-Tree vs. LSM Tree\n\n## B-Tree\n\nA B-tree maintains data in a balanced tree structure where every node can hold multipl",
+     "hash": "ef5851f105d9",
+     "timings": {
+      "prompt_n": 49,
+      "prompt_ms": 271.007859,
+      "prompt_per_second": 180.80656472770406,
+      "predicted_n": 950,
+      "predicted_ms": 5652.759721,
+      "predicted_per_second": 168.0595048947066
+     }
+    },
+    "struct": {
+     "promptTokens": 109,
+     "reusedTokens": 0,
+     "answerTokens": 7230,
+     "firstTokenMs": 461.9111720000001,
+     "lastTokenMs": 15219.734641999996,
+     "promptSpeed": 235.97610667879664,
+     "answerSpeed": 489.84188045718656,
+     "finish": "stop",
+     "start": "[{\"id\":1,\"name\":\"item_1\",\"category\":\"alpha\",\"value\":7,\"active\":false,\"tags\":[\"t1\",\"t2\"]},{\"id\":2,\"name\":\"item_2\",\"catego",
+     "hash": "5551b25ed868",
+     "timings": {
+      "prompt_n": 109,
+      "prompt_ms": 448.036771,
+      "prompt_per_second": 243.2836031665803,
+      "predicted_n": 7230,
+      "predicted_ms": 14801.339989,
+      "predicted_per_second": 488.46928760322794
+     }
+    },
+    "prose": {
+     "promptTokens": 30,
+     "reusedTokens": 0,
+     "answerTokens": 1200,
+     "firstTokenMs": 471.9998690000066,
+     "lastTokenMs": 8742.802936000007,
+     "promptSpeed": 63.55933967430737,
+     "answerSpeed": 144.96778490397585,
+     "finish": "length",
+     "start": "# The Odyssey: An Enduring Exploration of Home, Identity, and the Human Spirit\n\nHomer's *Odyssey* is not merely a tale o",
+     "hash": "85efeecd18ed",
+     "timings": {
+      "prompt_n": 30,
+      "prompt_ms": 450.846584,
+      "prompt_per_second": 66.54148232384078,
+      "predicted_n": 1200,
+      "predicted_ms": 8289.934021,
+      "predicted_per_second": 144.75386619002865
+     }
+    }
+   },
+   {
+    "conv": {
+     "promptTokens": 49,
+     "reusedTokens": 44,
+     "answerTokens": 792,
+     "firstTokenMs": 444.58882299999823,
+     "lastTokenMs": 5296.133474999995,
+     "promptSpeed": 11.246346604624426,
+     "answerSpeed": 163.0408574460752,
+     "finish": "stop",
+     "start": "## B-Tree vs. LSM Tree\n\n### Core Design Philosophy\n\nA **B-tree** organizes data in a balanced tree structure where every",
+     "hash": "5bfaf44557f6",
+     "timings": {
+      "prompt_n": 49,
+      "prompt_ms": 432.771639,
+      "prompt_per_second": 113.22368562141384,
+      "predicted_n": 792,
+      "predicted_ms": 4861.332352,
+      "predicted_per_second": 162.91829948103907
+     }
+    },
+    "struct": {
+     "promptTokens": 109,
+     "reusedTokens": 104,
+     "answerTokens": 7230,
+     "firstTokenMs": 350.6866310000041,
+     "lastTokenMs": 15364.851609000005,
+     "promptSpeed": 14.257743403967803,
+     "answerSpeed": 481.4786576937532,
+     "finish": "stop",
+     "start": "[{\"id\":1,\"name\":\"item_1\",\"category\":\"alpha\",\"value\":7,\"active\":false,\"tags\":[\"t1\",\"t2\"]},{\"id\":2,\"name\":\"item_2\",\"catego",
+     "hash": "5551b25ed868",
+     "timings": {
+      "prompt_n": 109,
+      "prompt_ms": 338.391056,
+      "prompt_per_second": 322.1125324305262,
+      "predicted_n": 7230,
+      "predicted_ms": 15054.947957,
+      "predicted_per_second": 480.2407833391622
+     }
+    },
+    "prose": {
+     "promptTokens": 30,
+     "reusedTokens": 25,
+     "answerTokens": 1200,
+     "firstTokenMs": 214.53411499998765,
+     "lastTokenMs": 8064.676722999997,
+     "promptSpeed": 23.306316573474984,
+     "answerSpeed": 152.73607880423853,
+     "finish": "length",
+     "start": "# The Odyssey: An Enduring Exploration of Home, Identity, and the Human Condition\n\n## Introduction\n\nHomer's *Odyssey*, c",
+     "hash": "83183bf992f7",
+     "timings": {
+      "prompt_n": 30,
+      "prompt_ms": 199.081841,
+      "prompt_per_second": 150.69179513966822,
+      "predicted_n": 1200,
+      "predicted_ms": 7863.820649,
+      "predicted_per_second": 152.5975799247911
+     }
+    }
+   }
+  ]
+ },
+ {
+  "label": "Z-mistral-1",
+  "date": "2026-12-30T01:01:30.540Z",
+  "config": {
+   "model": "MODELS/Mistral-5-Nano-95B-A7B-Unbound-MXFP4_MOE-F32/Mistral-5-Nano-95B-A7B-Unbound-MXFP4_MOE-00001-of-00002.gguf",
+   "arch": "nemochonk",
+   "exe": "CHECKOUT/engine/build/strata-nemochonk",
+   "lib_dirs": [
+    "/run/opengl-driver/lib"
+   ],
+   "args": [
+    "--max-context",
+    "16384",
+    "--draft-rule",
+    "speculative",
+    "--drafter",
+    "auto",
+    "--concurrent",
+    "1",
+    "--ram-mib",
+    "30720",
+    "--vram-reserve-mib",
+    "1024",
+    "--ssd-pause-mib",
+    "0",
+    "--save-on-shutdown",
+    "off"
+   ],
+   "gpu": [
+    0,
+    1
+   ]
+  },
+  "rounds": [
+   {
+    "conv": {
+     "promptTokens": 39,
+     "reusedTokens": 0,
+     "answerTokens": 1200,
+     "firstTokenMs": 511.4323979999972,
+     "lastTokenMs": 16013.444892,
+     "promptSpeed": 76.25641268037191,
+     "answerSpeed": 77.34479639105365,
+     "finish": "length",
+     "start": "I should craft a response ~600 words explaining B-tree vs LSM tree with worked example each. Should be accurate, clear. ",
+     "hash": "f437262ab9f2",
+     "timings": {
+      "prompt_n": 39,
+      "prompt_ms": 400.083471,
+      "prompt_per_second": 97.47965818862835,
+      "predicted_n": 1200,
+      "predicted_ms": 15611.991109,
+      "predicted_per_second": 76.863994580949
+     }
+    },
+    "struct": {
+     "promptTokens": 97,
+     "reusedTokens": 0,
+     "answerTokens": 7290,
+     "firstTokenMs": 480.9815329999983,
+     "lastTokenMs": 19834.049756000008,
+     "promptSpeed": 201.67094440193475,
+     "answerSpeed": 376.6327858720325,
+     "finish": "stop",
+     "start": "I'll produce JSON array 200 objects exact keys order. No prose fence. Make sure the values are correct. I can generate m",
+     "hash": "c8628ae10154",
+     "timings": {
+      "prompt_n": 97,
+      "prompt_ms": 431.667649,
+      "prompt_per_second": 224.70991334354085,
+      "predicted_n": 7290,
+      "predicted_ms": 19442.112264,
+      "predicted_per_second": 374.95925859344686
+     }
+    },
+    "prose": {
+     "promptTokens": 22,
+     "reusedTokens": 0,
+     "answerTokens": 1200,
+     "firstTokenMs": 325.9926120000018,
+     "lastTokenMs": 14021.394486000005,
+     "promptSpeed": 67.48619198768797,
+     "answerSpeed": 87.54763175487666,
+     "finish": "length",
+     "start": "I need to write an essay on the Odyssey. Should decide length, style. User simple. I'll produce a coherent literary essa",
+     "hash": "a6478c30b03b",
+     "timings": {
+      "prompt_n": 22,
+      "prompt_ms": 239.594217,
+      "prompt_per_second": 91.82191571844157,
+      "predicted_n": 1200,
+      "predicted_ms": 13779.407622,
+      "predicted_per_second": 87.08647228666764
+     }
+    }
+   },
+   {
+    "conv": {
+     "promptTokens": 39,
+     "reusedTokens": 0,
+     "answerTokens": 1200,
+     "firstTokenMs": 372.86244100000476,
+     "lastTokenMs": 14713.221902000005,
+     "promptSpeed": 104.59621488129318,
+     "answerSpeed": 83.61017750362514,
+     "finish": "length",
+     "start": "I'll respond to the user: \"Explain how a B-tree differs from an LSM tree, with a worked example of each. About 600 words",
+     "hash": "6977f966e20b",
+     "timings": {
+      "prompt_n": 39,
+      "prompt_ms": 296.521946,
+      "prompt_per_second": 131.52483492739523,
+      "predicted_n": 1200,
+      "predicted_ms": 14415.411118,
+      "predicted_per_second": 83.24424396759684
+     }
+    },
+    "struct": {
+     "promptTokens": 97,
+     "reusedTokens": 0,
+     "answerTokens": 7562,
+     "firstTokenMs": 492.965909999999,
+     "lastTokenMs": 21988.366355000006,
+     "promptSpeed": 196.76817003431373,
+     "answerSpeed": 351.7496693930513,
+     "finish": "stop",
+     "start": "I'll produce JSON array 200 objects exact keys order. No prose fence. Make sure the values are correct. I can generate m",
+     "hash": "fa6213cf87b7",
+     "timings": {
+      "prompt_n": 97,
+      "prompt_ms": 432.212092,
+      "prompt_per_second": 224.4268538419328,
+      "predicted_n": 7562,
+      "predicted_ms": 21584.637519,
+      "predicted_per_second": 350.3417647548404
+     }
+    },
+    "prose": {
+     "promptTokens": 22,
+     "reusedTokens": 21,
+     "answerTokens": 1200,
+     "firstTokenMs": 100.3074820000038,
+     "lastTokenMs": 13755.429147999996,
+     "promptSpeed": 9.969346055361674,
+     "answerSpeed": 87.80588187547247,
+     "finish": "length",
+     "start": "I'll write an essay on the Odyssey. Should decide length, style. User simple request. I'll produce coherent essay, likel",
+     "hash": "2be1bf792f85",
+     "timings": {
+      "prompt_n": 22,
+      "prompt_ms": 28.2942,
+      "prompt_per_second": 777.5445144234508,
+      "predicted_n": 1200,
+      "predicted_ms": 13725.873612,
+      "predicted_per_second": 87.4261292156214
+     }
+    }
+   }
+  ]
+ },
+ {
+  "label": "Z-mistral-2",
+  "date": "2026-12-30T01:07:09.997Z",
+  "config": {
+   "model": "MODELS/Mistral-5-Nano-95B-A7B-Unbound-MXFP4_MOE-F32/Mistral-5-Nano-95B-A7B-Unbound-MXFP4_MOE-00001-of-00002.gguf",
+   "arch": "nemochonk",
+   "exe": "CHECKOUT/engine/build/strata-nemochonk",
+   "lib_dirs": [
+    "/run/opengl-driver/lib"
+   ],
+   "args": [
+    "--max-context",
+    "16384",
+    "--draft-rule",
+    "speculative",
+    "--drafter",
+    "auto",
+    "--concurrent",
+    "1",
+    "--ram-mib",
+    "30720",
+    "--vram-reserve-mib",
+    "1024",
+    "--ssd-pause-mib",
+    "0",
+    "--save-on-shutdown",
+    "off"
+   ],
+   "gpu": [
+    0,
+    1
+   ]
+  },
+  "rounds": [
+   {
+    "conv": {
+     "promptTokens": 39,
+     "reusedTokens": 0,
+     "answerTokens": 1200,
+     "firstTokenMs": 500.0511570000017,
+     "lastTokenMs": 14728.729132,
+     "promptSpeed": 77.99202032443227,
+     "answerSpeed": 84.26643726891993,
+     "finish": "length",
+     "start": "I should craft a response of about 600 words explaining B-tree vs LSM tree with worked example each. Make sure it's accu",
+     "hash": "4012517ebfc2",
+     "timings": {
+      "prompt_n": 39,
+      "prompt_ms": 392.96704,
+      "prompt_per_second": 99.24496466675679,
+      "predicted_n": 1200,
+      "predicted_ms": 14333.749401,
+      "predicted_per_second": 83.71850005388552
+     }
+    },
+    "struct": {
+     "promptTokens": 97,
+     "reusedTokens": 0,
+     "answerTokens": 7290,
+     "firstTokenMs": 522.5407189999969,
+     "lastTokenMs": 19856.031679999993,
+     "promptSpeed": 185.6314665498835,
+     "answerSpeed": 377.0141675243004,
+     "finish": "stop",
+     "start": "I'll produce JSON array 200 objects exact keys order. No prose fence. Make sure the values are correct. I can generate m",
+     "hash": "cd20d1596318",
+     "timings": {
+      "prompt_n": 97,
+      "prompt_ms": 464.909896,
+      "prompt_per_second": 208.6425796365496,
+      "predicted_n": 7290,
+      "predicted_ms": 19430.097859,
+      "predicted_per_second": 375.19111086840354
+     }
+    },
+    "prose": {
+     "promptTokens": 22,
+     "reusedTokens": 0,
+     "answerTokens": 1200,
+     "firstTokenMs": 330.74652899999637,
+     "lastTokenMs": 13876.102274999997,
+     "promptSpeed": 66.51619312987633,
+     "answerSpeed": 88.51742416245284,
+     "finish": "length",
+     "start": "I need to write an essay on the Odyssey. Should decide scope, length, structure. User simple. I should produce a polishe",
+     "hash": "7bd6b7b00600",
+     "timings": {
+      "prompt_n": 22,
+      "prompt_ms": 247.504884,
+      "prompt_per_second": 88.88713484942785,
+      "predicted_n": 1200,
+      "predicted_ms": 13626.762515,
+      "predicted_per_second": 88.06200289166777
+     }
+    }
+   },
+   {
+    "conv": {
+     "promptTokens": 39,
+     "reusedTokens": 0,
+     "answerTokens": 1200,
+     "firstTokenMs": 338.39843600000313,
+     "lastTokenMs": 13739.341251999998,
+     "promptSpeed": 115.24875960124012,
+     "answerSpeed": 89.47131679186478,
+     "finish": "length",
+     "start": "I should craft a response ~600 words explaining B-tree vs LSM tree with worked example each. Should be accurate, clear. ",
+     "hash": "d868d63cd8a2",
+     "timings": {
+      "prompt_n": 39,
+      "prompt_ms": 268.411414,
+      "prompt_per_second": 145.2993351467535,
+      "predicted_n": 1200,
+      "predicted_ms": 13469.720109,
+      "predicted_per_second": 89.08871084843119
+     }
+    },
+    "struct": {
+     "promptTokens": 97,
+     "reusedTokens": 0,
+     "answerTokens": 7686,
+     "firstTokenMs": 504.24720099999104,
+     "lastTokenMs": 22339.611860999983,
+     "promptSpeed": 192.36596615238668,
+     "answerSpeed": 351.95198796373126,
+     "finish": "stop",
+     "start": "I'll produce JSON array 200 objects exact keys order. No prose fence. Make sure the values are correct. I can generate m",
+     "hash": "90a1d0b2d116",
+     "timings": {
+      "prompt_n": 97,
+      "prompt_ms": 427.504299,
+      "prompt_per_second": 226.89830307414056,
+      "predicted_n": 7686,
+      "predicted_ms": 21939.289725,
+      "predicted_per_second": 350.3303933874277
+     }
+    },
+    "prose": {
+     "promptTokens": 22,
+     "reusedTokens": 21,
+     "answerTokens": 1200,
+     "firstTokenMs": 107.85056099999929,
+     "lastTokenMs": 13678.964626,
+     "promptSpeed": 9.27208899729327,
+     "answerSpeed": 88.3494158443653,
+     "finish": "length",
+     "start": "I should respond to user \"Write an essay on the Odyssey.\" I'll produce essay. Should decide length, scope. I should writ",
+     "hash": "078bf66fd20d",
+     "timings": {
+      "prompt_n": 22,
+      "prompt_ms": 37.29076,
+      "prompt_per_second": 589.9584776496912,
+      "predicted_n": 1200,
+      "predicted_ms": 13639.820544,
+      "predicted_per_second": 87.97769707665736
+     }
+    }
+   }
+  ]
+ }
+]

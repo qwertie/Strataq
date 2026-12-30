@@ -2,6 +2,7 @@
 #include "strata/common/experts/card_rules.hpp"
 
 #include <algorithm>
+#include <numeric>
 #include <cmath>
 
 namespace strata::core {
@@ -76,6 +77,52 @@ ExpertPlacement place_experts(const std::vector<CardPool>& cards, const std::vec
         (void) place(k, r);
     }
     return p;
+}
+
+LendingPlan plan_lending(const std::vector<LendingCard>& cards, uint64_t dense_bytes, uint64_t expert_bytes,
+                         uint64_t ram_bytes, bool forced) {
+    LendingPlan plan;
+    const LendingCard* main = nullptr;
+    for (const LendingCard& card : cards)
+        if (card.room >= dense_bytes + kLeastMainExperts && (main == nullptr || card.speed >= main->speed))
+            main = &card;
+    if (main == nullptr) {
+        plan.refusal = "no GPU has room for every layer";
+        return plan;
+    }
+    uint64_t room = main->room;
+    for (const LendingCard& card : cards)
+        if (&card != main && card.room >= kLeastLentExperts) {
+            plan.lenders.push_back(card.device);
+            room += card.room;
+        }
+    const uint64_t lacking = expert_bytes - std::min(expert_bytes, main->room - dense_bytes);
+    if (plan.lenders.empty())
+        plan.refusal = "no other GPU has room for experts";
+    else if (!forced && room >= dense_bytes + expert_bytes)
+        plan.refusal = "the GPUs hold every expert when they split the layers";
+    else if (!forced && ram_bytes < lacking)
+        plan.refusal = "RAM has no room for copies of the experts that one GPU would lack";
+    if (plan.refusal.empty())
+        plan.main = main->device;
+    else
+        plan.lenders.clear();
+    return plan;
+}
+
+std::vector<size_t> get_listed_order(const std::vector<int>& devices, bool has_lenders) {
+    std::vector<size_t> order(devices.size());
+    std::iota(order.begin(), order.end(), (size_t) 0);
+    if (has_lenders)
+        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return devices[a] < devices[b]; });
+    return order;
+}
+
+std::vector<int64_t> get_in_card_order(const std::vector<int64_t>& listed, const std::vector<size_t>& order) {
+    std::vector<int64_t> cards(listed.empty() ? 0 : order.size());
+    for (size_t at = 0; at < cards.size(); ++at)
+        cards[order[at]] = listed[std::min(at, listed.size() - 1)];
+    return cards;
 }
 
 }  // namespace strata::core

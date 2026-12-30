@@ -70,6 +70,8 @@
      "Forces the AVX2 IQ3_S grid gather on (1) or off (0); unset lets the CPU check decide."},
     {"kq-split", Switch, Shared, Experimental,
      "Uses the decode-once multi-column kernels for K-quant and Q8_0 formats on the GPU; off by default."},
+    {"check-lent-experts", Switch, Shared, Debug,
+     "Counts the experts that two GPUs' pools hold at once and those that both compute; says so after each answer."},
     {"lane-timeline", Text, Shared, Debug,
      "Appends one line per CPU-expert lane request to the file named by the value: when each step of it started "
      "and ended, per pool thread. Off by default."},
@@ -143,6 +145,9 @@
      "Lets CPUs with AVX-512 VNNI but no VBMI use the AVX-512 expert path (changes output). Off by default."},
     {"w4a8-cfg", Int, Shared, Experimental,
      "Picks one of four tile configurations (0 to 3) for the W4A8 IQ4 expert kernel. Default 0."},
+    {"whole-row-experts", Switch, Shared, Rollback,
+     "Loads whole rows of Q6_K, Q8_0 and MXFP4 experts at once (NVIDIA from Ampere on). On by default; 0 uses the "
+     "older kernels."},
     // ---- The paged engines (strata-qwen4, strata-ds41): paged_start.cpp, read_paged_settings; `true`: live
     {"route-log", Text, Shared, Debug,
      "Writes each decoded token's router inputs and expert picks (strata-ds41: and where each picked expert was) to "

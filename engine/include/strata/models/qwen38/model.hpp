@@ -155,6 +155,8 @@ public:
     int64_t count_gpu_held() const;
     /// Copies `host_res` to the device table `dst` (CUDA0's or a stage's) and waits for the copy.
     cudaError_t put_residency(int32_t* dst) const;
+    /// Uploads `slots` there instead, a residency table of the same size.
+    cudaError_t put_residency(int32_t* dst, const std::vector<int32_t>& slots) const;
     /// Gets what a verify window on CUDA0 knows of the expert cache: the residency tables and the slots.
     strata::core::VerifyHits get_verify_hits() const;
     /// Gets what a layer split's later stage `st`'s verify windows know of its own expert cache.
@@ -163,8 +165,8 @@ public:
     /// Tells whether the host has the memory for the prompt path's default CPU share (and says why not on stderr).
     bool is_cpu_share_default_ok();
     /// Arms the prompt path's CPU share as a one-conversation run does: by default when one GPU's cache leaves experts
-    /// for the CPU and the host has the memory for it.
-    void arm_prompt_cpu_share();
+    /// for the CPU and the host has the memory for it.  `link_gbps`: how fast the first layers' card reads RAM.
+    void arm_prompt_cpu_share(double link_gbps);
 
     /// Tells the prompt path the share of the expert bytes that are pinned in RAM (it sizes its streamed ring and the
     /// slots it may borrow by it).

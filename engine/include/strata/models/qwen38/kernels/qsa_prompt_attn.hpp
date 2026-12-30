@@ -28,8 +28,12 @@ namespace strata::kernels {
 
 /// Same arguments and output as `qsa_decode_attn_batch` minus the scratch. Returns false (nothing launched) when the
 /// geometry is not 24 heads / 2 KV heads / 256: the caller then uses the old kernel.
+/// `scratch` (device memory that the call may overwrite, about 2 KB a query; optional): with it, CUDA's int8 and FP16
+/// K/V of a model with 8 query heads per KV head (Qwen4-35B-A3B) goes to the kernels that read the cells of eight
+/// neighbouring queries once (qsa_prompt_union.cuh; --prompt-attn-union 0 turns them off).
 bool qsa_prompt_attn_batch(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps,
-                           int64_t cap, const QsaShapes& s, float* attn, int64_t n_q, void* stream);
+                           int64_t cap, const QsaShapes& s, float* attn, int64_t n_q, void* stream,
+                           void* scratch = nullptr, uint64_t scratch_bytes = 0);
 
 /// HIP only (false in every other build and for every pool/device the matrix-core kernel does not take): the same attention
 /// with the layer's output gate applied in the epilogue - o16[t * ld16 + h * 256 + d] = half(attn * sigmoid(gate)) with

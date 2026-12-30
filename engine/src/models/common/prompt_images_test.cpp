@@ -24,8 +24,8 @@ int main() {
     std::string err;
     const auto read = [&](const std::vector<uint64_t>& keys) {
         err.clear();
-        return strata::models::read_prompt_images(path.string(), ids, 2, keys, positions, rows, pointers,
-                                                  hashes, err);
+        return strata::models::read_prompt_images(path.string(), ids, 248056, 2, keys, &positions, rows,
+                                                  pointers, hashes, err);
     };
     bool ok = read({});
     ok = ok && hashes.size() == 1 && hashes[0].start == 1 && pointers[0] == nullptr && pointers[1][0] == 1 &&
@@ -56,28 +56,35 @@ int main() {
     std::vector<std::pair<int64_t, uint64_t>> starts;
     positions.resize(ids32.size() * 3);
     err.clear();
-    ok = ok && strata::models::read_prompt_images(path.string(), ids32, 2, {123, 123}, positions, rows,
-                                                  pointers, starts, err);
+    ok = ok && strata::models::read_prompt_images(path.string(), ids32, 248056, 2, {123, 123}, &positions,
+                                                  rows, pointers, starts, err);
     ok = ok && starts.size() == 2 && starts[0].first == 1 && starts[1].first == 6 &&
          starts[0].second == keyed && starts[1].second == keyed && rows.size() == 16 &&
          pointers[1] == rows.data() && pointers[6] == rows.data() + 8 && pointers[9] == rows.data() + 14 &&
          pointers[10] == nullptr && positions[18] == 4 && positions[30] == 6;
     for (const auto& [bad_ids, expected] : std::vector<std::pair<std::vector<int32_t>, std::string>>{
-             {{10, 248056, 11, 12, 13}, "image 1 has 4 rows but fewer <|image_pad|> tokens"},
+             {{10, 248056, 11, 12, 13}, "image 1 has 4 rows but fewer image tokens"},
              {{10, 248056, 248056, 248056, 248056, 11}, "the embeddings file has more images than the prompt"},
              {{10, 248056, 248056, 248056, 248056, 11, 248056, 248056, 248056, 248056},
               "the prompt cannot end in an image"}}) {
         err.clear();
-        ok = ok && !strata::models::read_prompt_images(path.string(), bad_ids, 2, {}, positions, rows,
+        ok = ok && !strata::models::read_prompt_images(path.string(), bad_ids, 248056, 2, {}, &positions, rows,
                                                        pointers, starts, err) && err == expected;
     }
+    // a model with an image token of its own that counts a picture's cells like text (Mistral's)
+    const std::vector<int64_t> mistral = {3, 10, 10, 10, 10, 13, 10, 10, 10, 10, 13};
+    err.clear();
+    ok = ok && strata::models::read_prompt_images(path.string(), mistral, 10, 2, {}, nullptr, rows, pointers, starts,
+                                                  err);
+    ok = ok && starts.size() == 2 && starts[0].first == 1 && starts[1].first == 6 && pointers[0] == nullptr &&
+         pointers[4] == rows.data() + 6 && pointers[5] == nullptr && pointers[6] == rows.data() + 8;
     {
         std::ofstream out(path, std::ios::binary);
         const int32_t oversized[] = {0x31455653, 12, 3, 4, 2};
         out.write(reinterpret_cast<const char*>(oversized), sizeof oversized);
     }
     err.clear();
-    ok = ok && !strata::models::read_prompt_images(path.string(), ids32, 2, {}, positions, rows,
+    ok = ok && !strata::models::read_prompt_images(path.string(), ids32, 248056, 2, {}, &positions, rows,
                                                    pointers, starts, err) &&
          err == "bad embeddings file (expected strata-vision records of width 2)";
     {

@@ -45,7 +45,8 @@ size_t get_find_cells_scratch_bytes(int64_t cells, int n_tok);
 
 /// out[t][h] = sum_c softmax_c(q[t][h] . key(c) / 16) value(c) over the cells of token t: `ids` from find_cells, or
 /// without them all rows up to its own (at most kTopK).  `q` and `out`: [n_tok][16][256].  How the tokens are cut into
-/// calls does not change a bit of the results.
+/// calls of up to 16 does not change a bit of the results; more take a kernel of their own on NVIDIA cards, which rounds
+/// differently, but gives a token the same bits in any call.
 void attend(const models::KvRows& kv, int64_t first, const float* q, const int32_t* ids, float* out, int n_tok,
             void* scratch, void* stream);
 /// Gets the size of `scratch` for calls of any number of tokens up to `max_tokens`.

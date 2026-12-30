@@ -82,6 +82,8 @@ const EXAMPLE_TOKENS = 500_000;
 
 /** The families whose engines take the settings that strata-nemochonk and strata-glimmer do not have (yet). */
 const QWEN_AND_DEEPSEEK: ModelFamily[] = ['qwen', 'deepseek41'];
+/** The families whose models read pictures. */
+const WITH_PICTURES: ModelFamily[] = ['qwen', 'deepseek41', 'nemochonk'];
 /** The families whose models have experts. */
 const WITH_EXPERTS: ModelFamily[] = ['qwen', 'deepseek41', 'nemochonk'];
 /** The families whose engines have a drafter. */
@@ -188,9 +190,9 @@ export const SETTINGS: readonly SettingInfo[] = [
         min: 0,
         help: t('Graphics memory left free on each GPU for other programs and for the engine\'s buffers outside the '
             + 'pools. If the GPU pool size is too large to leave this reserve, you get a smaller pool than you asked '
-            + 'for. A change applies when a pool next grows. A Qwen model\'s picture reader is a separate program that '
-            + 'starts with the first picture and takes graphics memory outside the pool; if it cannot start on the '
-            + 'GPU, it reads pictures on the CPU instead.', 'setting.vram-reserve-mib'),
+            + 'for. A change applies when a pool next grows. A Qwen or Mistral model\'s picture reader is a separate '
+            + 'program that starts with the first picture and takes graphics memory outside the pool; if it cannot '
+            + 'start on the GPU, it reads pictures on the CPU instead.', 'setting.vram-reserve-mib'),
     },
     {
         flag: '--concurrent', live: true, label: t('Conversations at once'), kind: 'int', min: 1,
@@ -284,9 +286,15 @@ export const SETTINGS: readonly SettingInfo[] = [
     },
     {
         flag: '--suffix-draft', live: true, label: t('Suffix drafting'), kind: 'int', min: 0,
-        families: ['qwen'],
-        help: t('Guess from an earlier repeat of the last N or more tokens of the conversation (0: off).',
-            'setting.suffix-draft'),
+        families: ['qwen', 'nemochonk'],
+        help: t('Guess from an earlier repeat of the last N or more tokens of the conversation, and how a table or list '
+            + 'goes on (0: off).', 'setting.suffix-draft'),
+    },
+    {
+        flag: '--lookup-rows', live: true, label: t('Max rows for suffix drafting'), kind: 'int', min: 1, max: 16,
+        families: ['qwen', 'nemochonk'],
+        help: t('The most rows a step may use to check suffix drafting\'s guesses while one conversation answers alone. '
+            + 'The engine uses as many as pay off.', 'setting.lookup-rows'),
     },
     {
         flag: '--lookup-chain', live: true, label: t('Lookup chain'), kind: 'int', min: 0,
@@ -397,15 +405,15 @@ export const SETTINGS: readonly SettingInfo[] = [
         help: t('Fills the GPU with the experts this profile lists at start, instead of learning them from use. '
             + 'Default: for a Qwen model, the profile its engine learned from your use and saved in the model\'s '
             + 'pack (strataq-packs/<model>/expert-profile.bin), or before the first save, the profile for Qwen3.8 '
-            + 'in Strataq\'s data folder if it fits the model; for DeepSeek, the profile in its pack, which Strataq '
-            + 'copies there from its data/dsv41 folder.', 'setting.expert-profile'),
+            + 'or Qwen4 in Strataq\'s data folder if it fits the model; for DeepSeek, the profile in its pack, which '
+            + 'Strataq copies there from its data/dsv41 folder.', 'setting.expert-profile'),
     },
     {
         flag: '--vision', label: t('Read pictures'), kind: 'switch', default: 'on',
-        families: QWEN_AND_DEEPSEEK,
-        help: t('Lets the model read pictures in messages; on unless set to off. A Qwen model needs the file of its '
-            + 'picture reader (mmproj-....gguf) beside the model or in the folder above, and the picture reader '
-            + 'program (strata-vision) built. DeepSeek reads pictures itself, with the same file beside it.',
+        families: WITH_PICTURES,
+        help: t('Lets the model read pictures in messages; on unless set to off. A Qwen or Mistral model needs the '
+            + 'file of its picture reader (mmproj-....gguf) beside the model or in the folder above, and the picture '
+            + 'reader program (strata-vision) built. DeepSeek reads pictures itself, with the same file beside it.',
             'setting.vision'),
     },
 ];

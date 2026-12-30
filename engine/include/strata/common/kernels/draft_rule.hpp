@@ -146,6 +146,12 @@ inline bool parse_draft_rule(const std::string& text, DraftRule& rule) {
     return true;
 }
 
+/// Tells whether answers are drawn from the same distribution under `rule` as without guesses.  The other rules keep
+/// a guess that is only likely enough, so what is guessed changes the answers.
+inline bool keeps_distribution(DraftRule rule) {
+    return rule.kind == DraftRule::Exact || rule.kind == DraftRule::Speculative;
+}
+
 /// Gets the setting text parse_draft_rule reads back as `rule`.
 inline std::string get_draft_rule_name(DraftRule rule) {
     switch (rule.kind) {

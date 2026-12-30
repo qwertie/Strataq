@@ -202,6 +202,31 @@ int main() {
         CHECK((plan.cuts == std::vector<int64_t>{12, 24, 36}));
         check_fills(plan, kLayers);
     }
+    {   // Cards filled in order: the first one gets every layer that it can hold all experts of, and no more.
+        SplitProblem p = get_3060_3080(11 * kGiB, 19 * kGiB);
+        p.fills_cards_in_order = true;
+        const SplitPlan plan = plan_layer_split(p, log);
+        check_fills(plan, kLayers);
+        const auto holds_all = [&](int64_t lb, int64_t le) {
+            int64_t bytes = 0;
+            for (int64_t l = lb; l < le; ++l)
+                bytes += kExperts * p.expert_bytes(l);
+            return bytes <= p.room(0, lb, le);
+        };
+        CHECK(plan.cuts.size() == 1 && holds_all(0, plan.cuts[0]) && !holds_all(0, plan.cuts[0] + 1));
+        CHECK(plan.fills[0].held == plan.cuts[0] * kExperts);
+        p.can_run = [](int64_t lb, int64_t le) { return (le - lb) % 4 == 0; };
+        CHECK(plan_layer_split(p, log).cuts == std::vector<int64_t>{plan.cuts[0] / 4 * 4});
+        p.can_run = nullptr;
+        p.cards.push_back(p.cards[1]);   // more room than the model needs: the last card still gets a layer
+        p.room = [](int, int64_t, int64_t) { return (int64_t) (900 * kGiB); };
+        CHECK((plan_layer_split(p, log).cuts == std::vector<int64_t>{46, 47}));
+        p.room = [](int, int64_t, int64_t) { return (int64_t) 0; };
+        CHECK((plan_layer_split(p, log).cuts == std::vector<int64_t>{1, 2}));
+        LayerSizes sizes = get_sizes();
+        sizes.fills_cards_in_order = true;
+        CHECK(make_paged_split_problem(sizes, {kGiB, kGiB}, {1.0, 1.0}, {0, 0}, 1, 0).fills_cards_in_order);
+    }
     {   // a sizes table: the dense weights and both kinds of state count
         const LayerSizes s = get_sizes();
         CHECK(s.get_range_bytes(0, 4, 0, 0) == 4 * (56ull << 20));

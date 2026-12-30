@@ -31,7 +31,7 @@ int main() {
     CHECK(nv_default_env(8, 9).empty());
     CHECK(nv_default_env(7, 5).empty());
     const auto sm86 = nv_default_env(8, 6);
-    CHECK(sm86.size() == 7);
+    CHECK(sm86.size() == 8);
     CHECK(find(sm86, "pf-fused") && *find(sm86, "pf-fused") == "1");
     set_env("sm86-perf", "0");
     CHECK(nv_default_env(8, 6).empty());

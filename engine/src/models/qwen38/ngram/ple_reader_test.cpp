@@ -8,6 +8,7 @@
 // dedup slot mixed up shows as a mismatch rather than as plausible data.
 #include "strata/models/qwen38/kernels/ngram.hpp"
 #include "strata/models/qwen38/ngram/ple_reader.hpp"
+#include "strata/models/qwen38/ngram/row_read_ahead.hpp"
 #include "strata/base/platform/direct_file.hpp"
 
 #include <atomic>
@@ -239,6 +240,33 @@ void format_round_trip(const std::string& dir, const k::PleFormatInfo& f, uint32
             }
             CHECK(bad == 0, "%s: %s: gather_batch differs in %zu rows", f.name, name, bad);
         }
+    }
+    {   // RowReadAhead: the prompt path's gather then finds every row in the cache
+        k::PleTable t;
+        std::string err;
+        CHECK(t.open(path, err, k::PleIoOptions{}), "%s: open: %s", f.name, err.c_str());
+        k::PleConsts consts = k::ple_artifact_consts();
+        for (int h = 0; h < k::PLE_N_HEADS; ++h)
+            consts.vocab[h] = rows, consts.offset[h] = 0;
+        std::vector<int64_t> ids(3000);
+        for (int64_t& id : ids)
+            id = rng() % 1000;
+        strata::ngram::RowReadAhead ahead(t, consts);
+        ahead.start(ids, 100, 3000);
+        ahead.stop();   // (given up in the middle)
+        ahead.start(ids, 100, 3000);
+        ahead.wait(9999);
+        std::vector<uint32_t> want_rows(16 * 2900);
+        for (int64_t p = 100; p < 3000; ++p) {
+            const int32_t token = (int32_t) ids[(size_t) p], prev[2] = {(int32_t) ids[(size_t) p - 2],
+                                                                       (int32_t) ids[(size_t) p - 1]};
+            k::ngram_rows(&token, prev, 1, consts, want_rows.data() + (p - 100) * 16);
+        }
+        const uint64_t read = t.count_ssd_reads();
+        CHECK(read > 0, "%s: nothing was read ahead", f.name);
+        std::vector<float> out(want_rows.size() * PLE_HEAD_DIM);
+        CHECK(t.gather_batch(want_rows.data(), 2900, out.data(), err), "%s: %s", f.name, err.c_str());
+        CHECK(t.count_ssd_reads() == read, "%s: rows read ahead were read again", f.name);
     }
     std::filesystem::remove(path);
 }

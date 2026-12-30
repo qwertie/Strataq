@@ -80,6 +80,41 @@ int main() {
         CHECK(p.remote[30] == -1);
         CHECK(p.used[0] + p.used[1] == layers * n_expert * expert);
     }
+    {   // lending: GPU 0 an RTX 3060 12 GB, GPU 1 a 3080 20 GB; Qwen4-35B-A3B Q6_K's 3 GiB of dense weights and 27 of
+        // experts
+        constexpr uint64_t gib = 1ull << 30;
+        const std::vector<LendingCard> pc = {{0, 50, 10 * gib}, {1, 116, 17 * gib}};
+        LendingPlan plan = plan_lending(pc, 3 * gib, 27 * gib, 26 * gib, false);
+        CHECK(plan.main == 1 && plan.lenders == std::vector<int>{0} && plan.refusal.empty());
+        // the faster GPU runs the layers though it has less memory, also as the first one, if it has room for them
+        plan = plan_lending({{0, 100, 9 * gib}, {1, 50, 11 * gib}}, 3 * gib, 27 * gib, 26 * gib, false);
+        CHECK(plan.main == 0 && plan.lenders == std::vector<int>{1});
+        plan = plan_lending({{0, 100, 6 * gib}, {1, 50, 11 * gib}}, 3 * gib, 27 * gib, 26 * gib, false);
+        CHECK(plan.main == 1 && plan.lenders == std::vector<int>{0});
+        // a full GPU does not lend; without any other, there is nothing to choose
+        plan = plan_lending({{0, 50, 0}, {1, 116, 17 * gib}, {2, 50, 10 * gib}}, 3 * gib, 40 * gib, 40 * gib, false);
+        CHECK(plan.main == 1 && plan.lenders == std::vector<int>{2});
+        CHECK(plan_lending({{0, 50, 0}, {1, 116, 17 * gib}}, 3 * gib, 27 * gib, 26 * gib, true).main == -1);
+        CHECK(plan_lending({{0, 50, 5 * gib}, {1, 60, 6 * gib}}, 3 * gib, 27 * gib, 26 * gib, true).main == -1);
+        // a split that holds every expert, or RAM without room for the 13 GiB that GPU 1 lacks, keeps the split
+        const std::vector<LendingCard> large = {{0, 50, 14 * gib}, {1, 116, 17 * gib}};
+        CHECK(plan_lending(large, 3 * gib, 27 * gib, 26 * gib, false).main == -1);
+        CHECK(plan_lending(pc, 3 * gib, 27 * gib, 12 * gib, false).main == -1);
+        CHECK(plan_lending(large, 3 * gib, 27 * gib, 26 * gib, true).main == 1);
+        CHECK(plan_lending(pc, 3 * gib, 27 * gib, 12 * gib, true).main == 1);
+    }
+    {   // --gpu-mib lists the GPUs by number, also when the engine's cards are GPU 1, which lends, then GPU 0
+        const std::vector<size_t> order = get_listed_order({1, 0}, true);
+        CHECK((order == std::vector<size_t>{1, 0}));
+        CHECK((get_in_card_order({18000, 10000}, order) == std::vector<int64_t>{10000, 18000}));
+        CHECK((get_in_card_order({9000}, order) == std::vector<int64_t>{9000, 9000}));
+        CHECK(get_in_card_order({}, order).empty());
+        // what the report lists comes back as it was: `order` maps both ways
+        const std::vector<int64_t> cards = get_in_card_order({1, 2, 3}, get_listed_order({2, 0, 1}, true));
+        CHECK((cards == std::vector<int64_t>{3, 1, 2}));
+        // the cards of a layer split keep their order, whatever their GPUs' numbers
+        CHECK((get_listed_order({0, 2, 1}, false) == std::vector<size_t>{0, 1, 2}));
+    }
     if (failed == 0) std::printf("card_rules_test: all passed\n");
     return failed == 0 ? 0 : 1;
 }

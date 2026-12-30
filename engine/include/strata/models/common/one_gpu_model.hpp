@@ -1,6 +1,6 @@
-// include/strata/models/common/one_gpu_model.hpp - what the models that read no pictures have in common as a PagedModel
-// of the paged engine (TextModel): how they draw tokens, and the parts that they have no use for.  OneGpuModel adds
-// what those of them that run on one GPU have no use for.
+// include/strata/models/common/one_gpu_model.hpp - what the PagedModels of Mistral 5 Nano and Muse Glimmer share.
+// TextModel draws tokens and fills in the parts of PagedModel that they have no use for.  It refuses pictures; a model
+// that reads them overrides prepare_images.  OneGpuModel adds what a model has that runs on one GPU only.
 #pragma once
 
 #include "strata/base/gpu/runtime.hpp"
@@ -43,6 +43,7 @@ public:
     void attach_images(const serve::PagedParts&) override {}
 
 protected:
+    RowSampler& sampler() { return sampler_; }
     /// Draws the token after each of `rows` from the step's scores at `logits` (on the GPU), into `picks`.
     bool pick_tokens(const std::vector<spec::StepRow>& rows, const float* logits, std::vector<int32_t>& picks,
                      void* stream, std::string& err) {
@@ -64,6 +65,7 @@ private:
 class OneGpuModel : public TextModel {
 public:
     using TextModel::TextModel;
+
     bool set_card_layers(const serve::PagedCard&, std::string& err) override {
         err = "this engine runs on one GPU";
         return false;

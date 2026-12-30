@@ -156,6 +156,77 @@ int check(strata::prefill::Gemm& gm, cudaStream_t st, float* gated, int64_t T, u
     return bad ? 1 : 0;
 }
 
+template <class T> std::vector<T> download(const T* from, size_t n) {
+    std::vector<T> v(n);
+    if (!ck(cudaMemcpy(v.data(), from, n * sizeof(T), cudaMemcpyDeviceToHost), "download")) std::exit(2);
+    return v;
+}
+double get_worst(const std::vector<float>& a, const std::vector<float>& b) {   // max |difference| / max |value|
+    double diff = 0, value = 0;
+    for (size_t i = 0; i < a.size(); ++i) {
+        diff = std::max(diff, std::isfinite(b[i]) ? (double) std::fabs(a[i] - b[i]) : 1e30);
+        value = std::max(value, (double) std::fabs(a[i]));
+    }
+    return diff / value;
+}
+
+// The narrow residual (BF16 rows) against the FP32 kernels run over the same rows widened: a write with the next
+// read's norm and inject product, the up projection with the mix, and the last write.
+int check_narrow(strata::prefill::Gemm& gm, cudaStream_t st, int64_t T, uint32_t seed) {
+    namespace sp = strata::prefill;
+    Inputs in(T, seed);
+    Outputs want(T), got(T);
+    const size_t n = (size_t) T * D;
+    uint16_t *rows = dalloc<uint16_t>(n), *xn = dalloc<uint16_t>(n), *want_xn = dalloc<uint16_t>(n);
+    float *inj = dalloc<float>((size_t) T * HC), *want_inj = dalloc<float>((size_t) T * HC);
+    float *rs = dalloc<float>((size_t) T * HC), *want_rs = dalloc<float>((size_t) T * HC), *wide = dalloc<float>(n);
+    const float *bo = in.d_R, *first_inj = in.d_rs;           // any FP32 rows and logits do
+    const uint16_t* w_inj = in.d_wu;                          // [HC][D] of its BF16 values
+    const auto take_rounded = [&](float* to) {                // the residual as the narrow path holds it, in FP32
+        std::vector<float> v = download(to, n);
+        for (float& x : v) x = from_bf16(to_bf16(x));
+        cudaMemcpy(to, v.data(), n * sizeof(float), cudaMemcpyHostToDevice);
+    };
+    sp::gr_narrow(in.d_R, rows, T, st);
+    cudaMemcpy(wide, in.d_R, n * sizeof(float), cudaMemcpyDeviceToDevice);
+    cudaMemcpy(inj, first_inj, (size_t) T * HC * 4, cudaMemcpyDeviceToDevice);
+    take_rounded(wide);
+    sp::gr_write(wide, bo, first_inj, HC, T, st);
+    cudaStreamSynchronize(st);
+    take_rounded(wide);
+    sp::gr_norm_rs(wide, in.d_w, 1e-6f, want_rs, want_xn, T, st);
+    gm.bf16(want_xn, w_inj, want_inj, T, HC, D);
+    sp::gr_write_read_narrow(rows, bo, inj, in.d_w, w_inj, 1e-6f, rs, xn, T, st);
+    sp::gr_upmix(in.d_lo16, in.d_wu, wide, want_rs, in.d_w, want.mixed, want.bf, want.h, T, st);
+    sp::gr_upmix(in.d_lo16, in.d_wu, rows, want_rs, in.d_w, got.mixed, got.bf, got.h, T, st);
+    if (!ck(cudaStreamSynchronize(st), "narrow")) return 1;
+    const std::vector<uint16_t> r = download(rows, n);
+    const std::vector<float> w = download(wide, n);
+    size_t rows_differ = 0;
+    for (size_t i = 0; i < n; ++i) rows_differ += r[i] != to_bf16(w[i]);
+    const std::vector<uint16_t> x = download(xn, n), want_x = download(want_xn, n);
+    size_t images_apart = 0;   // more than one BF16 step: rs may differ in its last bits
+    for (size_t i = 0; i < n; ++i) images_apart += std::abs((int) x[i] - (int) want_x[i]) > 1;
+    const double norm = get_worst(download(want_rs, (size_t) T * HC), download(rs, (size_t) T * HC));
+    const double inject = get_worst(download(want_inj, (size_t) T * HC), download(inj, (size_t) T * HC));
+    const bool same_mix = download(want.mixed, (size_t) T * N) == download(got.mixed, (size_t) T * N) &&
+                          download(want.bf, (size_t) T * N) == download(got.bf, (size_t) T * N) &&
+                          download(want.h, (size_t) T * N) == download(got.h, (size_t) T * N);
+    sp::gr_write(wide, bo, want_inj, HC, T, st);
+    float* last = dalloc<float>(n);
+    sp::gr_write_wide(rows, bo, want_inj, last, T, st);
+    cudaStreamSynchronize(st);
+    const double write = get_worst(download(wide, n), download(last, n));
+    const bool bad = rows_differ != 0 || images_apart != 0 || norm > 1e-6 || inject > 1e-2 || !same_mix || write > 1e-6;
+    std::printf("%s T=%-6lld narrow residual: %zu rows' values and %zu images differ, row scales %.1e, inject product "
+                "%.1e, mix %s, last write %.1e\n", bad ? "FAIL" : "ok  ", (long long) T, rows_differ, images_apart,
+                norm, inject, same_mix ? "bitwise" : "DIFFERS", write);
+    for (void* p : {(void*) rows, (void*) xn, (void*) want_xn, (void*) inj, (void*) want_inj, (void*) rs, (void*) wide,
+                    (void*) want_rs, (void*) last})
+        cudaFree(p);
+    return bad ? 1 : 0;
+}
+
 float median(std::vector<float> v) {
     std::sort(v.begin(), v.end());
     return v[v.size() / 2];
@@ -228,6 +299,7 @@ int main(int argc, char** argv) {
     int fails = 0;
     uint32_t seed = 101;
     for (const int64_t T : {1, 7, 16, 31, 32, 33, 48, 63, 64, 65, 96, 126, 127, 128, 129, 600, 1000, 2048, 4099, 8192, 32768}) fails += check(gm, st, gated, T, seed++);
+    for (const int64_t T : {1, 33, 129, 1000, 4099}) fails += check_narrow(gm, st, T, seed++);
     if (do_bench) {
         std::printf("--bench: the hyper-connection read's up projection + mix (medians of 20 alternating runs)\n");
         for (const int64_t T : {2048, 8192, 32768}) bench(gm, st, gated, T);

@@ -32,6 +32,7 @@
 #include <set>
 #include <stdexcept>
 #include <algorithm>
+#include <array>
 
 #include "strata/common/artifact/gguf_split.hpp"
 #include "strata/core/geometry.hpp"
@@ -434,6 +435,26 @@ public:
     const MetaValue* get(const std::string& key) const {
         auto it = meta_.find(key);
         return it == meta_.end() ? nullptr : &it->second;
+    }
+    /// Calls `visit(index, text)` for every entry of the list of texts `key`, of which get() keeps only the first ones.
+    template <class Visit> void visit_texts(const std::string& key, Visit&& visit) const {
+        Cursor c(base_, size_);
+        c.read<std::array<uint32_t, 2>>();   // the magic and the version (parse)
+        c.read<uint64_t>();
+        for (uint64_t left = c.read<uint64_t>(); left > 0; --left) {
+            const bool found = c.str() == key;
+            const MetaType type = (MetaType) c.read<uint32_t>();
+            if (!found || type != MetaType::ARRAY) {
+                (void) read_value(c, type);
+                continue;
+            }
+            if ((MetaType) c.read<uint32_t>() != MetaType::STRING)
+                return;
+            const uint64_t count = c.read<uint64_t>();
+            for (uint64_t i = 0; i < count; ++i)
+                visit(i, c.str());
+            return;
+        }
     }
     const uint8_t* tensor_data(const TensorInfo& t) const { return base_ + data_start_ + t.offset; }
 

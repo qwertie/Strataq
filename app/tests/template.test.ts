@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import { fromAnthropic, fromOpenAI, type ChatMessage, type ToolDefinition } from '../src/chat/messages.ts';
+import { encodePrompt, PICTURE_PLACEHOLDERS } from '../src/chat/pictures.ts';
 import { ChatTemplate } from '../src/chat/template.ts';
 
 const fixture = (name: string) => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8'));
@@ -70,6 +71,35 @@ describe('ChatTemplate', () => {
             const conv = fromOpenAI(c.request, 'nemochonk');
             expect(template.render(conv.messages, conv.tools, true, conv.kwargs), c.name).toBe(c.rendered);
         }
+    });
+
+    it("writes one [IMG] for each picture of a Mistral conversation, in the messages' order", () => {
+        const template = new ChatTemplate(readFileSync(
+            new URL('./fixtures/nemochonk/chat_template.jinja', import.meta.url), 'utf8'), 'nemochonk');
+        const image = { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } };
+        const text = (t: string) => ({ type: 'text', text: t });
+        const conv = fromOpenAI({ messages: [{ role: 'user', content: [text('One'), image, text('two'), image] },
+            { role: 'assistant', content: 'Seen.' }, { role: 'user', content: [text('And this?'), image] }] },
+        'nemochonk');
+        const prompt = template.render(conv.messages, conv.tools, true, conv.kwargs);
+        expect(prompt).toContain('[INST]One[IMG]two[IMG][/INST]');
+        expect(prompt).toContain('[INST][IMG]And this?[/INST]');   // (a turn's only picture goes first)
+    });
+
+    it.each(['qwen', 'deepseek41', 'nemochonk'] as const)('lets messages quote the placeholder of %s', family => {
+        const file = family === 'nemochonk' ? './fixtures/nemochonk/chat_template.jinja'
+            : `../src/chat/templates/${family}.jinja`;
+        const template = new ChatTemplate(readFileSync(new URL(file, import.meta.url), 'utf8'), family);
+        const placeholder = PICTURE_PLACEHOLDERS[family]!, quote = `What is ${placeholder}?`;
+        const conv = fromOpenAI({ messages: [{ role: 'user', content: [{ type: 'text', text: quote },
+            { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }] },
+        { role: 'assistant', content: placeholder }, { role: 'user', content: quote }] }, family);
+        // (the stand-in tokenizer gives -1 for the placeholder's own token, and the length of any other text)
+        const { text, tokens } = encodePrompt(conv, placeholder,
+            c => template.render(c.messages, c.tools, true, c.kwargs), (part, parseSpecial = false) => part
+                .split(placeholder).flatMap((p, i) => [...i > 0 && parseSpecial ? [-1] : [], p.length]));
+        expect(tokens.filter(t => t === -1)).toHaveLength(1);
+        expect(text.split(placeholder)).toHaveLength(1 + 4);   // (the picture and 3 quotes)
     });
 
     it("renders Muse Glimmer's golden prompts as Python jinja2 did", () => {

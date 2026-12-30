@@ -39,12 +39,15 @@ LaneMailbox::~LaneMailbox() {
     if (base_ != nullptr) strata::core::gpu_host_free(base_);
 }
 
-bool LaneMailbox::init(int slots, int rows, int k, int dim, bool row_space, std::string& err) {
-    slots_ = slots, dim_ = dim;
-    const size_t e = (size_t) rows * (size_t) k;
-    // ids, uids, w, gpu, x, has, sum, rows - after two cache lines for seq (+ head) and done_seq
+bool LaneMailbox::init(int slots, int rows, int k, int dim, bool row_space, std::string& err, int helpers) {
+    slots_ = slots, rows_ = rows, dim_ = dim, helpers_ = helpers;
+    const size_t e = (size_t) rows * (size_t) k, h = (size_t) helpers;
+    // ids, uids, w, gpu, x, has, sum, rows, then the helpers' has, sum, numbers and x_q8 - after two cache lines for
+    // seq (+ head, asked) and done_seq
     const size_t sizes[] = {e * 4, e * 4, e * 4, e * 4, (size_t) rows * dim * 4, (size_t) rows * 4, (size_t) rows * dim * 4,
-                            row_space ? e * (size_t) dim * 4 : 0};
+                            row_space ? e * (size_t) dim * 4 : 0, h * rows * 4, h * rows * dim * 4, h * kLine,
+                            h > 0 ? rows * LaneSlot::get_q8_row_bytes(dim) : 0};
+    static_assert(sizeof sizes / sizeof sizes[0] == sizeof off_ / sizeof off_[0]);
     size_t at = 2 * kLine;
     for (size_t i = 0; i < sizeof sizes / sizeof sizes[0]; ++i) {
         off_[i] = at;
@@ -67,6 +70,9 @@ void LaneMailbox::reset() {
         const LaneSlot v = view(base_, (uint32_t) s);
         *(volatile uint32_t*) v.seq = 0;
         *(volatile uint32_t*) v.done_seq = 0;
+        *(volatile uint32_t*) v.asked = 0;
+        for (int h = 0; h < helpers_; ++h)
+            *(volatile uint32_t*) (v.helped + h * LaneSlot::kHelpedStride) = 0;
     }
     released_.store(false, std::memory_order_release);
     strata_store_fence();
@@ -74,7 +80,13 @@ void LaneMailbox::reset() {
 
 void LaneMailbox::release() {
     released_.store(true, std::memory_order_seq_cst);
-    for (int s = 0; s < slots_; ++s) *(volatile uint32_t*) view(base_, (uint32_t) s).done_seq = UINT32_MAX;
+    for (int s = 0; s < slots_; ++s) {
+        const LaneSlot v = view(base_, (uint32_t) s);
+        *(volatile uint32_t*) v.done_seq = UINT32_MAX;
+        for (int h = 0; h < helpers_; ++h)
+            *(volatile uint32_t*) (v.helped + h * LaneSlot::kHelpedStride) = UINT32_MAX;
+        *(volatile uint32_t*) v.asked = UINT32_MAX;   // (the helpers wait for requests)
+    }
     strata_store_fence();
 }
 
@@ -91,7 +103,14 @@ LaneSlot LaneMailbox::view(uint8_t* base, uint32_t seq) const {
     s.x = (float*) (p + off_[4]);
     s.has = (int32_t*) (p + off_[5]);
     s.sum = (float*) (p + off_[6]);
-    s.rows = off_[7] < slot_bytes_ ? (float*) (p + off_[7]) : nullptr;
+    s.rows = off_[7] < off_[8] ? (float*) (p + off_[7]) : nullptr;
+    s.helpers = helpers_;
+    s.asked = (uint32_t*) (p + 32);
+    s.helper_has = (int32_t*) (p + off_[8]);
+    s.helper_sum = (float*) (p + off_[9]);
+    s.helped = (uint32_t*) (p + off_[10]);
+    s.x_q8 = p + off_[11];
+    s.most_tokens = rows_;
     return s;
 }
 

@@ -5,17 +5,18 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <utility>
 #include <vector>
 
 namespace strata::core {
 
-/// One exchange of the adaptive tier: in `layer`, expert `in` (routed to often, not on the GPU) takes the slot of
-/// expert `out` (on the GPU, routed to least), or free pages when `out` is -1; `gain` is how many more routings `in`
-/// had (all of its routings when `out` is -1).
+/// One exchange of the adaptive tier: expert `in` of `layer` (routed to often, not on the GPU) takes the slot of expert
+/// `out` of `out_layer` (on the GPU, routed to least), or free pages when `out` is -1; `gain` is how many more routings
+/// `in` had (all of its routings when `out` is -1).
 struct ExpertSwap {
     float gain;
-    int32_t layer, in, out;
+    int32_t layer, in, out, out_layer;
 };
 
 /// The decode routings that a prompt chunk adds to an expert all of its tokens route to, in the paged engine's
@@ -60,11 +61,41 @@ std::vector<ExpertSwap> choose_expert_swaps(const std::vector<float>& usage, con
                           [](auto& a, auto& b) { return a.first < b.first; });
         size_t i = 0;
         for (; i < nc && cand[i].first >= vict[i].first + min_gain; ++i)
-            swaps.push_back({cand[i].first - vict[i].first, (int32_t) l, cand[i].second, vict[i].second});
+            swaps.push_back({cand[i].first - vict[i].first, (int32_t) l, cand[i].second, vict[i].second, (int32_t) l});
         for (; unpaired && i < cand.size(); ++i)
-            swaps.push_back({cand[i].first, (int32_t) l, cand[i].second, -1});
+            swaps.push_back({cand[i].first, (int32_t) l, cand[i].second, -1, (int32_t) l});
     }
     std::sort(swaps.begin(), swaps.end(), [](const ExpertSwap& a, const ExpertSwap& b) { return a.gain > b.gain; });
+    return swaps;
+}
+
+/// Does choose_expert_swaps' work for experts of one size, which may take the slots of other layers' experts: the
+/// `most` most-routed ones without a slot of all layers together are paired with the least-routed ones with a slot.  So
+/// layers whose routing changes less get fewer slots.
+template <class HeldElsewhere>
+std::vector<ExpertSwap> choose_swaps_across_layers(const std::vector<float>& usage, const std::vector<int32_t>& res,
+                                                   int64_t n_layers, int64_t n_expert, float min_gain, size_t most,
+                                                   HeldElsewhere&& held_elsewhere, bool unpaired = false) {
+    using Entry = std::pair<float, int32_t>;   // (its routings and layer * n_expert + expert)
+    std::vector<Entry> cand, vict;
+    for (int32_t i = 0; i < (int32_t) (n_layers * n_expert); ++i)
+        if (res[(size_t) i] >= 0)
+            vict.emplace_back(usage[(size_t) i], i);
+        else if (usage[(size_t) i] >= min_gain && !held_elsewhere(i / n_expert, (int32_t) (i % n_expert)))
+            cand.emplace_back(usage[(size_t) i], i);
+    const size_t n = std::min(cand.size(), most), n_vict = std::min(vict.size(), n);
+    std::partial_sort(cand.begin(), cand.begin() + (ptrdiff_t) n, cand.end(), std::greater<Entry>());
+    std::partial_sort(vict.begin(), vict.begin() + (ptrdiff_t) n_vict, vict.end());
+    std::vector<ExpertSwap> swaps;
+    const auto add = [&](const Entry& in, float lost, int32_t out) {
+        swaps.push_back({in.first - lost, (int32_t) (in.second / n_expert), (int32_t) (in.second % n_expert),
+                         out < 0 ? -1 : (int32_t) (out % n_expert), out < 0 ? -1 : (int32_t) (out / n_expert)});
+    };
+    size_t i = 0;
+    for (; i < n_vict && cand[i].first >= vict[i].first + min_gain; ++i)
+        add(cand[i], vict[i].first, vict[i].second);
+    for (; unpaired && i < n; ++i)
+        add(cand[i], 0.0f, -1);
     return swaps;
 }
 

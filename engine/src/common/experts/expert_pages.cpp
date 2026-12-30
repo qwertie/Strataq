@@ -184,6 +184,10 @@ int ExpertPages::refill(int max, uint64_t& wait_ms, std::string& err) {
     std::vector<int32_t> slots;
     while ((int) keys.size() < max && !evicted_.empty()) {
         const ExpertKey key = ranked_[(size_t) *evicted_.begin()];
+        if (is_elsewhere(key)) {
+            evicted_.erase(evicted_.begin());
+            continue;
+        }
         const int32_t slot = admit_free(key);
         if (slot == kNotResident) {
             const uint64_t opening = pool_->get_next_opening();
@@ -215,7 +219,7 @@ int32_t ExpertPages::admit(int64_t layer, int64_t expert, uint64_t used_at) {
     const ExpertKey key{(int32_t) layer, (int32_t) expert};
     int32_t& rank = rank_[index_of(key)];
     const int32_t r = rank >= 0 ? rank : (int32_t) ranked_.size();   // an expert outside the ranking ranks after it
-    if (r >= max_experts_)
+    if (r >= max_experts_ || is_elsewhere(key))
         return kNotResident;
     const PageId page =
         pool_->add_expert(key, pages_[(size_t) layer], used_at != 0 ? used_at : get_used_at(r), !free_only_);
@@ -236,7 +240,7 @@ int ExpertPages::replace(ExpertKey gone, ExpertKey key, std::string& err) {
 }
 
 bool ExpertPages::claim(ExpertKey gone, ExpertKey key, std::vector<Claim>& claims) {
-    if (pool_->find_expert(key) != no_page)
+    if (pool_->find_expert(key) != no_page || is_elsewhere(key))
         return false;
     int32_t slot = admit_free(key);
     if (slot != kNotResident) {
@@ -283,7 +287,7 @@ void ExpertPages::finish_landing() {
 }
 
 int32_t ExpertPages::take_pages(ExpertKey gone, ExpertKey key) {
-    before_reuse();
+    before_reuse(gone);
     const PageId first = pool_->replace_expert(gone, key);
     if (first == no_page)
         return kNotResident;
@@ -376,7 +380,7 @@ void ExpertPages::on_relocated(ExpertKey key, PageId to) {
 
 /// Forgets an expert whose pages (from `first`) the pool gives to another use, and keeps it for `refill`.
 void ExpertPages::on_evicted(ExpertKey key, PageId first) {
-    before_reuse();
+    before_reuse(key);
     ++traffic_.evictions;
     if (hooks_.leaving)
         hooks_.leaving(key, pool_->page_address(first));

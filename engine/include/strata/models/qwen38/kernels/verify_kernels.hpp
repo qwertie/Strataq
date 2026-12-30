@@ -95,6 +95,9 @@ void drop_unused_routes(int32_t* ids, float* weights, int32_t* own_ids, int n_to
 void copy_rows_strided(float* dst, const float* src, int64_t rows, int64_t w, int64_t src_w, void* stream);
 
 // ---- the GPU's plan of the experts it holds
+/// In the GPU's residency table, instead of kNotResident: the expert is on a helper GPU, which computes it
+/// (LentWindow), so that it is no miss.
+constexpr int32_t kOnHelper = -2;
 /// Which of a layer's routed experts that are missing from VRAM the GPU's own plan (resident_plan with `partial`)
 /// reads from host memory, chosen as the host pool's plan chooses its PCIe share (expert_pool_dispatch_multi): first
 /// the expert skips leave out the misses that every token of theirs may go without, then of the misses left, in

@@ -62,14 +62,15 @@ struct Setup {
     int32_t *start = nullptr, *n = nullptr, *dst = nullptr, *tok = nullptr;
 
     Setup(int gu, int dt, int64_t H, int64_t FF, int tokens, int k_per_token, int blobs_n, std::mt19937& rng,
-          cudaStream_t s) {
-        L = k::native_expert_layout(gu, dt, H, FF);
+          cudaStream_t s, float relu_limit = 0.0f) {
+        L = relu_limit > 0.0f ? k::native_relu_expert_layout(gu, dt, H, FF, relu_limit)
+                              : k::native_expert_layout(gu, dt, H, FF);
         T = tokens; K = k_per_token; cap = T * K; n_blobs = blobs_n;
         slot = (L.bytes + 255) & ~(size_t) 255;
         blobs = dalloc<uint8_t>(slot * (size_t) n_blobs);
         for (int b = 0; b < n_blobs; ++b) {
-            // gate rows | up rows (format gu, H values each) | down rows (format dt, FF values each)
-            auto blob = random_blocks::make_rows(gu, 2 * FF, H, rng);
+            // gate rows (if it has a gate) | up rows (format gu, H values each) | down rows (format dt, FF values each)
+            auto blob = random_blocks::make_rows(gu, relu_limit > 0.0f ? FF : 2 * FF, H, rng);
             const auto down = random_blocks::make_rows(dt, H, FF, rng);
             blob.insert(blob.end(), down.begin(), down.end());
             if (blob.size() != L.bytes) { std::fprintf(stderr, "blob %zu != %zu bytes\n", blob.size(), L.bytes); std::exit(2); }
@@ -189,8 +190,8 @@ void diff_list(const std::vector<uint32_t>& v1, const std::vector<uint32_t>& nw,
                 nan_pairs, fin, maxrel);
 }
 
-void check(int gu, int dt, int64_t H, int64_t FF, cudaStream_t s, std::mt19937& rng) {
-    Setup S(gu, dt, H, FF, 6, 4, 9, rng, s);   // 6 tokens x 4 experts: cap 24 entries
+void check(int gu, int dt, int64_t H, int64_t FF, cudaStream_t s, std::mt19937& rng, float relu_limit = 0.0f) {
+    Setup S(gu, dt, H, FF, 6, 4, 9, rng, s, relu_limit);   // 6 tokens x 4 experts: cap 24 entries
     int calls = 0, bad = 0;
     size_t written = 0;
     for (const int base : {0, 7}) {
@@ -359,6 +360,15 @@ int main(int argc, char** argv) {
     for (int gu : {29, 16, 17, 22, 42, 18, 23})
         for (int dt : {42, 20, 6, 8}) check(gu, dt, 2560, 640, s, rng);
     check(21, 23, 2560, 768, s, rng);
+    // the experts that whole_row_experts.cu computes: Qwen4-35B-A3B's and Mistral 5 Nano's
+    for (int gu : {
+#ifdef STRATA_Q6K_EXPERTS
+             14,
+#endif
+             8})
+        for (int dt : {14, 8})
+            check(gu, dt, 2048, 512, s, rng);
+    check(39, 39, 768, 4096, s, rng, 16.0f);
     if (do_bench) bench(s, rng);
     std::printf("native_grouped_parity: %d failures\n", g_fail);
     cudaStreamDestroy(s);

@@ -1,6 +1,7 @@
 // src/models/nemochonk/kernels/cuda/attention.cu - see include/strata/models/nemochonk/kernels/attention.hpp.
 #include "strata/models/nemochonk/kernels/attention.hpp"
 
+#include "attend_long.hpp"
 #include "strata/common/kernels/f16_bits.hpp"
 #include "strata/common/kernels/launch_check.hpp"
 #include "strata/models/common/kernels/attend_cells.cuh"
@@ -22,10 +23,19 @@ using models::attend_cells::divide_up;
 constexpr int kThreads = 256, kWarps = kThreads / 32;
 constexpr int H = 16, D = 256;                 // query heads and their width
 constexpr int kIndexHeads = 4, kIndexDim = 128;
-constexpr int kSearchTokens = 16;              // tokens of one index search launch: bounds its scratch
+constexpr int kStepTokens = 16;                // more are a prompt's
+// The tokens of one index search launch.  Its second half takes a block a token, which leaves most of a large GPU idle
+// for few tokens, but each token needs a score for every cell.
+constexpr int kLeastSearchTokens = 16, kMostSearchTokens = 64;
+constexpr int64_t kSearchScores = 4 << 20;     // more only for kLeastSearchTokens
 static_assert(Geometry{}.n_head == H && Geometry{}.head_dim == D && Geometry{}.idx_top_k == kTopK);
 static_assert(Geometry{}.idx_heads == kIndexHeads && Geometry{}.idx_key_dim == kIndexDim);
 static_assert(MqaCache::kKvBytes == 2 * D * sizeof(uint16_t) && MqaCache::kIndexBytes == kIndexDim * sizeof(uint16_t));
+
+/// Gets how many tokens search `cells` cells together.
+int get_search_tokens(int64_t cells) {
+    return (int) std::clamp<int64_t>(kSearchScores / cells, kLeastSearchTokens, kMostSearchTokens);
+}
 
 // ---- layer norm and cache writes ------------------------------------------------------------------------------
 
@@ -87,8 +97,8 @@ void find_cells(const KvRows& index, int64_t first, const float* q, const float*
     models::QuerySizes sizes;
     sizes.gen = 1;   // the rows up to the token's own, and at most kcap of them
     sizes.kcap = kTopK;
-    for (int t = 0; t < n_tok; t += kSearchTokens) {
-        const int n = std::min(kSearchTokens, n_tok - t);
+    for (int t = 0, n = 0; t < n_tok; t += n) {
+        n = std::min(get_search_tokens(first + n_tok), n_tok - t);
         sizes.p0 = first + t;
         const int cells = (int) (sizes.p0 + n);
         models::index_score_kernel<kIndexDim, models::Fp16Keys>
@@ -101,13 +111,19 @@ void find_cells(const KvRows& index, int64_t first, const float* q, const float*
 }
 
 size_t get_find_cells_scratch_bytes(int64_t cells, int n_tok) {
-    return (size_t) cells * (size_t) std::min(n_tok, kSearchTokens) * sizeof(float);
+    // (as much as any smaller number of cells needs too)
+    const int64_t scores = std::max(cells * kLeastSearchTokens, std::min(cells * kMostSearchTokens, kSearchScores));
+    return (size_t) std::min(scores, cells * n_tok) * sizeof(float);
 }
 
 void attend(const KvRows& kv, int64_t first, const float* q, const int32_t* ids, float* out, int n_tok, void* scratch,
             void* stream) {
     check_arguments(kv && kv.bytes == MqaCache::kKvBytes && first >= 0 && q && out && n_tok > 0 &&
                         (ids || first + n_tok <= kTopK) && scratch, "attend");
+    if (n_tok > kStepTokens && has_attend_long()) {
+        attend_long(kv, first, q, ids, out, n_tok, stream);
+        return;
+    }
     models::attend_cells::attend<1>(kv, {ids, kTopK}, first, q, out, n_tok, scratch, (cudaStream_t) stream);
 }
 

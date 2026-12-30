@@ -12,6 +12,7 @@
 #include "strata/models/qwen38/kernels/kv_units.hpp"
 #include "strata/models/qwen38/kernels/native_qsa_indexer.hpp"
 #include "strata/models/qwen38/kernels/native_qsa_score.hpp"
+#include "strata/core/geometry.hpp"
 #include "strata/models/qwen38/kernels/qsa.hpp"
 #include "strata/models/qwen38/kernels/qsa_decode_attn.hpp"
 #include "strata/models/qwen38/kernels/qsa_prompt_attn.hpp"
@@ -175,8 +176,8 @@ Layer make_packed(k::KvFormat f, const k::KvUnitLayout& u, int64_t blocks) {
 
 }  // namespace
 
-int main() {
-    std::setvbuf(stdout, nullptr, _IONBF, 0);
+// Runs the checks on the kernels' current shape.
+static void run_shape() {
     const k::QsaShapes s = k::qsa_real_shapes();
     const int H = (int) s.n_head_kv, D = (int) s.head_dim, NH = (int) s.n_head;
     // 301 cells: 76 blocks with a partial last one; 5 units per page, so 16 pages for the 77 units (one ahead)
@@ -305,8 +306,12 @@ int main() {
         else
             std::printf("  %-34s not run on this device\n", "decode attention, slots");
         bool prompt = true;
+        const uint64_t scratch_bytes = (uint64_t) nq * 4096 + 65536;   // (for the kernels that share cells)
+        void* d_scratch = nullptr;
+        ck(cudaMalloc(&d_scratch, scratch_bytes), "scratch");
         for (int i = 0; i < 2; ++i)
-            prompt = k::qsa_prompt_attn_batch(d_q, both[i]->p, d_ids, d_steps, cap, s, attn[i], nq, nullptr) && prompt;
+            prompt = k::qsa_prompt_attn_batch(d_q, both[i]->p, d_ids, d_steps, cap, s, attn[i], nq, nullptr, d_scratch,
+                                              scratch_bytes) && prompt;
         if (prompt)
             expect_same("prompt attention", attn[0], attn[1], out);
         else
@@ -383,6 +388,15 @@ int main() {
         }
         ck(cudaDeviceSynchronize(), "reference indexer append");
         compare_keys("pooled keys, reference append", rb[0]);
+    }
+}
+
+int main() {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    for (size_t i = 0; i < strata::core::kCompiledGeometries.size(); ++i) {
+        std::printf("%s\n", strata::core::kCompiledShapeNames[i]);
+        strata::core::set_kernel_shape((int) i, strata::core::kCompiledGeometries[i]);
+        run_shape();
     }
     std::printf("kv_units_parity: %s\n", g_fail ? "FAIL" : "PASS");
     return g_fail ? 1 : 0;

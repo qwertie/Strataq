@@ -5,6 +5,7 @@
 #include "strata/common/kernels/window_limits.hpp"
 #include "strata/common/kernels/s26_tsum.cuh"
 #include "strata/common/kernels/bf16_bits.hpp"
+#include "strata/common/kernels/l1_prefetch.cuh"
 #include "strata/common/kernels/pdl.hpp"
 
 #include <cuda_runtime.h>
@@ -65,15 +66,32 @@ inline bool mmvf_u4_ok(int64_t n_in, const uint16_t* w) {
     return (n_in & 7) == 0 && (reinterpret_cast<uintptr_t>(w) & 15u) == 0;
 }
 
-// Multi-token BF16 GEMV using 16-byte non-temporal weight loads with kAhead prefetch (kU4Warps rows/block, 1 warp/row).
-// Reads activations as float2 pairs (8-byte aligned, even ldx) so every column k is bit-identical to NT=1.
-template <int NT, bool AUX>
+// BF16 GEMV of up to NT tokens using 16-byte non-temporal weight loads with kAhead prefetch.  Every token's sum has the
+// same bits whatever NT, X16 and COLUMNS are.
+// - COLUMNS false: a block computes kU4Warps rows, each warp one row for all tokens.  True (with NT 1): a block
+//   computes one row, each warp for one token.
+// - X16: x and ldx allow 16-byte activation loads; otherwise they are 8-byte ones (8-byte aligned x, even ldx).  Half
+//   as many loads matter because a warp's 8 values a lane spread over 8 cache lines, all of which each load looks up
+//   again: at 8 tokens that is most of the time.
+template <int NT, bool AUX, bool X16, bool COLUMNS = false>
 __global__ void __launch_bounds__(kU4Threads) bf16_f32_mmvf_u4_kernel(
     const float* __restrict__ x, int64_t ldx, const uint16_t* __restrict__ w, float* __restrict__ y, int64_t ldy,
     int n_in, int n_out, int n_tok, const uint16_t* __restrict__ w_aux, float* __restrict__ y_aux, int64_t ldy_aux) {
+#if defined(__HIPCC__)
     constexpr int kAhead = 5;
+#else
+    constexpr int kAhead = 8;   // a lane's whole row at n_in 2048
+#endif
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
-    int row = (int) blockIdx.x * kU4Warps + warp;
+    int row = COLUMNS ? (int) blockIdx.x : (int) blockIdx.x * kU4Warps + warp;
+    // each warp fetches one token's row of x, even a warp past the last row of w
+    __shared__ uint4 scrap[kU4Threads];
+    for (int k = warp; k < n_tok; k += kU4Warps)
+        prefetch_l1(x + (size_t) k * ldx, (size_t) n_in * sizeof(float), &scrap[threadIdx.x], lane, 32);
+    if constexpr (COLUMNS) {
+        x += (size_t) warp * ldx;
+        y += (size_t) warp * ldy;
+    }
     if constexpr (AUX) {
         if (blockIdx.x == gridDim.x - 1) {
             if (warp != 0)
@@ -105,32 +123,39 @@ __global__ void __launch_bounds__(kU4Threads) bf16_f32_mmvf_u4_kernel(
 #pragma unroll
         for (int k = 0; k < NT; ++k) {
             if (NT == 1 || k < n_tok) {
-                const float2* x2 = reinterpret_cast<const float2*>(x + (size_t) k * ldx) + 4 * idx;
-                const float2 a = x2[0], b = x2[1], c = x2[2], d = x2[3];
+                const float* xk = x + (size_t) k * ldx + 8 * (size_t) idx;
+                float4 a, b;
+                if constexpr (X16) {
+                    a = reinterpret_cast<const float4*>(xk)[0];
+                    b = reinterpret_cast<const float4*>(xk)[1];
+                } else {
+                    const float2* x2 = reinterpret_cast<const float2*>(xk);
+                    a = make_float4(x2[0].x, x2[0].y, x2[1].x, x2[1].y);
+                    b = make_float4(x2[2].x, x2[2].y, x2[3].x, x2[3].y);
+                }
                 float s = acc[k];
                 s = __fmaf_rn(w0, a.x, s);
                 s = __fmaf_rn(w1, a.y, s);
-                s = __fmaf_rn(w2, b.x, s);
-                s = __fmaf_rn(w3, b.y, s);
-                s = __fmaf_rn(w4v, c.x, s);
-                s = __fmaf_rn(w5, c.y, s);
-                s = __fmaf_rn(w6, d.x, s);
-                acc[k] = __fmaf_rn(w7, d.y, s);
+                s = __fmaf_rn(w2, a.z, s);
+                s = __fmaf_rn(w3, a.w, s);
+                s = __fmaf_rn(w4v, b.x, s);
+                s = __fmaf_rn(w5, b.y, s);
+                s = __fmaf_rn(w6, b.z, s);
+                acc[k] = __fmaf_rn(w7, b.w, s);
             }
         }
     };
-    int i = lane;
-    for (; i + 32 * (kAhead - 1) < n8; i += 32 * kAhead) {
+    for (int i = lane; i < n8; i += 32 * kAhead) {
         uint4 wv[kAhead];
 #pragma unroll
         for (int u = 0; u < kAhead; ++u)
-            wv[u] = mmvf_nt_ld_u4(w4 + i + 32 * u);
+            if (i + 32 * u < n8)
+                wv[u] = mmvf_nt_ld_u4(w4 + i + 32 * u);
 #pragma unroll
         for (int u = 0; u < kAhead; ++u)
-            acc_u4(wv[u], i + 32 * u);
+            if (i + 32 * u < n8)
+                acc_u4(wv[u], i + 32 * u);
     }
-    for (; i < n8; i += 32)
-        acc_u4(mmvf_nt_ld_u4(w4 + i), i);
 #pragma unroll
     for (int k = 0; k < NT; ++k) {
         if (NT == 1 || k < n_tok) {
@@ -141,18 +166,41 @@ __global__ void __launch_bounds__(kU4Threads) bf16_f32_mmvf_u4_kernel(
     }
 }
 
+template <bool AUX, bool X16>
+void launch_u4_x(const float* x, int64_t ldx, const uint16_t* w, float* y, int64_t ldy, int n_in, int n_out, int n_tok,
+                 cudaStream_t st, const uint16_t* w_aux, float* y_aux, int64_t ldy_aux) {
+#if !defined(__HIPCC__)
+    // COLUMNS is faster for small products: with 8 rows a block, few rows leave SMs idle, and a warp works through its
+    // tokens one after the other.  At 2048 inputs and 8 tokens, on an RTX 3080: 1 row takes 3.9 us instead of 7.8, 256
+    // rows 8.2 us instead of 10.6.
+    constexpr int kMostColumnOutputs = 2048;   // rows times tokens
+    if (!AUX && n_tok > 1 && n_out * n_tok <= kMostColumnOutputs) {
+        bf16_f32_mmvf_u4_kernel<1, false, X16, true><<<(unsigned) n_out, 32 * n_tok, 0, st>>>(
+            x, ldx, w, y, ldy, n_in, n_out, n_tok, nullptr, nullptr, 0);
+        return;
+    }
+#endif
+    const unsigned grid = (unsigned) ((n_out + kU4Warps - 1) / kU4Warps + (AUX ? 1 : 0));
+    if (n_tok == 1)
+        bf16_f32_mmvf_u4_kernel<1, AUX, X16><<<grid, kU4Threads, 0, st>>>(x, ldx, w, y, ldy, n_in, n_out, 1, w_aux, y_aux, ldy_aux);
+    else if (n_tok == 2)
+        bf16_f32_mmvf_u4_kernel<2, AUX, X16><<<grid, kU4Threads, 0, st>>>(x, ldx, w, y, ldy, n_in, n_out, 2, w_aux, y_aux, ldy_aux);
+    else if (n_tok <= 4)
+        bf16_f32_mmvf_u4_kernel<4, AUX, X16><<<grid, kU4Threads, 0, st>>>(x, ldx, w, y, ldy, n_in, n_out, n_tok, w_aux, y_aux, ldy_aux);
+    else
+        bf16_f32_mmvf_u4_kernel<8, AUX, X16><<<grid, kU4Threads, 0, st>>>(x, ldx, w, y, ldy, n_in, n_out, n_tok, w_aux, y_aux, ldy_aux);
+}
+
 template <bool AUX>
 void launch_u4(const float* x, int64_t ldx, const uint16_t* w, float* y, int64_t ldy, int n_in, int n_out, int n_tok,
                cudaStream_t st, const uint16_t* w_aux = nullptr, float* y_aux = nullptr, int64_t ldy_aux = 0) {
-    const unsigned grid = (unsigned) ((n_out + kU4Warps - 1) / kU4Warps + (AUX ? 1 : 0));
-    if (n_tok == 1)
-        bf16_f32_mmvf_u4_kernel<1, AUX><<<grid, kU4Threads, 0, st>>>(x, ldx, w, y, ldy, n_in, n_out, 1, w_aux, y_aux, ldy_aux);
-    else if (n_tok == 2)
-        bf16_f32_mmvf_u4_kernel<2, AUX><<<grid, kU4Threads, 0, st>>>(x, ldx, w, y, ldy, n_in, n_out, 2, w_aux, y_aux, ldy_aux);
-    else if (n_tok <= 4)
-        bf16_f32_mmvf_u4_kernel<4, AUX><<<grid, kU4Threads, 0, st>>>(x, ldx, w, y, ldy, n_in, n_out, n_tok, w_aux, y_aux, ldy_aux);
-    else
-        bf16_f32_mmvf_u4_kernel<8, AUX><<<grid, kU4Threads, 0, st>>>(x, ldx, w, y, ldy, n_in, n_out, n_tok, w_aux, y_aux, ldy_aux);
+#if defined(__HIPCC__)
+    const bool x16 = false;   // not measured there
+#else
+    const bool x16 = reinterpret_cast<uintptr_t>(x) % 16 == 0 && ldx % 4 == 0;
+#endif
+    (x16 ? launch_u4_x<AUX, true> : launch_u4_x<AUX, false>)(x, ldx, w, y, ldy, n_in, n_out, n_tok, st, w_aux, y_aux,
+                                                             ldy_aux);
 }
 
 // STRATA_MMVF_CHECK=1 (diagnostic): the constant-trip fast path also runs the plain loop with volatile loads (so the loads happen again, later) and

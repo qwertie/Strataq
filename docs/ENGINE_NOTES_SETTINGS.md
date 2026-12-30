@@ -112,9 +112,10 @@ Qwen, prompts count too: an expert that every token of a prompt chunk routes to 
 (`kPromptRoutings`). DeepSeek counts only decoding. The tier puts an expert into free pages while a pool has some; only
 a full pool trades a little-used expert for one used more (by at least `--adapt-min-gain` routings). It runs after
 every decode step while a card's pool has more than 1 GiB free beyond the room kept for `--tokens-min`, and after
-every `--adapt-every` steps otherwise, moving at most `--adapt-swaps` experts each time. The pages a conversation gives
-up, a grown pool and a moved layer cut are filled this way too. The tier moves an expert only onto the card that runs
-its layer (`--remote-experts`).
+every `--adapt-every` steps otherwise (`strata-qwen4`'s default: every step where the moves run beside the drafter's
+guesses and nothing waits for them, else every 4), moving at most `--adapt-swaps` experts each time. The pages a
+conversation gives up, a grown pool and a moved layer cut are filled this way too. The tier moves an expert only onto
+the card that runs its layer (`--remote-experts`).
 
 `strata-qwen4` keeps what it counted for the next start. With `--expert-profile-save FILE`, when the engine stops
 cleanly it adds the routings it counted to the counts already in FILE, ranks every expert by its share of its layer's

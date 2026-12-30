@@ -202,8 +202,9 @@ bool tab_has_type(int) { return false; }
 
 }  // namespace
 
-// mmq_nvfp4_w4a8.cu: mmq.cuh's int8 NVFP4 path, compiled for this GPU with Blackwell's FP4 MMA hidden
+// mmq_fp4_w4a8.cu: mmq.cuh's int8 NVFP4 and MXFP4 paths, compiled for this GPU with Blackwell's FP4 MMA hidden
 void run_nvfp4_w4a8(ggml_backend_cuda_context& ctx, const mmq_args& a, cudaStream_t s);
+void run_mxfp4_w4a8(ggml_backend_cuda_context& ctx, const mmq_args& a, cudaStream_t s);
 // mmq_nvfp4_w4a4.cu (the one unit built for 12xa): FP4 x FP4 and its activation quantizer, if this card runs it
 bool w4a4_available();
 void run_nvfp4_w4a4(ggml_backend_cuda_context& ctx, const mmq_args& a, cudaStream_t s);
@@ -254,8 +255,9 @@ bool supported(int t) {
     }
 }
 
-bool fits(int t, int64_t w_rows) {
-    if (!supported(t)) return false;
+bool fits(int t, int64_t w_rows) { return supported(t) && has_tile(t, w_rows); }
+
+bool has_tile(int t, int64_t w_rows) {
     // mul_mat_q_case's choice: the "fallback" configs when the rows are not a multiple of 128; then
     // mul_mat_q_switch_J's loop - a tile size whose config exists for this card and fits its shared memory
     const bool fallback = w_rows % 128 != 0;
@@ -457,6 +459,7 @@ void Context::run(const Product& p, void* stream) {
             if (fp4_activations(t)) run_nvfp4_w4a4(ctx, a, s);
             else run_nvfp4_w4a8(ctx, a, s);
             break;
+        case GGML_TYPE_MXFP4: run_mxfp4_w4a8(ctx, a, s); break;
 #endif
         default:
             std::fprintf(stderr, "error: prefill mmq: type %d is not covered\n", (int) t);

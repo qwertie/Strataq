@@ -91,7 +91,7 @@ PagedEngine::PagedEngine(PagedModel& model, PagedCards& cards, strata::core::Ram
                                         std::string& err) {
             return copy_experts(c, keys, slots, n, move_streams_[c.index], err);
         };
-        hooks.before_reuse = [this, &c = card] { (void) land_moves(c, true); };
+        hooks.before_reuse = [this, &c = card](strata::core::ExpertKey) { (void) land_moves(c, true); };
         // an expert of another card's layers goes to the card's `lent`, not to the residency table its layer's card
         // reads; an evicted one leaves whichever holds it.  A drafter's expert (a layer from n_layers on) is its card's.
         hooks.moved = [this, &c = card](strata::core::ExpertKey key, int32_t slot) {
@@ -99,15 +99,13 @@ PagedEngine::PagedEngine(PagedModel& model, PagedCards& cards, strata::core::Ram
             const bool own = c.lent.empty() || key.layer >= facts_.n_layers ||
                              (slot >= 0 ? key.layer >= c.lb && key.layer < c.le : c.lent[i] < 0);
             (own ? model_.get_residency()[i] : c.lent[i]) = slot;
-            residency_changed_ = residency_changed_ || own;
+            residency_changed_ = true;   // (a model may keep a copy of `lent` too)
         };
         hooks.leaving = [this, &c = card](strata::core::ExpertKey key, const uint8_t* bytes) {
-            if (ram_.use_if_held(key) || ram_placed_ ||
-                !strata::core::is_copy_back_worth(get_copy_back_gain_for(settings_.copy_back, c.copy_back_gain),
-                                                  lending_))
+            if (ram_.use_if_held(key) || !is_copied_back(c))
                 return;
             if (leaving_) {
-                leaving_->push_back({{key, bytes}, c.index});
+                leaving_->push_back({key, bytes, c.dev, move_streams_[c.index]});
                 return;
             }
             const Clock::time_point t0 = Clock::now();
@@ -117,14 +115,31 @@ PagedEngine::PagedEngine(PagedModel& model, PagedCards& cards, strata::core::Ram
             }
             copy_back_ms_ += get_ms_since(t0);
         };
+        hooks.is_elsewhere = [this, &c = card](strata::core::ExpertKey key) {
+            return !holder_.empty() && std::any_of(cards_.begin(), cards_.end(), [&](const PagedCard& other) {
+                return &other != &c && other.experts.pool().find_expert(key) != strata::core::no_page;
+            });
+        };
         card.experts.set_hooks(std::move(hooks));
     }
+    std::vector<int> devices;
+    for (const PagedCard& card : cards_)
+        devices.push_back(card.dev);
+    listed_order_ = strata::core::get_listed_order(
+        devices, std::any_of(cards_.begin(), cards_.end(), [](const PagedCard& c) { return c.lb == c.le; }));
     move_streams_.assign(cards_.size(), nullptr);
+    routed_held_.assign(cards_.size(), 0);
     ram_.set_before_reuse([this] { wait_ram_readers(); });
-    ram_.set_gpu_residency(&model_.get_residency());
+    ram_.set_gpu_check([this](strata::core::ExpertKey k) { return is_ram_copy_spare(k); });
+    model_.while_guessing = [this] {
+        const double before = pages_ms_;
+        adapt_while_guessing();
+        draft_ms_ -= pages_ms_ - before;   // (propose's time includes it)
+    };
 }
 
 PagedEngine::~PagedEngine() {
+    adapt_thread_.wait();   // (it uses all that follows)
     (void) wait_model_state();
     for (const PagedCard& card : cards_)
         if (void* const stream = move_streams_[card.index]) {
@@ -133,7 +148,8 @@ PagedEngine::~PagedEngine() {
             strata::core::gpu_stream_destroy(stream);
         }
     ram_.set_before_reuse(nullptr);
-    ram_.set_gpu_residency(nullptr);
+    ram_.set_gpu_check(nullptr);
+    model_.while_guessing = nullptr;
     model_.set_expert_room(nullptr);
     protocol_.set_hooks({});
     for (const Paused& p : paused_)
@@ -204,11 +220,14 @@ int PagedEngine::serve() {
         say("error: publishing the initial expert addresses: %s\n", err.c_str());
         return 1;
     }
-    if (cards_.size() > 1) {   // The server's stage-plan parser requires this spelling, including CUDA on HIP.
+    // (a card may run no layers and only lend experts)
+    if (std::count_if(cards_.begin(), cards_.end(), [](const PagedCard& c) { return c.le > c.lb; }) > 1) {
+        // The server's stage-plan parser requires this spelling, including CUDA on HIP.
         std::string plan;
         for (const PagedCard& card : cards_)
-            plan += (plan.empty() ? "" : ", ") + std::to_string(card.lb) + "-" + std::to_string(card.le - 1) +
-                    " (CUDA" + std::to_string(card.dev) + ")";
+            if (card.le > card.lb)
+                plan += (plan.empty() ? "" : ", ") + std::to_string(card.lb) + "-" + std::to_string(card.le - 1) +
+                        " (CUDA" + std::to_string(card.dev) + ")";
         std::fprintf(stderr, "strata serve: layer split: layers %s, one hand-off per window\n", plan.c_str());
     }
     if (!steer_drafter(-1))
@@ -257,7 +276,7 @@ int PagedEngine::serve() {
 
 bool PagedEngine::run_step() {
     return fatal_error_.empty() && admit_pending_request() &&
-           (is_decoding() ? decode_step() : !filling_since_ || fill_experts());
+           (is_decoding() ? decode_step() : !filling_since_ || fill_experts(true));
 }
 
 bool PagedEngine::run_command(Command& command) {
@@ -425,20 +444,21 @@ bool PagedEngine::serve_request(Command& command, bool admit) {
         h.dec.next = (int32_t) ids[(size_t) (n - 1)];
         h.dec.pos = n - 1;
         h.dec.max_new = std::min<int64_t>(max_new, settings_.conversation_context - n);
-        // Mixed sampled windows need per-row proposal distributions before lookup can be enabled.
-        const bool lookup = smp.temperature <= 0.0f;
+        const bool greedy = smp.temperature <= 0.0f;
+        // (a lookup guesses that the text repeats itself: a rule that favours guesses would make answers do so)
+        const bool looks_up = greedy || (facts_.plans_drafts &&
+            strata::kernels::keeps_distribution(settings_.draft_rule.value_or(facts_.draft_rule)));
+        const int suffix_draft = looks_up ? (int) settings_.suffix_draft : 0;
+        // (a chain follows guesses that a sampled request's drafter drew, which each model judges by their own lists)
+        const int lookup_chain = greedy ? (int) settings_.lookup_chain : 0;
         // Auto may load the model drafter during this request; its proposal callback checks whether it is loaded.
         h.dec.draft_enabled = h.dec.draft_enabled && settings_.step.lookahead > 0 && (is_model_drafting() ||
             (settings_.drafter_auto && facts_.has_drafter) ||
-            (lookup && (settings_.suffix_draft > 0 || settings_.lookup_chain > 0)));
+            suffix_draft > 0 || lookup_chain > 0);
         if (h.dec.draft_enabled) {
-            // One conversation's window stays within kVerifyNarrowT rows, what the MTP drafter and its saved rows
-            // hold; only a step of several conversations uses the rest of max_rows.
-            const int window_rows = std::min(facts_.max_rows, strata::kernels::kVerifyNarrowT);
-            h.dec.planner = std::make_unique<strata::spec::WindowPlanner>(
-                window_rows, settings_.step.model_lookahead < 0 ? window_rows :
-                    settings_.step.model_lookahead + 1, lookup ? (int) settings_.suffix_draft : 0,
-                lookup ? (int) settings_.lookup_chain : 0, (int) settings_.lookup_chain_min, facts_.context);
+            h.dec.planner = std::make_unique<strata::spec::WindowPlanner>(strata::spec::WindowPlanner::Options{
+                suffix_draft, lookup_chain, (int) settings_.lookup_chain_min, facts_.context,
+                strata::settings().is_on("spec-cost", facts_.plans_drafts), &facts_.numbers});
             if (h.policy)
                 h.dec.planner->policy = *h.policy;
             h.dec.planner->start(ids);
@@ -517,7 +537,7 @@ std::vector<strata::core::MarkAt> PagedEngine::plan_restore_points(const strata:
         std::vector<int64_t> at = asked.marks;
         // (a tail the read goes past: kept while stopping there costs no more than reading its tokens again)
         const bool past = asked.tail > from && asked.tail < (int64_t) ids.size() - 1;
-        if (asked.tail > 0 && (!past || tail_cost_.keep_tail(facts_.name.c_str())))
+        if (asked.tail > 0 && (!past || facts_.points_while_reading > 0 || tail_cost_.keep_tail(facts_.name.c_str())))
             at.push_back(tail = asked.tail);
         cuts = strata::core::mark_plan(at, asked.get_shared(), from, (int64_t) ids.size(), facts_.restore_points,
                                        strata::core::kMarkGap);
@@ -593,11 +613,16 @@ bool PagedEngine::read_prompt(Held& h, const std::vector<int64_t>& ids, int64_t 
                                                is_decoding() && can_decode_while_reading());
     };
     double read_ms[2] = {0, 0};   // the model's reads before `tail` and from it
-    bool measure_tail = has_read_prompt_ && tail > from && tail < to;
+    bool measure_tail = has_read_prompt_ && tail > from && tail < to && facts_.points_while_reading == 0;
     for (int64_t q = from, n = 0, took = 0; ok && q < to; q += took) {
         n = std::min(piece - (q - grid) % piece, to - q);
-        if (next_cut < cuts.size() && cuts[next_cut].pos < q + n)
-            n = cuts[next_cut].pos - q;
+        control.points.clear();
+        size_t cut = next_cut;
+        const auto is_inside = [&](int64_t end) { return cut < cuts.size() && cuts[cut].pos < end; };
+        for (; is_inside(q + n) && (int) control.points.size() < facts_.points_while_reading; ++cut)
+            control.points.push_back(cuts[cut]);
+        if (is_inside(q + n))
+            n = cuts[cut].pos - q;
         control.should_yield = settings_.decode_share_percent > 0 && is_decoding()
                                    ? should_yield : [&] { return protocol_.is_waiting("set"); };
         run_start = q;
@@ -630,6 +655,8 @@ bool PagedEngine::read_prompt(Held& h, const std::vector<int64_t>& ids, int64_t 
         if (ok && measure_tail)
             ok = model_.wait_state(err);
         read_ms[q >= tail] += get_ms_since(r0);
+        while (ok && next_cut < cuts.size() && cuts[next_cut].pos < q + took)   // (the model kept these)
+            ++next_cut;
         if (ok && next_cut < cuts.size() && cuts[next_cut].pos == q + took)
             ok = keep_next_cut();
         const double turn_ms = get_ms_since(turn);
@@ -713,6 +740,7 @@ bool PagedEngine::decode_step() {
     strata::kernels::set_routing_counting(true);   // (a step's routing is done when it returns: its picks are known)
     const bool ran = (!publishes_each_step() || publish_residency(err)) && step_.run(active, err);
     strata::kernels::set_routing_counting(false);
+    adapt_thread_.wait();   // (a step may end without running any rows)
     if (!ran) {
         print_error_or_exit(err);
         return false;
@@ -724,7 +752,7 @@ bool PagedEngine::decode_step() {
             continue;
         ++routed;
         if (PagedCard* const holder = find_holder(i, residency))
-            ++holder->experts.traffic().hits;
+            ++holder->experts.traffic().hits, ++routed_held_[holder->index];
         else
             ++get_card_of((int64_t) i / facts_.n_expert).experts.traffic().misses;
     }
@@ -766,9 +794,13 @@ bool PagedEngine::decode_step() {
             say("%lld of %lld guesses right (%.0f%%) over %lld tokens\n", (long long) d.guessed_right,
                 (long long) d.guessed, 100.0 * (double) d.guessed_right / (double) d.guessed, (long long) d.produced);
         if (routed_steps_ > 0) {
-            say("%lld decode steps of %lld rows in all routed to %lld experts (each counted once a step)\n",
-                (long long) routed_steps_, (long long) routed_rows_, (long long) routed_experts_);
+            std::string held;
+            for (const PagedCard& card : cards_)
+                held += (held.empty() ? "" : ", ") + card.id + " held " + std::to_string(routed_held_[card.index]);
+            say("%lld decode steps of %lld rows in all routed to %lld experts (each counted once a step); %s\n",
+                (long long) routed_steps_, (long long) routed_rows_, (long long) routed_experts_, held.c_str());
             routed_steps_ = routed_rows_ = routed_experts_ = 0;
+            routed_held_.assign(cards_.size(), 0);
         }
         if (swapped_ > 0 || copy_back_ms_ > 0) {
             say("%lld experts moved into the GPU's pool (%.0f ms in all); %lld it evicted copied back to RAM (%.1f "
@@ -776,6 +808,9 @@ bool PagedEngine::decode_step() {
             swapped_ = copied_back_ = 0;
             adapt_ms_ = copy_back_ms_ = 0;
         }
+        if (lent_checks_ > 0)
+            say("experts in two GPUs' pools at once: %lld at most, %.2f on average over %lld publications so far\n",
+                (long long) most_held_twice_, (double) held_twice_ / (double) lent_checks_, (long long) lent_checks_);
         model_.report_hops();
         if (std::strcmp(d.finish, "nonfinite") == 0) {   // #879: its state may carry the poison: start over next time
             say("error: non-finite logits (#879) at position %lld: the conversation's next request reads its prompt from "
@@ -787,8 +822,11 @@ bool PagedEngine::decode_step() {
     strata::core::progress_beat();
     if (!steer_drafter(written))
         return false;
+    adapt_due_ = can_adapt_later();
     const bool ok = time_step_if(settings_.step_profile, pages_ms_,
-        [&] { return adapt_experts() && (!filling_since_ || fill_experts()) && admit_claims(); });
+        [&] {
+            return (adapt_due_ || adapt_experts(false)) && (!filling_since_ || fill_experts(false)) && admit_claims();
+        });
     if (settings_.step_profile)
         say("step-profile rows=%d draft=%.3f verify=%.3f commit=%.3f pages=%.3f total=%.3f ms\n",
             step_rows_, draft_ms_, verify_ms_, commit_ms_, pages_ms_, get_ms_since(started));
@@ -919,6 +957,8 @@ strata::spec::StepModel PagedEngine::get_step_model() {
     };
     model.run = [this](const std::vector<strata::spec::StepRow>& rows, std::vector<int32_t>& picks,
                        std::string& err) {
+        if (!finish_adapting(err))
+            return false;
         count_step_rows(rows);
         std::vector<const std::vector<int32_t>*> histories;
         histories.reserve(rows.size());
@@ -1032,6 +1072,14 @@ std::optional<strata::spec::DraftPolicy> PagedEngine::find_draft_policy(const st
         candidates.push_back({p.head.live, p.policy, p.head.images, p.used});
     std::optional<strata::spec::DraftPolicy> policy;
     std::pair<size_t, uint64_t> best{};
+    uint64_t latest = 0;
+    for (const Candidate& c : candidates)   // unless one below has read this text: what steps cost is the same
+        if (c.policy && c.used >= latest) {
+            policy = c.policy;
+            latest = c.used;
+        }
+    if (policy)
+        policy->change_text();
     for (const Candidate& c : candidates) {
         const size_t n = std::min(c.live.size(), ids.size());
         if (c.policy && n > 0 && std::pair{n, c.used} > best &&

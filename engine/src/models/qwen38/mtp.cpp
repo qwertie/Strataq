@@ -25,6 +25,7 @@
 #include "strata/models/qwen38/kernels/kv_q8.hpp"
 #include "strata/models/common/kernels/native_moe.hpp"
 #include "strata/common/kernels/native_mmvq.hpp"
+#include "strata/common/kernels/q8_0_screen.hpp"
 #include "strata/models/qwen38/kernels/native_qsa.hpp"
 #include "strata/models/qwen38/kernels/native_rope.hpp"
 #include "strata/models/common/kernels/native_router.hpp"
@@ -175,6 +176,8 @@ MtpDrafter::~MtpDrafter() {
     }
     if (owns_draft_head_ && dvocab_)
         strata::core::release_device(dvocab_);
+    if (owns_draft_head_ && screen_)
+        strata::core::release_device(screen_);
     if (ev_chain_) gpu::destroy_event(ev_chain_);
     for (cudaEvent_t e : ev_step_) if (e) gpu::destroy_event(e);
     void* hosts[] = {h_tok_, h_step_, h_pos_, h_row_, h_out_, h_prob_, h_pool_};
@@ -621,14 +624,45 @@ bool full_head_env() {
 }
 }  // namespace
 
+uint64_t MtpDrafter::get_screen_bytes(int64_t rows, uint64_t row_bytes) const {
+    static const bool on = strata::settings().is_on("draft-screen", true);
+    const int n_in = (int) g_->n_embd;
+    const bool is_q8_0 = row_bytes == (uint64_t) (n_in / 32) * 34;
+    return on && is_q8_0 && !q4_head_ && strata::kernels::q8_0_screen_supported(n_in)
+               ? strata::kernels::q8_0_screen_bytes(n_in, rows) : 0;
+}
+
+uint64_t MtpDrafter::get_logits_floats(int64_t n_vocab) const {
+    return (uint64_t) max_t_ * (uint64_t) n_vocab + strata::kernels::q8_0_screen_scratch_bytes(n_vocab) / sizeof(float);
+}
+
+void MtpDrafter::try_make_draft_screen(uint64_t row_bytes) {
+    const uint64_t bytes = get_screen_bytes(n_dvocab_, row_bytes);
+    if (bytes == 0) return;
+    if (strata::core::allocate_device((void**) &screen_, bytes, {"drafter", "Drafter", "Output head"}) != cudaSuccess) {
+        (void) cudaGetLastError();
+        screen_ = nullptr;
+        std::fprintf(stderr, "strata mtp: the draft head's 2-bit copy (%.1f MiB) does not fit; drafting reads every "
+                             "weight instead, which is slower\n", (double) bytes / 1048576.0);
+        return;
+    }
+    strata::kernels::q8_0_screen_pack(dhead_, (int) g_->n_embd, n_dvocab_, screen_, nullptr);
+    gpu::synchronize_device();
+    vram_ += bytes;
+    std::fprintf(stderr, "strata mtp: the draft head is scored from a 2-bit copy (%.1f MiB)\n",
+                 (double) bytes / 1048576.0);
+}
+
 uint64_t MtpDrafter::bind_bytes(uint64_t head_row_bytes, int64_t n_vocab) const {
-    uint64_t bytes = head_logits_ ? 0 : (uint64_t) max_t_ * (uint64_t) n_vocab * sizeof(float);
+    uint64_t bytes = head_logits_ ? 0 : get_logits_floats(n_vocab) * sizeof(float);
     if (dhead_ == nullptr && owns_draft_head_ && !full_head_env()) {
         if (FILE* f = std::fopen(vocab_file().c_str(), "rb")) {
             std::fseek(f, 0, SEEK_END);
             const long size = std::ftell(f);
             std::fclose(f);
-            if (size >= 4 && size % 4 == 0) bytes += (uint64_t) (size / 4) * head_row_bytes + (uint64_t) size;
+            if (size >= 4 && size % 4 == 0)
+                bytes += (uint64_t) (size / 4) * head_row_bytes + (uint64_t) size +
+                         get_screen_bytes((int64_t) size / 4, head_row_bytes);
         }
     }
     // coupled draft sampling (STRATA_SPEC_COUPLED=1 only): an upper bound - the id -> subset map, the penalty ring,
@@ -746,7 +780,7 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
         model_norm_ = out.norm;
     }
     if (head_logits_ == nullptr &&
-        strata::core::allocate_device((void**) &head_logits_, (size_t) max_t_ * (size_t) n_vocab_ * sizeof(float),
+        strata::core::allocate_device((void**) &head_logits_, get_logits_floats(n_vocab_) * sizeof(float),
             {"drafter", "Drafter", "Output scores"}) != cudaSuccess) {
         err = "mtp: the draft logits do not fit";
         return false;
@@ -760,6 +794,7 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
         dhead_ = shared->dhead_;
         dhead_type_ = shared->dhead_type_;   // the subset's type (the main head's, or Q4_0): -1 failed every --batch-mtp step
         dvocab_ = shared->dvocab_;
+        screen_ = shared->screen_;
         n_dvocab_ = shared->n_dvocab_;
         owns_draft_head_ = false;
     }
@@ -820,6 +855,7 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
                 strata::kernels::native_q6_k_pack(dhead_, (int) (row_bytes / 210) * 256, (int) n_dvocab_,
                                                   "MTP draft head");
             }
+            try_make_draft_screen((uint64_t) row_bytes);
         }
     }
     if (coupled_draft_env() && cparams_ == nullptr && !setup_coupled(err)) return false;
@@ -1276,8 +1312,12 @@ bool MtpDrafter::record_rest(int step_row, cudaStream_t cs, std::string& err) {
         if (!q8_head) native_quantize_q8_1(sample_, xq_, (int) N, T, cs);
         const bool sub = dhead_ != nullptr;
         const int64_t nv = sub ? n_dvocab_ : n_vocab_;
-        native_mmvq(sub ? dhead_type_ : head_->type(), sub ? dhead_ : head_->weights(), xq_, head_logits_, (int) N,
-                    (int) nv, T, cs);
+        if (screen_ != nullptr && T == 1)   // (it scores one token at a time)
+            q8_0_screen_scores(screen_, dhead_, xq_, head_logits_, (int) N, nv,
+                               head_logits_ + (size_t) max_t_ * (size_t) n_vocab_, cs);
+        else
+            native_mmvq(sub ? dhead_type_ : head_->type(), sub ? dhead_ : head_->weights(), xq_, head_logits_, (int) N,
+                        (int) nv, T, cs);
         g_mp.stamp(14, cs);
         if (coupled_rec_) {
             // coupled draft sampling: the target's chain and Philox draw for the row that will verify this draft
@@ -1637,6 +1677,8 @@ bool MtpDrafter::draft(int T, const int32_t* tokens, int64_t p, int a, int32_t* 
                 return report_cuda_error(err, "mtp draft step: ");
         }
         (void) gpu::query_stream(cs_);
+        if (meanwhile_)
+            meanwhile_();
         prefetch_ple(tokens[a]);
         progress_at("mtp draft: waiting for the GPU");   // #2065
         for (int j = 0; j + 1 < max_steps; ++j) {
@@ -1660,6 +1702,8 @@ bool MtpDrafter::draft(int T, const int32_t* tokens, int64_t p, int a, int32_t* 
         if (dt) g_dt.launch_ms += hms(tl);
         if (dt) gpu::record_event(g_dt.ea[0], cs_);
         (void) gpu::query_stream(cs_);
+        if (meanwhile_)
+            meanwhile_();
         prefetch_ple(tokens[a]);
         progress_at("mtp draft: waiting for the GPU");   // #2065: a stall here read as "decode", the verify window before it
         tl = Clock::now();

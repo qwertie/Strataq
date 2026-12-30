@@ -92,7 +92,9 @@ inline bool pf_peer_cpu() {
 // STRATA_PREFILL_CPU_SHARE_MAX (default 3072, at least 1024): with the share on, chunks below it are staged after their
 // routing - so they can hand the CPU its share - instead of streaming every expert the cards do not hold.  The share pays
 // on chunks up to ~3K tokens, where few tokens route to many of the streamed experts; 1024 keeps the old limit.
-int64_t g_share_limit_arch = 0;   // AMD-Q: the default limit of a gfx12 card (share_rules::gfx12_share_limit), set by arm_cpu_share
+// the default limit where it is not default_share_limit: a gfx12 card's (share_rules::gfx12_share_limit), or few
+// experts a layer on a fast link (few_experts_share_limit); set by arm_cpu_share
+int64_t g_share_limit_arch = 0;
 inline int64_t cpu_share_max() {
     static const int64_t v = std::max<int64_t>(
         kStreamAllMinDefault, strata::settings().i64_or("prefill-cpu-share-max", 3072));
@@ -417,7 +419,7 @@ uint64_t gdn_set_bytes(const ModelSizes& z, size_t T) {
     const int64_t C = z.C, ZV = z.ZV, HV = z.HV;
     Alloc a; a.count_only = true; bool ok = true;
     a.take<float>(T * C, ok); a.take<float>(T * ZV, ok); a.take<float>(T * 2 * HV, ok); a.take<float>(T * HV, ok);
-    a.take<float>(T * HV, ok); a.take<float>(T * C, ok); a.take<float>(T * ZV, ok);
+    a.take<float>(T * HV, ok); a.take<float>(get_gdn_scratch_floats((int64_t) T), ok); a.take<float>(T * ZV, ok);
     a.take<uint16_t>(T * (ZV + (pf_pad() ? ZV_PAD : 0)), ok);
     return a.used;
 }
@@ -470,38 +472,68 @@ uint64_t hc_set_bytes(const ModelSizes& z, size_t T, bool f16_io) {
 // lets a bigger chunk or ring fit in the slots the prompt path borrows.  A last chunk below stream_all_min() still runs
 // MMQ in the same buffers, so each keeps MMQ's size for stream_all_min() - 1 tokens.  `src`: the layout streams experts
 // (Prefill::init got an ExpertSource; without one no chunk takes the streamed walk, so no chunk is fused).
-bool fused_layout(size_t T, bool src) {
-    return src && fused_ring() && mmq_plan().any && ring_slots(T) > STAGE && (int64_t) T >= stream_all_min();
+// The tiles (STRATA_PF_TILES) likewise: scaled FP16 inputs per token in Xq, their tables in H, their FP16 H in GU and
+// FP16 results in Dm.
+bool has_only_tiles() {
+    if (!pf_tiles() || core::peer_portable()) return false;
+    const auto& lay = strata::kernels::cpu::expert_layout();
+    return lay.native && std::all_of(lay.fmt.begin(), lay.fmt.end(), [](const auto& f) {
+        return !f.had_gu && !f.had_d && f16_tiles::is_supported(get_native_geometry(f));
+    });
 }
-// The MoE buffers MMQ and the fused path share: GU and H in floats, Xq and Hq in bytes.  Without `fused` (the
-// default): MMQ's, for T tokens.
-struct MoeBufs { size_t gu, h, xq, hq; };
-MoeBufs moe_bufs(const ModelSizes& z, size_t T, int64_t n_expert, bool fused) {
+MoeLayout get_moe_layout(size_t T, bool src) {
+    if (!src || !mmq_plan().any || ring_slots(T) <= STAGE || (int64_t) T < stream_all_min()) return MoeLayout::Mmq;
+    return fused_ring() ? MoeLayout::Fused : has_only_tiles() ? MoeLayout::Tiles : MoeLayout::Mmq;
+}
+MoeBufs moe_bufs(const ModelSizes& z, size_t T, int64_t n_expert, MoeLayout layout) {
     const int64_t N = z.N, K = z.K;
     const int kFF = z.kFF, kFF2 = z.kFF2;
-    if (!fused && pf_group_scratch()) {   // GU, H, Hq: one group's rows (Xq keeps every row: gate/up reads the layer's)
-        const size_t gc = (size_t) group_cap_rows(z, T, n_expert);
-        return {gc * kFF2, gc * kFF, mmq::q8_bytes((int64_t) (T * K), N), mmq::q8_bytes((int64_t) gc, kFF)};
+    const auto get_mmq_bufs = [&](size_t t) -> MoeBufs {
+        const size_t rows = t * K;
+        // with STRATA_PF_GROUP_SCRATCH GU, H and Hq hold one group's rows (Xq keeps every row: gate/up reads the
+        // layer's)
+        const bool by_group = pf_group_scratch() && layout == MoeLayout::Mmq;
+        const size_t gc = by_group ? (size_t) group_cap_rows(z, t, n_expert) : rows;
+        return {gc * kFF2, gc * kFF, mmq::q8_bytes((int64_t) rows, N), mmq::q8_bytes((int64_t) gc, kFF), rows * N};
+    };
+    if (layout == MoeLayout::Mmq) return get_mmq_bufs(T);
+    MoeBufs b = get_mmq_bufs((size_t) std::min<int64_t>((int64_t) T, stream_all_min() - 1));   // MMQ's last small chunk
+    const int64_t rows = (int64_t) (T * K);
+    const auto grow = [](size_t& room, size_t bytes, size_t element) {
+        room = std::max(room, (bytes + element - 1) / element);
+    };
+    if (layout == MoeLayout::Fused) {
+        grow(b.gu, fused::group_bytes(rows, (int) n_expert), sizeof(float));
+        grow(b.h, fused::act_bytes(rows, kFF), sizeof(float));
+        grow(b.xq, fused::act_bytes((int64_t) T, N), 1);
+        b.dm = rows * N;
+    } else {
+        grow(b.gu, f16_tiles::get_scratch_bytes(rows), sizeof(float));
+        grow(b.h, f16_tiles::get_group_bytes(rows, (int) n_expert), sizeof(float));
+        grow(b.xq, f16_tiles::get_input_bytes((int64_t) T), 1);
+        grow(b.dm, (size_t) rows * N * sizeof(uint16_t), sizeof(float));
     }
-    if (!fused) return {T * K * kFF2, T * K * kFF, mmq::q8_bytes((int64_t) (T * K), N), mmq::q8_bytes((int64_t) (T * K), kFF)};
-    const size_t ts = (size_t) std::min<int64_t>((int64_t) T, stream_all_min() - 1);   // MMQ's last small chunk
-    return {std::max<size_t>(ts * K * kFF2, (fused::group_bytes((int64_t) (T * K), (int) n_expert) + 3) / 4),
-            std::max<size_t>(ts * K * kFF, (fused::act_bytes((int64_t) (T * K), kFF) + 3) / 4),
-            std::max(mmq::q8_bytes((int64_t) (ts * K), N), fused::act_bytes((int64_t) T, N)),
-            mmq::q8_bytes((int64_t) (ts * K), kFF)};
+    return b;
 }
-uint64_t moe_set_bytes(const ModelSizes& z, size_t T, int64_t n_expert, bool fused) {
+/// Gets the floats of the up projection's output `gated`. In a layout of tiles gr_upmix keeps it in registers for 33
+/// tokens and more, and the BF16 residual takes its place (run_hc_read refuses what would not fit).
+size_t get_gated_floats(const ModelSizes& z, size_t T, MoeLayout layout, bool f16_io) {
+    const bool unused = layout == MoeLayout::Tiles && narrow_residual() && hc_upmix() && !gr_unfused() &&
+                        !bf16x2(f16_io) && pf_switch_min_t() <= 64;
+    return unused ? std::max(T * z.D / 2, std::min<size_t>(T, 64) * z.D) : T * z.D;
+}
+uint64_t moe_set_bytes(const ModelSizes& z, size_t T, int64_t n_expert, MoeLayout layout) {
     const int64_t N = z.N, K = z.K;
     const int kFF = z.kFF;
     const MmqPlan& mp = mmq_plan();
-    const MoeBufs mb = moe_bufs(z, T, n_expert, fused);
+    const MoeBufs mb = moe_bufs(z, T, n_expert, layout);
     Alloc a; a.count_only = true; bool ok = true;
     a.take<float>(T * n_expert, ok); a.take<float>(T * K, ok); a.take<int32_t>(T * K, ok); a.take<int32_t>(T * K, ok);
     a.take<int32_t>(T * K, ok);
     if (fp16_bufs(mp)) a.take<uint16_t>(T * K * N, ok);
     a.take<float>(mb.gu, ok);
     if (fp16_bufs(mp)) a.take<uint16_t>(T * K * kFF, ok);
-    a.take<float>(T * K * N, ok); a.take<float>(T * kFF, ok);
+    a.take<float>(mb.dm, ok); a.take<float>(T * kFF, ok);
     a.take<float>(T * kFF, ok); a.take<uint16_t>(T * kFF, ok); a.take<float>(T * N, ok); a.take<float>(T, ok);
     if (mp.any) {
         a.take<uint8_t>(mb.xq, ok);
@@ -820,14 +852,17 @@ bool Prefill::carve(size_t T, void* alloc) {
     const core::ModelGeometry& g = *m.g;
     core::SessionState& ss = *m.ss;
     bool ok = true;
+    m.moe_layout = get_moe_layout(T, m.src != nullptr);
     m.emb = o.take<float>(T * N, ok); m.R = o.take<float>(T * D, ok);
     m.xn = gr_unfused() ? o.take<float>(T * D, ok) : nullptr;   // F-1: not needed (gr_mix_r reads R)
     m.grs = o.take<float>(T * HC, ok);
     const bool hcr = pf_hc_region();   // STRATA_PF_HC_REGION: xn16 / lo / lo16 / gated (and their _lo) are taken in the region
     if (!hcr) {
         m.xn16 = o.take<uint16_t>(T * (D + (hc_pad() ? XN_PAD : 0)), ok); m.lo = o.take<float>(T * LR, ok); m.lo16 = o.take<uint16_t>(T * LR, ok);
-        m.gated = o.take<float>(T * D, ok);
+        m.gated_room = get_gated_floats(z, T, m.moe_layout, m.f16_io);
+        m.gated = o.take<float>(m.gated_room, ok);
     }
+    m.narrow = hcr ? nullptr : reinterpret_cast<uint16_t*>(m.gated);   // (gr_upmix leaves `gated` unused)
     m.inj = o.take<float>(T * HC, ok);
     m.mixed = o.take<float>(T * N, ok); m.mixed_bf = o.take<uint16_t>(T * N, ok);
     m.mixed_h = o.take<uint16_t>(T * N, ok);
@@ -843,12 +878,10 @@ bool Prefill::carve(size_t T, void* alloc) {
     const bool ix = strata::kernels::qsa_has_indexer(s);   // dense attention: no indexer buffers, no selection
     {
         // one region for the attention half's and the MoE half's scratch (see gdn_set_bytes)
-        const bool fz = fused_layout(T, m.src != nullptr);
-        m.fused_bufs = fz;
-        const MoeBufs mb = moe_bufs(z, T, m.g->n_expert, fz);
+        const MoeBufs mb = moe_bufs(z, T, m.g->n_expert, m.moe_layout);
         const uint64_t region = std::max({gdn_set_bytes(z, T),
                                           qsa_set_bytes(z, T, m.cap, m.max_blocks, m.sel_batch, m.attn_batch, s),
-                                          moe_set_bytes(z, T, m.g->n_expert, fz),
+                                          moe_set_bytes(z, T, m.g->n_expert, m.moe_layout),
                                           hcr ? hc_set_bytes(z, T, m.f16_io) : (uint64_t) 0});
         uint8_t* base = o.take<uint8_t>((size_t) region, ok);
         // No region: the sub-allocators below would each cudaMalloc their share (hundreds of MiB) on a card that has just
@@ -859,7 +892,8 @@ bool Prefill::carve(size_t T, void* alloc) {
         Alloc a;
         a.base = base; a.cap = region; a.owned = &m.owned;
         m.qkv = a.take<float>(T * C, ok); m.z = a.take<float>(T * ZV, ok); m.ab = a.take<float>(T * 2 * HV, ok);
-        m.gate = a.take<float>(T * HV, ok); m.beta = a.take<float>(T * HV, ok); m.hbuf = a.take<float>(T * C, ok);
+        m.gate = a.take<float>(T * HV, ok); m.beta = a.take<float>(T * HV, ok);
+        m.hbuf = a.take<float>(get_gdn_scratch_floats((int64_t) T), ok);
         m.y = a.take<float>(T * ZV, ok); m.y_h = a.take<uint16_t>(T * (ZV + (pf_pad() ? ZV_PAD : 0)), ok);
         Alloc b;
         b.base = base; b.cap = region; b.owned = &m.owned;
@@ -879,7 +913,7 @@ bool Prefill::carve(size_t T, void* alloc) {
         m.Xs = fp16_bufs(mp) ? c.take<uint16_t>(T * K * N, ok) : nullptr;
         m.GU = c.take<float>(mb.gu, ok);
         m.Hh = fp16_bufs(mp) ? c.take<uint16_t>(T * K * kFF, ok) : nullptr;
-        m.Dm = c.take<float>(T * K * N, ok);
+        m.Dm = c.take<float>(mb.dm, ok);
         m.sgate = c.take<float>(T * kFF, ok); m.sup = c.take<float>(T * kFF, ok); m.sh_h = c.take<uint16_t>(T * kFF, ok);
         m.shared = c.take<float>(T * N, ok); m.sg = c.take<float>(T, ok);
         if (mp.any) {
@@ -896,7 +930,7 @@ bool Prefill::carve(size_t T, void* alloc) {
             Alloc h;
             h.base = base; h.cap = region; h.owned = &m.owned;
             m.xn16 = h.take<uint16_t>(T * (D + (hc_pad() ? XN_PAD : 0)), ok); m.lo = h.take<float>(T * LR, ok);
-            m.lo16 = h.take<uint16_t>(T * LR, ok); m.gated = h.take<float>(T * D, ok);
+            m.lo16 = h.take<uint16_t>(T * LR, ok); m.gated = h.take<float>(m.gated_room = T * D, ok);
             if (bf16x2_hc(m.f16_io)) { m.xn16_lo = h.take<uint16_t>(T * D, ok); m.lo16_lo = h.take<uint16_t>(T * LR, ok); }
         }
         if (base == nullptr) ok = false;
@@ -962,7 +996,7 @@ bool Prefill::carve(size_t T, void* alloc) {
     m.ple_norm = o.take<float>((size_t) g.hc_dim(), ok);
     take_stage(o, ss, s, m.stage, ok);
     m.T = (int64_t) T;
-    m.group_cap = pf_group_scratch() && !m.fused_bufs ? group_cap_rows(z, T, m.g->n_expert) : 0;
+    m.group_cap = pf_group_scratch() && m.moe_layout == MoeLayout::Mmq ? group_cap_rows(z, T, m.g->n_expert) : 0;
     if (m.group_cap > 0 || hcr) {   // activation evidence: once per layout (a chunk size), what the switches took
         std::fprintf(stderr, "strata prefill: chunk %zu tokens:%s%s\n", T,
                      m.group_cap > 0 ? (" STRATA_PF_GROUP_SCRATCH on (GU/H/Hq hold " + std::to_string(m.group_cap) + " rows, not " +
@@ -1430,10 +1464,15 @@ uint64_t Prefill::bytes_needed_impl(const core::ModelGeometry& g, const core::Se
         f(T * N); f(T * D); f(T * D);
     }
     const bool hcr = pf_hc_region();
-    if (!hcr) { o.take<uint16_t>(T * (D + (hc_pad() ? XN_PAD : 0)), ok); f(T * LR); o.take<uint16_t>(T * LR, ok); f(T * D); }
-    f(T * HC); f(T * N); o.take<uint16_t>(T * N, ok); o.take<uint16_t>(T * N, ok);
-    if (!emb_reuse_account()) f(T * N);   // bo: aliases emb in carve; still counted unless STRATA_EMB_REUSE_ACCOUNT=1
     const bool f16_io = prompt_f16();   // the current device's mode (the stage's), as Prefill::init will decide it
+    const MoeLayout layout = get_moe_layout(T, src);
+    if (!hcr) {
+        o.take<uint16_t>(T * (D + (hc_pad() ? XN_PAD : 0)), ok); f(T * LR); o.take<uint16_t>(T * LR, ok);
+        f(get_gated_floats(z, T, layout, f16_io));
+    }
+    f(T * HC); f(T * N); o.take<uint16_t>(T * N, ok); o.take<uint16_t>(T * N, ok);
+    // bo: aliases emb in carve; still counted unless STRATA_EMB_REUSE_ACCOUNT=1
+    if (!emb_reuse_account() && layout != MoeLayout::Tiles) f(T * N);
     if (!hcr && bf16x2_hc(f16_io)) { o.take<uint16_t>(T * D, ok); o.take<uint16_t>(T * LR, ok); }
     if (bf16x2(f16_io)) o.take<uint16_t>(T * N, ok);
     o.take<int32_t>(T * strata::kernels::kStepCount, ok);
@@ -1442,7 +1481,7 @@ uint64_t Prefill::bytes_needed_impl(const core::ModelGeometry& g, const core::Se
     const int64_t cap = strata::kernels::qsa_attention_capacity(s, max_cells),
                   max_blocks = qsa_max_blocks(s, max_cells);
     o.take<uint8_t>((size_t) std::max({gdn_set_bytes(z, T), qsa_set_bytes(z, T, cap, max_blocks, 256, 32, s),
-                                       moe_set_bytes(z, T, g.n_expert, fused_layout(T, src)),
+                                       moe_set_bytes(z, T, g.n_expert, layout),
                                        hcr ? hc_set_bytes(z, T, f16_io) : (uint64_t) 0}), ok);
     for (int i = 0; i < DQ; ++i) { o.take<uint16_t>(kFF2 * kEmbd, ok); o.take<uint16_t>(kEmbd * kFF, ok); }
     if (mmq_plan().any) {
@@ -1473,7 +1512,9 @@ uint64_t Prefill::bytes_needed_no_ring(const core::ModelGeometry& g, const core:
 
 void Prefill::set_cpu_pool(kernels::cpu::ExpertPool* pool) { cpu_pool_ = pool; }
 void Prefill::set_host_link(double to_gbps) { host_link_gbps_ = to_gbps; }
-void Prefill::arm_cpu_share(bool applies, bool by_default) {
+void Prefill::arm_cpu_share(bool applies, bool by_default, int64_t limit) {
+    if (limit > 0)
+        g_share_limit_arch = limit;
 #if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
     if (applies && by_default && cpu_share_explicit() == -2.0 && !g_share_default) {
         g_share_default = true;

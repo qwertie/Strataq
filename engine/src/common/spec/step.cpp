@@ -87,18 +87,24 @@ bool run_stage_groups(StageModel model, std::vector<StepGroup>& groups, std::str
 
 bool Step::run(const std::vector<Decoding*>& active, std::string& err) {
     const int count = model_.run_groups ? std::min(settings.groups, (int) active.size()) : 1;
+    const Decoding* const last_alone = std::exchange(last_alone_, nullptr);
     if (count <= 1) {
         Work work;
-        const auto t0 = std::chrono::steady_clock::now();
+        const auto now = Clock::now();
+        const bool follows = active.size() == 1 && active[0] == last_alone && now - last_end_ < last_time_;
+        const auto start = follows ? last_end_ : now;
         prepare(active, work);
         auto& g = work.group;
         if (g.rows.empty())
             return true;
-        if (!model_.run(g.rows, g.picks, err))
+        if (!model_.run(g.rows, g.picks, err) || !complete(work, -1, start, err))
             return false;
-        const double ms = std::chrono::duration<double, std::milli>(
-            std::chrono::steady_clock::now() - t0).count();
-        return complete(work, -1, ms, err);
+        if (active.size() == 1 && active[0]->finish == nullptr) {
+            last_alone_ = active[0];
+            last_end_ = Clock::now();
+            last_time_ = last_end_ - now;
+        }
+        return true;
     }
     std::vector<Work> work((size_t) count);
     group_turns_.resize((size_t) count);
@@ -111,14 +117,12 @@ bool Step::run(const std::vector<Decoding*>& active, std::string& err) {
         prepare({active.begin() + first, active.begin() + end}, work[(size_t) i], i);
         groups.push_back(std::move(work[(size_t) i].group));
     }
-    const auto t0 = std::chrono::steady_clock::now();
+    const auto start = Clock::now();
     if (!model_.run_groups(groups, err))
         return false;
-    const double ms = std::chrono::duration<double, std::milli>(
-        std::chrono::steady_clock::now() - t0).count();
     for (int i = 0; i < count; ++i) {
         work[(size_t) i].group = std::move(groups[(size_t) i]);
-        if (!work[(size_t) i].group.rows.empty() && !complete(work[(size_t) i], i, ms, err))
+        if (!work[(size_t) i].group.rows.empty() && !complete(work[(size_t) i], i, start, err))
             return false;
     }
     return true;
@@ -148,12 +152,21 @@ void Step::prepare(const std::vector<Decoding*>& active, Work& work, int group) 
     auto& windows = work.windows;
     auto& stepping = work.stepping;
     auto& start = work.start;
-    std::vector<int32_t> guesses((size_t) std::max(settings.rows, 1));
+    std::vector<int32_t> guesses((size_t) std::max(settings.rows, DraftPolicy::kMaxT));
     const auto get_want = [&](size_t i) {
         const Decoding& d = *going[i];
         return !d.draft_enabled ? 0 :
             (int) std::max<int64_t>(std::min<int64_t>(share[i], d.max_new - d.produced - 1), 0);
     };
+    // before the drafter runs, whose guesses a lookup replaces
+    std::vector<Window> planned(going.size());
+    for (size_t i = 0; i < going.size(); ++i) {
+        const Decoding& d = *going[i];
+        const int room = get_lookup_room(d, share[i], going.size() == 1 && group < 0);
+        if (d.planner && !is_forced(d))
+            planned[i] = d.planner->begin(d.pos, d.produced == 0 || (get_want(i) == 0 && room == 0), room);
+    }
+    const auto draft_start = Clock::now();
     std::vector<DraftRequest> proposals;
     if (model_.propose_batch) {
         proposals.resize(going.size());
@@ -164,8 +177,8 @@ void Step::prepare(const std::vector<Decoding*>& active, Work& work, int group) 
             p.token = d.next;
             p.pos = d.pos;
             const int want = get_want(i);
-            p.limit = is_forced(d) || (want > 0 && d.draft_cooling) ? 0 : settings.model_lookahead < 0 ? want :
-                std::min(want, settings.model_lookahead);
+            p.limit = is_forced(d) || planned[i].is_lookup() || (want > 0 && d.draft_cooling) ? 0 :
+                settings.model_lookahead < 0 ? want : std::min(want, settings.model_lookahead);
             p.tokens.resize((size_t) std::max(settings.rows, 1));
             p.confidence.resize((size_t) DraftPolicy::kMaxT);
             p.context = {d.planner.get(), p.confidence.data(), d.draft_limits};
@@ -178,10 +191,11 @@ void Step::prepare(const std::vector<Decoding*>& active, Work& work, int group) 
         const int want = get_want(i);
         std::vector<float> probs((size_t) DraftPolicy::kMaxT);
         DraftContext context{d.planner.get(), probs.data(), d.draft_limits};
-        const bool cooling = (model_.propose || model_.propose_batch) && want > 0 && d.draft_cooling;
+        const bool asks = !planned[i].is_lookup();
+        const bool cooling = asks && (model_.propose || model_.propose_batch) && want > 0 && d.draft_cooling;
         if (cooling)
             d.draft_cooling = false;
-        const int model_want = cooling ? 0 : settings.model_lookahead < 0 ? want :
+        const int model_want = cooling || !asks ? 0 : settings.model_lookahead < 0 ? want :
             std::min(want, settings.model_lookahead);
         const bool forced = is_forced(d);
         int n = 0;
@@ -204,27 +218,26 @@ void Step::prepare(const std::vector<Decoding*>& active, Work& work, int group) 
             context.probs = probs.data();
         } else if (model_.propose)
             n = model_.propose(d.session, d.next, d.pos, model_want, guesses.data(), &context);
+        const int drafted = std::max(n, context.drafted);
         if (!forced) {
             const int offered = n;
             n = count_confident_drafts(probs.data(), n, d.draft_limits.confidence, d.draft_limits.cumulative);
             if (offered > 0 && n == 0 && d.draft_limits.cool_after_rejection)
                 d.draft_cooling = true;
         }
-        Window window{n + 1};
+        Window window{n + 1, true};   // (nothing is learned from forced tokens)
         if (d.planner && !forced) {
             auto& planner = *d.planner;
-            if (planner.cost_aware && !context.cost_planned)
-                for (int j = 0; j < n; ++j)
-                    if (!context.keep_draft(j, probs[(size_t) j]))
-                        break;
-            window = planner.begin(d.pos, {.use_mtp = n > 0, .draft_on = n > 0,
-                                           .first_window = d.produced == 0 || want == 0, .cap = n + 1,
-                                           .start = n + 1, .dprob = probs.data()});
-            window.T = std::min(window.T, n + 1);
-            planner.pick_lookup(window, guesses.data(), false, want + 1);
-            planner.pick_chain(window, guesses.data(), want + 1);
-            if (window.lookup)
+            window = planned[i];
+            if (window.is_lookup()) {
                 std::copy_n(planner.lookup_drafts(), window.T - 1, guesses.data());
+            } else {
+                if (planner.cost_aware && !context.cost_planned)
+                    for (int j = 0; j < n && context.keep_draft(j, probs[(size_t) j]);)
+                        ++j;
+                window.T = 1 + (planner.cost_aware ? std::min(n, planner.count_kept()) : n);
+                planner.pick_chain(window, guesses.data(), probs.data(), want);
+            }
             if (window.chain > 0)
                 std::copy_n(planner.chain_drafts(), window.chain, guesses.data() + window.T - 1);
             n = window.rows() - 1;
@@ -238,7 +251,9 @@ void Step::prepare(const std::vector<Decoding*>& active, Work& work, int group) 
             n = 0;
             window = Window{1};
         }
-        d.guess_room += want;
+        d.guess_room += std::max(want, n);
+        work.time.drafted = drafted;
+        work.confidence.push_back(std::move(probs));
         windows.push_back(window);
         stepping.push_back(&d);
         start.push_back(rows.size());
@@ -246,16 +261,23 @@ void Step::prepare(const std::vector<Decoding*>& active, Work& work, int group) 
         for (int j = 0; j < n; ++j)
             rows.push_back({d.session, guesses[(size_t) j], d.pos + 1 + j, (int) rows.size() - 1});
     }
+    work.time.draft_ms = std::chrono::duration<double, std::milli>(Clock::now() - draft_start).count();
     work.group.picks.resize(rows.size());
 }
 
-bool Step::complete(Work& work, int group, double ms, std::string& err) {
+int Step::get_lookup_room(const Decoding& d, int share, bool alone) const {
+    if (!d.draft_enabled || !d.planner || !d.planner->looks_up() || settings.lookahead <= 0)
+        return 0;
+    const int most = alone ? settings.lookup_rows - 1 : std::min(settings.lookup_rows - 1, share);
+    return (int) std::clamp<int64_t>(d.max_new - d.produced - 1, 0, most);
+}
+
+bool Step::complete(Work& work, int group, Clock::time_point begun, std::string& err) {
     auto& rows = work.group.rows;
     auto& picks = work.group.picks;
     auto& stepping = work.stepping;
     auto& windows = work.windows;
     auto& start = work.start;
-    const auto commit_start = std::chrono::steady_clock::now();
     std::vector<int> kept;
     for (size_t c = 0; c < stepping.size(); ++c) {
         const size_t end = c + 1 < stepping.size() ? start[c + 1] : rows.size();
@@ -264,8 +286,15 @@ bool Step::complete(Work& work, int group, double ms, std::string& err) {
     }
     if (!(group < 0 ? model_.keep(rows, kept, err) : model_.keep_group(group, rows, kept, err)))
         return false;
-    ms += std::chrono::duration<double, std::milli>(
-        std::chrono::steady_clock::now() - commit_start).count();
+    // Joint passes do not measure the cost of one conversation's window width.
+    WindowTime& time = work.time;
+    if (stepping.size() != 1 || group >= 0)
+        time = {};
+    else {
+        if (time.drafted == 0)
+            time.draft_ms = 0;
+        time.step_ms = std::chrono::duration<double, std::milli>(Clock::now() - begun).count() - time.draft_ms;
+    }
     for (size_t c = 0; c < stepping.size(); ++c) {
         Decoding& d = *stepping[c];
         const size_t end = c + 1 < stepping.size() ? start[c + 1] : rows.size();
@@ -275,10 +304,8 @@ bool Step::complete(Work& work, int group, double ms, std::string& err) {
         for (size_t r = start[c]; r < end; ++r)
             tokens.push_back(rows[r].token);
         const int accepted = d.planner->accept(windows[c], tokens.data(), picks.data() + start[c]);
-        // This step's timing excludes later cache effects of speculative expert traffic.
-        // Joint passes do not measure the cost of one conversation's window width.
-        if (stepping.size() == 1 && group < 0)
-            d.planner->observe(windows[c], accepted, ms, d.finish != nullptr);
+        if (d.finish == nullptr)
+            d.planner->observe(rows[start[c]].pos, windows[c], accepted, work.confidence[c].data(), work.time);
         for (int32_t token : d.emitted)
             d.planner->append(token);
         d.suffix_offered = d.planner->lookup.drafts + d.planner->chained.drafts;
@@ -324,12 +351,13 @@ void Step::end_drafting(const Decoding& d) const {
 }
 
 std::vector<int> Step::get_repeat_rows(const std::vector<Decoding*>& active) const {
-    if (active.empty() || std::any_of(active.begin(), active.end(), [this](const Decoding* d) {
+    if (active.empty() || std::any_of(active.begin(), active.end(), [&](const Decoding* d) {
             // the most tokens past its first that this step may keep: forced ones or guesses (prepare)
             const int64_t extra = is_forced(*d) ?
                 std::min<int64_t>(d->forced_rows - 1, (int64_t) d->forced.size() - d->produced - 1) :
                 d->draft_enabled && (model_.propose || model_.propose_batch || d->planner) ? settings.lookahead : 0;
-            return d->stop || d->produced + 1 + extra >= d->max_new;
+            const bool alone = active.size() == 1;
+            return d->stop || d->produced + 1 + std::max(extra, (int64_t) get_lookup_room(*d, 0, alone)) >= d->max_new;
         }))
         return {};
     const int n = (int) active.size(), ties = get_ties(active), turn = (turn_ % ties + 1) % ties;   // (prepare's next)
@@ -342,6 +370,8 @@ std::vector<int> Step::get_repeat_rows(const std::vector<Decoding*>& active) con
         const bool stays_forced = d.produced + d.forced_rows < (int64_t) d.forced.size();
         int most = !stays_forced && d.draft_enabled && (model_.propose || model_.propose_batch || d.planner) ?
             share[(size_t) i] : 0;
+        if (!stays_forced)
+            most = std::max(most, get_lookup_room(d, share[(size_t) i], n == 1));
         if (d.produced + 1 < (int64_t) d.forced.size()) {   // forced tokens may take the guesses' place (prepare)
             StepSettings forced = settings;
             forced.lookahead = d.forced_rows - 1;

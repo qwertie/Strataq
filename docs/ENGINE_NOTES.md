@@ -31,6 +31,7 @@ need. Where code goes is in [ARCHITECTURE.md](ARCHITECTURE.md); the memory manag
   - [Reading a prompt on that PC (7 December 2026)](ENGINE_NOTES_RTX_3000.md#reading-a-prompt-on-that-pc-7-december-2026)
   - [The GPU's own plan on one card (7 December 2026)](ENGINE_NOTES_RTX_3000.md#the-gpus-own-plan-on-one-card-7-december-2026)
   - [Against upstream's defaults (7 December 2026)](ENGINE_NOTES_RTX_3000.md#rtx-3000-cards-against-upstreams-defaults-7-december-2026)
+  - [Mistral 5 Nano on that PC (27 and 28 December 2026)](ENGINE_NOTES_RTX_3000.md#mistral-5-nano-on-that-pc-27-and-28-december-2026)
 - [gpu/README.md](gpu/README.md): one page per GPU architecture, with its hardware and transfer context, ceilings,
   measurements and what was tried and dropped: [gfx1151](gpu/gfx1151.md) (Strix Halo), [sm_86](gpu/sm_86.md)
   (RTX 3080 + 3060).

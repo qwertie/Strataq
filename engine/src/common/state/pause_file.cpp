@@ -22,6 +22,9 @@ namespace {
 constexpr char kMagic[8] = {'S', 'T', 'R', 'P', 'A', 'U', 'S', '2'};
 constexpr uint64_t kHashSeed = 0x5041555345484452ull;   // "PAUSEHDR"
 
+/// Gets the bytes of `head` in the file, with the identity before it.
+uint64_t get_header_bytes(const PauseHeader& head);
+
 bool flush_to_drive(std::FILE* f);
 
 std::FILE* open_file(const std::string& path, const char* mode);
@@ -35,15 +38,43 @@ bool publish_file(PauseStream& file, const std::string& temporary, const std::st
 
 }  // namespace
 
-bool write_pause_file(const std::string& path, const SessionFileIdentity& identity, const PauseHeader& head,
-                      const std::vector<PauseSection>& sections, std::string& err) {
+PauseFileWriter::~PauseFileWriter() {
+    std::error_code ec;
+    if (file_) {
+        file_.reset();
+        std::filesystem::remove(std::filesystem::u8path(temporary_), ec);
+    }
+}
+
+bool PauseFileWriter::start(const std::string& path, const PauseHeader& head,
+                            const std::vector<PauseSection>& sections, std::string& err) {
+    path_ = path;
+    temporary_ = path + ".tmp";
+    file_.reset(open_file(temporary_, "w+bx"));
+    if (!file_) {
+        err = "cannot create " + temporary_;
+        return false;
+    }
+    std::string why;
+    bool ok = seek_file(file_.get(), get_header_bytes(head) + sizeof kMagic + 2 * sizeof(uint64_t));
+    for (const PauseSection& s : sections) {
+        const OnDevice on(s.device);
+        ok = ok && s.pool != nullptr && write_conversation_section(file_.get(), *s.pool, s.id, why, s.span);
+    }
+    std::error_code ec;
+    ok = ok && std::fflush(file_.get()) == 0;
+    bytes_ = std::filesystem::file_size(std::filesystem::u8path(temporary_), ec) + sizeof(uint64_t);
+    if (ok && !ec)
+        return true;
+    err = why.empty() ? "cannot write " + temporary_ : why;
+    file_.reset();
+    std::filesystem::remove(std::filesystem::u8path(temporary_), ec);
+    return false;
+}
+
+bool PauseFileWriter::finish(const SessionFileIdentity& identity, const PauseHeader& head, std::string& err) {
     std::vector<uint8_t> body;
-    body.reserve(sizeof identity + 4 * sizeof(uint64_t) + head.live.size() * sizeof(head.live[0]) +
-                 head.points.size() * sizeof(head.points[0]) + head.state.size() +
-                 head.cut.size() * sizeof(head.cut[0]) +
-                 (!head.images.empty() || head.last_tokens_at != 0
-                      ? sizeof(uint64_t) + head.images.size() * sizeof(head.images[0]) : 0) +
-                 (head.last_tokens_at != 0 ? sizeof head.last_tokens_at : 0));
+    body.reserve(get_header_bytes(head));
     append_state_bytes(body, &identity, sizeof identity);
     append_state_vector(body, head.live);
     append_state_vector(body, head.points);
@@ -54,30 +85,23 @@ bool write_pause_file(const std::string& path, const SessionFileIdentity& identi
     if (head.last_tokens_at != 0)
         append_state_bytes(body, &head.last_tokens_at, sizeof head.last_tokens_at);
     const uint64_t size = body.size(), hash = session_hash64(body.data(), body.size(), kHashSeed);
-    const std::string temporary = path + ".tmp";
-    PauseStream f;
-    f.reset(open_file(temporary, "w+bx"));
-    if (!f) {
-        err = "cannot create " + temporary;
-        return false;
-    }
-    std::string why;
-    bool ok = f != nullptr && std::fwrite(kMagic, 1, sizeof kMagic, f.get()) == sizeof kMagic &&
-              std::fwrite(&size, sizeof size, 1, f.get()) == 1 &&
-              std::fwrite(body.data(), 1, body.size(), f.get()) == body.size() &&
-              std::fwrite(&hash, sizeof hash, 1, f.get()) == 1;
-    for (const PauseSection& s : sections) {
-        const OnDevice on(s.device);
-        ok = ok && s.pool != nullptr && write_conversation_section(f.get(), *s.pool, s.id, why, s.span);
-    }
-    ok = ok && std::fflush(f.get()) == 0;
-    std::error_code ec;
-    const uint64_t bytes = std::filesystem::file_size(std::filesystem::u8path(temporary), ec);
+    std::FILE* const f = file_.get();
     uint64_t checksum = 0;
-    ok = ok && !ec && hash_file(f.get(), bytes, checksum) && seek_file(f.get(), bytes) &&
-         std::fwrite(&checksum, sizeof checksum, 1, f.get()) == 1;
-    err = why;
-    return publish_file(f, temporary, path, ok, err);
+    const uint64_t hashed = bytes_ - sizeof checksum;
+    const bool ok = f != nullptr && size == get_header_bytes(head) && seek_file(f, 0) &&
+                    std::fwrite(kMagic, 1, sizeof kMagic, f) == sizeof kMagic &&
+                    std::fwrite(&size, sizeof size, 1, f) == 1 &&
+                    std::fwrite(body.data(), 1, body.size(), f) == body.size() &&
+                    std::fwrite(&hash, sizeof hash, 1, f) == 1 && std::fflush(f) == 0 &&
+                    hash_file(f, hashed, checksum) && seek_file(f, hashed) &&
+                    std::fwrite(&checksum, sizeof checksum, 1, f) == 1;
+    return publish_file(file_, temporary_, path_, ok, err);
+}
+
+bool write_pause_file(const std::string& path, const SessionFileIdentity& identity, const PauseHeader& head,
+                      const std::vector<PauseSection>& sections, std::string& err) {
+    PauseFileWriter writer;
+    return writer.start(path, head, sections, err) && writer.finish(identity, head, err);
 }
 
 SessionError open_pause_file(const std::string& path, const SessionFileIdentity& identity, uint64_t max_tokens,
@@ -129,6 +153,14 @@ SessionError open_pause_file(const std::string& path, const SessionFileIdentity&
 }
 
 namespace {
+
+uint64_t get_header_bytes(const PauseHeader& head) {
+    const bool has_time = head.last_tokens_at != 0, has_images = !head.images.empty() || has_time;
+    return sizeof(SessionFileIdentity) + (has_images ? 5 : 4) * sizeof(uint64_t) +
+           head.live.size() * sizeof head.live[0] + head.points.size() * sizeof head.points[0] + head.state.size() +
+           head.cut.size() * sizeof head.cut[0] + head.images.size() * sizeof head.images[0] +
+           (has_time ? sizeof head.last_tokens_at : 0);
+}
 
 /// Flushes `f` to the drive.
 bool flush_to_drive(std::FILE* f) {

@@ -14,6 +14,7 @@
 
 #include "strata/core/expert_cache.hpp"
 #include "strata/core/expert_source.hpp"
+#include "strata/models/qwen38/conversation_snapshot.hpp"
 #include "strata/models/qwen38/layer.hpp"
 #include "strata/models/qwen38/session.hpp"
 #include "strata/core/weights.hpp"
@@ -23,6 +24,7 @@
 #include <future>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace strata::core { class PeerExperts; }
 namespace strata::kernels::cpu { class ExpertPool; }
@@ -173,6 +175,22 @@ public:
     /// Gets the estimated prompt position as this stage goes through a chunk: from the layers its GPU has finished.
     std::function<void(int64_t)> on_progress;
 
+    /// Waits until the n-gram rows of the positions before `upto` are in their table's cache, as far as somebody reads
+    /// them ahead (ngram::RowReadAhead).  Called on a thread, before the path asks the table for them.  Null: nobody.
+    std::function<void(int64_t upto)> wait_for_rows;
+
+    /// Restore points inside the next run, in order: each gets the running state after its `at` tokens as the walk
+    /// goes past them, which is whole for every chunk that `on_chunk` was called for (`at` is -1 if a copy failed).
+    /// So a point costs no chunk of its own, which would copy most of its experts again.  Only where `copies_points()`.
+    std::vector<core::RunningStateCopy*> points;
+    /// Gets the running state before the next run, for a run that `should_stop` gives up in its first chunk (null:
+    /// nobody needs it).  Each layer's state is copied just before the layer reads the chunk; a run given up copies the
+    /// other layers' then.  Whole when `run` returns, but for another failure than "cancelled".  Only where
+    /// `copies_points()`.
+    core::RunningStateCopy* start = nullptr;
+    /// Tells whether `run` fills in `points`: the chunk-major walk of one CUDA card does.
+    bool copies_points() const;
+
     /// Checked before every chunk and, without a layer split, in every layer: true stops the prompt early (`run`
     /// returns false with err "cancelled").
     std::function<bool()> should_stop;
@@ -221,7 +239,8 @@ public:
     /// Before any `bytes_needed` (the ring and the small-chunk buffers follow the limit); `init` also sets it.
     /// `by_default`: this path is one the share was measured on (CUDA, one GPU, no batch slots), so with the variable unset
     /// the share is on for chunks below 1024 tokens (STRATA_PREFILL_CPU_SHARE=0 turns it off).
-    static void arm_cpu_share(bool applies, bool by_default = false);
+    /// `limit`: the default share's limit where it is another than share_rules::default_share_limit (0: that one).
+    static void arm_cpu_share(bool applies, bool by_default = false, int64_t limit = 0);
 
     /// Layer-major prefill (STRATA_PREFILL_LAYER_MAJOR=1): true while `on_chunk` reports a sub-chunk before the end of
     /// its super-chunk.  The session state is already at the super-chunk's end then, so no checkpoint may be taken.

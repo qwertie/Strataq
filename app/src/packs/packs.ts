@@ -50,6 +50,10 @@ const SOURCE_FILE = 'strataq-source.json';
  *  ranked for the next start. It is not part of the pack's outputs, and survives the pack being made again. */
 const LEARNED_PROFILE = 'expert-profile.bin';
 
+/** Rankings of experts by use that come with Strataq: Qwen3.8's, its Coder's (ISTA-DASLab's, of 256 experts a layer)
+ *  and Qwen4-35B-A3B's (Basalt's). */
+const SHIPPED_PROFILES = ['expert-profile.bin', 'expert-profile-coder.bin', 'expert-profile-qwen4.bin'];
+
 /** The folder beside a model's files that holds the packs Strataq makes for them. */
 const PACKS_FOLDER = 'strataq-packs';
 
@@ -186,7 +190,7 @@ export async function preparePack(file: string, log: (line: string) => void): Pr
     const source = JSON.stringify({ version, arch, files: await Promise.all(sources.map(describeFile)),
         ...drafter && { draftVocab: await hashDraftVocab() } });
     const isQwen = arch === 'qwen4exp' || arch === 'qwen35moe';
-    const expertProfile = isQwen ? await findExpertProfile(pack, metadata) : undefined;
+    const expertProfile = isQwen ? await findExpertProfile(pack, arch, metadata) : undefined;
     const drafterPath = drafter ? path.join(pack, 'mtp')
         : arch === 'nemochonk' ? await findMistralDrafterFile(file) : undefined;
     const prepared = { arch, pack, ...drafterPath && { drafter: drafterPath },
@@ -295,17 +299,20 @@ function ignoreMissing(error: NodeJS.ErrnoException) {
 }
 
 /** Finds the ranking of a Qwen model's experts by use that its engine starts from (PreparedModel.expertProfile):
- *  the one learned in its pack `pack`, else Qwen3.8's or its Coder's (ISTA-DASLab's, of 256 experts a layer) in
- *  Strataq's `data` folder, the first that ranks as many layers and experts as the model has: the engine refuses one
- *  for other counts. `metadata` is the header of the model's file. */
-async function findExpertProfile(pack: string, metadata: Record<string, GgufValue>): Promise<string | undefined> {
-    for (const profile of [path.join(pack, LEARNED_PROFILE), ...['expert-profile.bin', 'expert-profile-coder.bin']
-        .map(name => path.join(STRATAQ_FOLDER, 'data', name))]) {
+ *  the one learned in its pack `pack`, else for `qwen4exp` models one of SHIPPED_PROFILES in Strataq's `data` folder,
+ *  the first that ranks as many layers and experts as the model has: the engine refuses one for other counts.
+ *  `metadata` is the header of the model's file. */
+async function findExpertProfile(pack: string, arch: string, metadata: Record<string, GgufValue>):
+    Promise<string | undefined> {
+    // (Qwen3.6-35B-A3B, a `qwen35moe`, has Qwen4-35B-A3B's counts but other experts)
+    const shipped = arch === 'qwen4exp' ? SHIPPED_PROFILES : [];
+    for (const profile of [path.join(pack, LEARNED_PROFILE),
+        ...shipped.map(name => path.join(STRATAQ_FOLDER, 'data', name))]) {
         // The header: "STRP", then the version, the layer count and the expert count as 32-bit integers
         const header = await readFileRange(profile, 0, 16).catch(() => undefined);
         if (header && header.toString('ascii', 0, 4) === 'STRP' && header.readUInt32LE(4) === 1
             && header.readUInt32LE(8) === getTrunkLayerCount(metadata)
-            && header.readUInt32LE(12) === metadata[`${metadata['general.architecture']}.expert_count`])
+            && header.readUInt32LE(12) === metadata[`${arch}.expert_count`])
             return profile;
     }
     return undefined;

@@ -82,7 +82,7 @@ Quick map for jumping straight to the main engine subsystems (in layer order):
 | Shared multi-family runtime (Layer 2) | `engine/include/strata/models/common/card_stage.hpp`, `engine/src/models/common/cpu_lane.cpp`, `engine/src/models/common/kernels/cuda/native_moe.cu` |
 | Qwen3.8 / Qwen4 / Qwen3.6 (Layer 3) | `engine/src/models/qwen38/paged_model.cpp`, `engine/src/models/qwen38/layer.cpp`, `engine/src/models/qwen38/prefill/prefill_run.cpp`, `prefill_layer_major.cpp`, `prefill_stages.cpp`, `gdn_kernels.cu`, `kernels.cu` |
 | DeepSeek V4.1 (Layer 3) | `engine/src/models/deepseekv41/paged_model.cpp`, `ds4_model.cu`, `ds4_prefill.cu`, `ds4_verify.cu`, `ds4_kernels.cu`, `ds4_iq.cu`, `ds4_gguf.cu` |
-| Mistral 5 Nano (Layer 3) | `engine/src/models/nemochonk/paged_model.cpp`, `model.cpp`, `weights.cpp`, `cpu_experts.cpp`, `kernels/cuda/` |
+| Mistral 5 Nano (Layer 3) | `engine/src/models/nemochonk/paged_model.cpp`, `model.cpp`, `prompt.cpp`, `weights.cpp`, `cpu_experts.cpp`, `lent_experts.cpp`, `kernels/cuda/` |
 | Muse Glimmer (Layer 3) | `engine/src/models/glimmer/paged_model.cpp`, `model.cpp`, `kernels/cuda/layer.cu` |
 | Entry points (Layer 4) | `engine/src/program/qwen4_main.cpp` (`strata-qwen4`), `ds41_main.cpp` (`strata-ds41`), `nemochonk_main.cpp` (`strata-nemochonk`), `glimmer_main.cpp` (`strata-glimmer`) |
 

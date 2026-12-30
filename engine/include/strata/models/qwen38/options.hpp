@@ -210,8 +210,9 @@ struct Options {
     double pcie_probe_gbps = 0.0;    ///< the start-up probe's reading (for PcieAuto)
     std::string pcie_mode = "auto";   ///< auto | dma | kernel | direct
     /// Plan v0.3 P6: every `adapt_every` rounds, swap up to `adapt_swaps` of the most-routed missing experts into
-    /// the VRAM tier in place of the least-routed resident ones (decayed counts).  0 = static residency.
-    int adapt_every = 4;
+    /// the VRAM tier in place of the least-routed resident ones (decayed counts).  0 = static residency; -1 = every
+    /// round beside the drafter's guesses, which nothing waits for, else every fourth.
+    int adapt_every = -1;
     /// the usage counts are multiplied by this after each adaptation (--adapt-decay); strata-qwen4 reads it as a factor
     /// per 4 decode steps (PagedSettings::popularity_decay)
     float adapt_decay = 0.7f;
@@ -227,6 +228,9 @@ struct Options {
     /// Multi-GPU layer split: "K" or "K1,K2,.." (the first layer of each later stage) or "auto" (placed from each
     /// GPU's free VRAM); empty = one GPU
     std::string layer_split;
+    /// The GPU that runs the model without a layer split, where the program chose one (strata-qwen4's take_lenders);
+    /// -1: STRATA_PRIMARY_DEVICE's
+    int main_device = -1;
     /// the later stages' devices "D1,D2,.." (default: the next visible GPUs; "0" with one K: both stages on this
     /// GPU, sharing everything - the bit-exact A/B of the hand-off)
     std::string split_device;
@@ -300,7 +304,10 @@ int count_listed_gpus();
 bool is_launch_blocking();
 /// Opens the GPU's hardware queues in a fixed order on RDNA4 (see options.cpp); nothing elsewhere.  Call on the main
 /// thread before any other thread exists.
-void prime_gpu_queues();
+/// `device`: the GPU that runs the model (get_main_device).
+void prime_gpu_queues(int device);
+/// Gets the GPU that runs the model, or its first layers: the one the program chose, else STRATA_PRIMARY_DEVICE's.
+int get_main_device(const Options& o);
 /// Prints the command line's help (every option of `strata` for a Qwen3.8 model) to stderr.
 void print_usage();
 using strata::serve::parse_i64_list;

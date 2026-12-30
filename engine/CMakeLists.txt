@@ -86,22 +86,17 @@ if(NOT STRATA_AMD_COMMUNITY_TUNING)
   add_compile_definitions(STRATA_AMD_COMMUNITY_DOT_OFF=1)
 endif()
 # The rows one verify / batch window holds (include/strata/common/kernels/window_limits.hpp): 8, the 0.2.7 window, or 16 (four pipelined
-# groups of 16 slots = 64 slots on a four-card split).  A window of up to 8 rows runs the kernels it always ran, whichever is chosen (the wide instantiations are extra code).  "auto" = 16 for
-# the HIP engines (a HIP code object loads on first use, so the extra kernels cost nothing until a wide window forms)
-# and 8 for CUDA, which loads every kernel at start (CUDA_MODULE_LOADING=EAGER: the wide kernels would take VRAM from
-# the expert cache of every card); -DSTRATA_WINDOW_MAX_T=16 builds the wide CUDA engine.
-set(STRATA_WINDOW_MAX_T "auto" CACHE STRING "rows of a verify / batch window: 8, 12, 16 or auto (HIP 16, CUDA 8)")
+# groups of 16 slots = 64 slots on a four-card split).  A window of up to 8 rows runs the kernels it always ran, whichever is chosen (the wide instantiations are extra code).  "auto" = 16,
+# as a step checks up to 15 guesses of a lookup (WindowPlanner).  CUDA loads every kernel at start (CUDA_MODULE_LOADING=EAGER), so the
+# wide ones take VRAM there: strata-qwen4 grew by 15 MB.  -DSTRATA_WINDOW_MAX_T=8 builds an engine without them.
+set(STRATA_WINDOW_MAX_T "auto" CACHE STRING "rows of a verify / batch window: 8, 12, 16 or auto (16)")
 set_property(CACHE STRATA_WINDOW_MAX_T PROPERTY STRINGS auto 8 12 16)
 if(NOT STRATA_WINDOW_MAX_T STREQUAL "auto" AND NOT STRATA_WINDOW_MAX_T STREQUAL "8" AND NOT STRATA_WINDOW_MAX_T STREQUAL "12" AND NOT STRATA_WINDOW_MAX_T STREQUAL "16")
   message(FATAL_ERROR "STRATA_WINDOW_MAX_T must be auto, 8, 12 or 16 (got '${STRATA_WINDOW_MAX_T}')")
 endif()
 if(STRATA_ENABLE_HIP OR STRATA_ENABLE_CUDA)
   if(STRATA_WINDOW_MAX_T STREQUAL "auto")
-    if(STRATA_ENABLE_HIP)
-      set(_strata_window_max_t 16)
-    else()
-      set(_strata_window_max_t 8)
-    endif()
+    set(_strata_window_max_t 16)
   else()
     set(_strata_window_max_t ${STRATA_WINDOW_MAX_T})
   endif()
@@ -410,6 +405,10 @@ if(STRATA_NATIVE_EXPERTS)
     add_executable(expdec_bench EXCLUDE_FROM_ALL src/common/kernels/expdec_bench.cpp)
     target_include_directories(expdec_bench PRIVATE ${_strata_gpu_include_directories})
     target_link_libraries(expdec_bench PRIVATE strata_kernels ${_strata_gpu_runtime_target})
+    # the grouped GPU experts of a decode step timed on Qwen4-35B's and Mistral 5 Nano's shapes
+    add_executable(grouped_expert_bench EXCLUDE_FROM_ALL src/common/kernels/grouped_expert_bench.cpp)
+    target_include_directories(grouped_expert_bench PRIVATE ${_strata_gpu_include_directories})
+    target_link_libraries(grouped_expert_bench PRIVATE strata_kernels ${_strata_gpu_runtime_target})
     if(STRATA_BUILD_TESTS AND STRATA_ENABLE_CUDA)
       # Unsloth UD-Q4_K_XL's three expert pairs (and Q8_0 alone, its embedding) on synthetic ggml-quantized weights
       # at 2560/640: GPU and CPU experts against the float reference, GPU dequantizers against to_float.

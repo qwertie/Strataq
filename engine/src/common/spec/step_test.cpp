@@ -1,10 +1,13 @@
 // src/common/spec/step_test.cpp - the decode step's row sharing and acceptance (step.hpp), with a model that answers
 // each token with the token after it (no GPU).
 #include "strata/common/spec/step.hpp"
+#include "strata/common/kernels/draft_rule.hpp"
 #include "strata/common/serve/penalty_history.hpp"
 
+#include <cmath>
 #include <cstdio>
 #include <map>
+#include <numeric>
 
 using namespace strata::spec;
 
@@ -69,9 +72,100 @@ Decoding conversation(int session, int32_t next, int64_t pos, int64_t max_new) {
     d.max_new = max_new;
     return d;
 }
+
+/// Makes a planner that has seen short repeats go on as before.
+std::unique_ptr<WindowPlanner> make_lookup_planner() {
+    auto planner = std::make_unique<WindowPlanner>(WindowPlanner::Options{.suffix_draft = 3, .max_context = 64});
+    for (int i = 0; i < 20; ++i)
+        planner->policy.observe({.source = GuessSource::Repeat, .match = 3, .rows = 4, .accepted = 3});
+    return planner;
+}
+
+/// Writes tokens that follow each other with known chances, with lookups that guess them, and checks that they do: a
+/// lookup's guess is judged as a fixed one, by `rule`.  The noise is the token position's, as RowSampler's, so rows
+/// after a rejected guess are drawn again with the same.
+void test_sampled_lookups(strata::kernels::DraftRule rule, const char* what) {
+    constexpr int kTokens = 5, kLength = 200000;
+    const auto get_chance = [](int token, int next) { return next == (token + 1) % kTokens ? 0.8 : 0.05; };
+    const auto get_noise = [](int64_t pos, uint64_t stream) {
+        uint64_t x = (uint64_t) pos * 3 + stream + 0x9E3779B97F4A7C15ull;
+        for (int i = 0; i < 3; ++i) {
+            x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
+            x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
+        }
+        return (float) ((x >> 40) / (double) (1 << 24));
+    };
+    FakeModel fm;
+    StepModel hooks = fm.hooks();
+    hooks.run = [&](const std::vector<StepRow>& rows, std::vector<int32_t>& picks, std::string&) {
+        for (size_t r = 0; r < rows.size(); ++r) {
+            int ids[kTokens];
+            double p[kTokens];
+            std::iota(ids, ids + kTokens, 0);
+            for (int i = 0; i < kTokens; ++i)
+                p[i] = get_chance(rows[r].token, i);
+            picks[r] = strata::kernels::pick_verified_token(rule, ids, p, kTokens,
+                r + 1 < rows.size() ? rows[r + 1].token : -1, 0.0, [](int) { return 0.0; },
+                {get_noise(rows[r].pos, 0), get_noise(rows[r].pos, 1), get_noise(rows[r].pos, 2)});
+        }
+        return true;
+    };
+    Step step(hooks, {});
+    step.settings = {.concurrent = 1, .rows = 8, .lookahead = 3, .lookup_rows = 16};
+    Decoding d = conversation(0, 0, 0, 2 * kLength);
+    d.planner = std::make_unique<WindowPlanner>(WindowPlanner::Options{.suffix_draft = 3, .max_context = 2 * kLength});
+    d.planner->append(0);
+    double count[kTokens] = {}, followed[kTokens][kTokens] = {};
+    int last = 0;
+    std::string err;
+    while (d.produced < kLength && step.run({&d}, err))
+        for (const int32_t token : d.emitted) {
+            ++count[last];
+            ++followed[last][token];
+            last = token;
+        }
+    double worst = 0;
+    for (int a = 0; a < kTokens; ++a)
+        for (int b = 0; b < kTokens; ++b) {
+            const double p = get_chance(a, b);
+            worst = std::max(worst, std::abs(followed[a][b] / count[a] - p) / std::sqrt(p * (1 - p) / count[a]));
+        }
+    std::printf("  %s: %lld of %lld looked-up guesses kept, the chances off by at most %.1f sigma\n", what,
+                (long long) d.suffix_kept, (long long) d.suffix_offered, worst);
+    check(d.suffix_kept > kLength / 10 && d.suffix_kept < d.suffix_offered, "lookups take part in a sampled answer");
+    check(worst < 4, "and its tokens keep their chances");
+}
 }  // namespace
 
 int main() {
+    test_sampled_lookups({strata::kernels::DraftRule::Exact}, "exact");
+    test_sampled_lookups({strata::kernels::DraftRule::Speculative}, "speculative");
+    {   // a conversation alone checks a lookup in more rows than the drafter's, one among others in its share
+        const std::vector<int32_t> once{10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28};
+        FakeModel fm;
+        Step step(fm.hooks(), {});
+        step.settings = {.concurrent = 2, .rows = 8, .lookahead = 3, .lookup_rows = 16};
+        Decoding a = conversation(0, 12, 30, 100), b = conversation(1, 12, 30, 100);
+        for (Decoding* d : {&a, &b}) {
+            d->produced = 1;
+            d->planner = make_lookup_planner();
+            for (int i = 0; i < 40; ++i)
+                d->planner->policy.observe({.source = GuessSource::Repeat, .match = 3, .rows = 16, .accepted = 15,
+                                            .step_ms = 2});
+            d->planner->policy.observe({.step_ms = 1});
+            for (const int32_t token : once)
+                d->planner->append(token);
+            for (const int32_t token : {10, 11, 12})
+                d->planner->append(token);
+        }
+        std::string err;
+        check(step.get_repeat_rows({&a}) == std::vector<int>{16} && step.get_repeat_rows({&a, &b}) ==
+                  std::vector<int>({4, 4}), "the forecast has room for a lookup");
+        check(step.run({&a}, err) && a.emitted.size() == 16, "16 rows for a conversation alone");
+        check(step.run({&a, &b}, err) && b.emitted.size() == 4, "a share of the rows among others");
+        a.draft_enabled = false;
+        check(step.run({&a}, err) && a.emitted.size() == 1, "no lookup with drafting off for the request");
+    }
     {
         std::vector<std::pair<size_t, size_t>> windows;
         check(!for_each_window(std::vector<StepRow>{{3}, {3}, {1}, {3}}, [&](size_t first, size_t end) {
@@ -358,7 +452,7 @@ int main() {
         Decoding d = conversation(0, 12, 8, 20);
         if (lookup) {
             d.produced = 1;
-            d.planner = std::make_unique<WindowPlanner>(8, 8, 3, 0, 3, 64);
+            d.planner = make_lookup_planner();
             const std::vector<int32_t> history{10, 11, 12, 13, 14, 15, 10, 11, 12};
             d.planner->sfx.append(history.data(), history.size());
         }
@@ -388,23 +482,23 @@ int main() {
         const std::vector<int32_t> ah{10, 11, 12, 13, 14, 15, 10, 11, 12};
         const std::vector<int32_t> bh{30, 31, 32, 33, 34, 35, 30, 31, 32};
         a.produced = b.produced = 1;
-        a.planner = std::make_unique<WindowPlanner>(8, 8, 3, 0, 3, 64);
-        b.planner = std::make_unique<WindowPlanner>(8, 8, 3, 0, 3, 64);
+        a.planner = make_lookup_planner();
+        b.planner = make_lookup_planner();
         a.planner->sfx.append(ah.data(), ah.size());
         b.planner->sfx.append(bh.data(), bh.size());
         std::string err;
-        check(step.run({&a, &b}, err) && a.emitted == std::vector<int32_t>({13, 14, 15}) &&
-                  b.emitted == std::vector<int32_t>({33, 34, 35}), "independent lookup windows");
-        check(a.suffix_offered == 2 && a.suffix_kept == 2 && a.planner->sfx.history().back() == 15,
+        check(step.run({&a, &b}, err) && a.emitted == std::vector<int32_t>({13, 14, 15, 16}) &&
+                  b.emitted == std::vector<int32_t>({33, 34, 35, 36}), "independent lookup windows");
+        check(a.suffix_offered == 3 && a.suffix_kept == 3 && a.planner->sfx.history().back() == 16,
               "lookup counts and history include only accepted tokens");
         Decoding first = conversation(0, 12, 8, 20);
-        first.planner = std::make_unique<WindowPlanner>(8, 8, 3, 0, 3, 64);
+        first.planner = make_lookup_planner();
         first.planner->sfx.append(ah.data(), ah.size());
         check(step.run({&first}, err) && first.emitted.size() == 1 && first.suffix_offered == 0,
               "the first row closes the prompt before lookup begins");
         Decoding mismatch = conversation(0, 12, 8, 20);
         mismatch.produced = 1;
-        mismatch.planner = std::make_unique<WindowPlanner>(8, 8, 3, 0, 3, 64);
+        mismatch.planner = make_lookup_planner();
         const std::vector<int32_t> wrong{10, 11, 12, 99, 10, 11, 12};
         mismatch.planner->sfx.append(wrong.data(), wrong.size());
         check(step.run({&mismatch}, err) && mismatch.emitted == std::vector<int32_t>{13} &&
@@ -420,13 +514,13 @@ int main() {
         step.settings = {1, 8, 3};
         Decoding d = conversation(0, 12, 8, 20);
         d.produced = 1;
-        d.planner = std::make_unique<WindowPlanner>(8, 8, 3, 0, 3, 64);
+        d.planner = make_lookup_planner();
         const std::vector<int32_t> history{10, 11, 12, 13, 14, 15, 10, 11, 12};
         d.planner->sfx.append(history.data(), history.size());
         std::string err;
-        check(step.run({&d}, err) && fm.asked == std::vector<int>{3} && d.guessed_right == 3,
-              "lookup and model proposals share the planner");
-        check(step.run({&d}, err) && fm.asked == std::vector<int>({3, 3}) &&
+        check(step.run({&d}, err) && fm.asked == std::vector<int>{0} && d.guessed_right == 3 && d.suffix_kept == 3,
+              "a lookup is checked instead of asking the drafter");
+        check(step.run({&d}, err) && fm.asked == std::vector<int>({0, 3}) &&
                   d.emitted == std::vector<int32_t>({17, 18, 19, 20}),
               "model drafting resumes when lookup has no continuation");
     }
@@ -440,11 +534,11 @@ int main() {
         step.settings.model_lookahead = 1;
         Decoding d = conversation(0, 12, 12, 20);
         d.produced = 1;
-        d.planner = std::make_unique<WindowPlanner>(8, 8, 0, 3, 3, 64);
+        d.planner = std::make_unique<WindowPlanner>(WindowPlanner::Options{.lookup_chain = 3, .max_context = 64});
         const std::vector<int32_t> history{10, 11, 12, 13, 14, 15, 16, 17, 10, 11, 12};
         d.planner->sfx.append(history.data(), history.size());
-        const double costs[]{10, 11, 12, 13, 14, 15, 16, 17};
-        d.planner->policy.seed_costs(costs, 8, 4);
+        for (int rows = 1; rows <= 8; ++rows)
+            d.planner->policy.observe({.rows = rows, .step_ms = 9.0 + rows});
         std::string err;
         check(step.run({&d}, err) && fm.asked.front() == 1 && d.emitted.size() > 2 &&
                   d.planner->chained.drafts > 0 && d.suffix_kept == d.suffix_offered,
@@ -456,11 +550,14 @@ int main() {
         step.settings = {1, 8, 5};
         Decoding d = conversation(0, 12, 8, 20);
         d.produced = 1;
-        d.planner = std::make_unique<WindowPlanner>(8, 8, 3, 0, 3, 64);
+        d.planner = make_lookup_planner();
         const std::vector<int32_t> history{10, 11, 12, 13, 14, 15, 10, 11, 12};
         d.planner->sfx.append(history.data(), history.size());
-        const double costly[]{1, 10, 20, 30, 40, 50, 60, 70};
-        d.planner->policy.seed_costs(costly, 8, 4);
+        for (int rows = 1; rows <= 8; ++rows)
+            for (int i = 0; i < 4; ++i)
+                d.planner->policy.observe({.rows = rows, .step_ms = 10.0 * rows - 9});
+        for (int i = 0; i < 100; ++i)
+            d.planner->policy.observe({.step_ms = 1});
         std::string err;
         check(step.run({&d}, err) && d.emitted == std::vector<int32_t>{13} && d.suffix_offered == 0,
               "the shared cost rule rejects an unprofitable lookup without adding rows");

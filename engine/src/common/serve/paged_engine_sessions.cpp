@@ -1,6 +1,9 @@
 // src/common/serve/paged_engine_sessions.cpp - session save/restore, pause/resume tiers, and GPU capacity eviction.
 #include "paged_engine_internal.hpp"
 
+#include "strata/base/platform/aux_cpus.hpp"
+#include "strata/base/platform/thread_name.hpp"
+
 namespace strata::serve::detail {
 
 void PagedEngine::adopt_pause_files(const std::string& dir) {
@@ -77,8 +80,10 @@ void PagedEngine::save_conversations_for_restart() {
     if (!wait_model_state())
         return;
     for (const std::unique_ptr<Held>& h : held_)
-        if (h->is_resident() && !h->live.empty())
+        if (h->is_resident() && !h->live.empty()) {
             pause_for_capacity(*h);
+            forget_unwritten(true);   // (one file at a time: each holds a conversation's state twice as it is written)
+        }
     std::vector<std::pair<std::pair<int64_t, uint64_t>, uint64_t>> in_ram;   // (rank, serial), the highest first
     for (const Paused& p : paused_)
         if (p.file.empty())
@@ -87,10 +92,15 @@ void PagedEngine::save_conversations_for_restart() {
     const auto find = [this](uint64_t serial) {
         return std::find_if(paused_.begin(), paused_.end(), [&](const Paused& p) { return p.serial == serial; });
     };
-    for (const auto& [rank, serial] : in_ram)
+    for (const auto& [rank, serial] : in_ram) {
+        const auto p = find(serial);
+        if (p == paused_.end())
+            continue;
         // gone after a good copy: trim_ssd forgot it, so it would forget every one ranked lower too
-        if (move_to_ssd(find(serial)) && find(serial) == paused_.end())
+        if (move_to_ssd(p) && find(serial) == paused_.end())
             break;
+        forget_unwritten(true);
+    }
     const size_t kept =
         (size_t) std::count_if(paused_.begin(), paused_.end(), [](const Paused& p) { return !p.file.empty(); });
     const uint64_t bytes = get_paused_bytes(false);
@@ -214,6 +224,7 @@ void PagedEngine::end_preempted(size_t position) {
 
 int64_t PagedEngine::take_conversation(size_t target, const std::vector<int64_t>& ids, const ImageKeys& images,
                                        int64_t priority, bool reuse) {
+    forget_unwritten(false);
     const auto get_start = [&](const std::vector<int32_t>& live, const std::vector<int64_t>& points,
                                const ImageKeys& held_images) {
         return !reuse ? 0 : (int64_t) strata::core::get_resume_tokens(live, points, ids,
@@ -236,6 +247,7 @@ int64_t PagedEngine::take_conversation(size_t target, const std::vector<int64_t>
             back = p;
             most = start;
         }
+    model_.expect_prompt(ids, most);   // (the pauses below take a while)
     if (back == paused_.end())
         std::swap(at_[target], at_[best]);
     Held& h = get_held(target);
@@ -296,6 +308,7 @@ int64_t PagedEngine::take_conversation(size_t target, const std::vector<int64_t>
 }
 
 bool PagedEngine::make_room(Held& h, int64_t tokens, std::string& err, std::optional<int64_t> priority) {
+    adapt_thread_.wait();   // (it moves the pools' pages too)
     const uint64_t before = h.gpu_tokens.get_used();
     while (!h.gpu_tokens.try_reserve((uint64_t) tokens)) {
         Held* victim = find_idle(&h);
@@ -343,7 +356,7 @@ bool PagedEngine::make_room(Held& h, int64_t tokens, std::string& err, std::opti
 
 bool PagedEngine::lend_prompt_buffers(int64_t tokens, std::string& err) {
     const int64_t ceiling = settings_.prompt_chunk;
-    if (ceiling <= 0)
+    if (ceiling <= 0 || (facts_.borrows_only_alone && is_decoding()))
         return true;
     if (!model_.wait_state(err))   // (a lend copies pages that the model's writes in flight may still change)
         return false;
@@ -366,13 +379,14 @@ bool PagedEngine::lend_prompt_buffers(int64_t tokens, std::string& err) {
         if (!err.empty())
             return false;
     }
-    const PromptBuffers least = model_.get_prompt_buffers(cards_.front(), smallest, tokens);
+    const PagedCard& reader = get_card_of(0);
+    const PromptBuffers least = model_.get_prompt_buffers(reader, smallest, tokens);
     const auto gib = [](uint64_t bytes) { return (double) bytes / 1073741824.0; };
     char text[320];
     std::snprintf(text, sizeof text, "the pools cannot lend the prompt's buffers now, not even for chunks of %lld "
                   "tokens (%.2f GiB of %s's pool of %.2f GiB, %.2f GiB of the RAM's of %.2f GiB)",
-                  (long long) smallest, gib(least.device), cards_.front().id.c_str(),
-                  gib(cards_.front().experts.pool().report().total.bytes), gib(least.host),
+                  (long long) smallest, gib(least.device), reader.id.c_str(),
+                  gib(reader.experts.pool().report().total.bytes), gib(least.host),
                   gib(ram_.pages().pool().report().total.bytes));
     err = text;
     return false;
@@ -527,7 +541,7 @@ bool PagedEngine::pause(Held& h, std::string& err, bool ram_only) {
     if (!model_.save_state(h.parts, p.head.state, err))
         return false;
     strata::core::PagePool& ram = ram_.pages().pool();
-    const int64_t tokens = h.parts[0]->get_pool_tokens((int64_t) h.live.size());
+    const int64_t tokens = h.parts.back()->get_pool_tokens((int64_t) h.live.size());
     p.bytes = ram.pages_for(tokens) * ram.page_bytes() + p.head.state.capacity();
     const uint64_t budget = ram_only ? UINT64_MAX : get_ram_pause_budget();
     while (p.bytes <= budget && get_paused_bytes(true) + p.bytes > budget)
@@ -542,8 +556,12 @@ bool PagedEngine::pause(Held& h, std::string& err, bool ram_only) {
         return false;
     } else {   // the file takes every block the cards' pools gave the conversation
         p.file = get_pause_file(p.serial);
-        p.head.cut = get_cut();
+        p.head.cut = get_saved_cut();
         p.bytes = h.get_bytes();
+        if (!has_ssd_room(p)) {
+            err = "--ssd-pause-mib has no room for it";
+            return false;
+        }
     }
     bool ok = true;
     for (size_t k = 0; in_ram && ok && k < h.parts.size(); ++k) {
@@ -552,17 +570,13 @@ bool PagedEngine::pause(Held& h, std::string& err, bool ram_only) {
         ok = strata::core::copy_conversation(card.experts.pool(), h.parts[k]->id(), ram, p.serial, err,
                                              model_.get_gpu_span(card), model_.get_ram_span(card.lb, card.le));
     }
-    ok = in_ram ? ok : save_pause_file(p, p.file, get_gpu_sections(h), err);
+    ok = in_ram ? ok : start_pause_file(p, p.file, get_gpu_sections(h), err);
     if (!ok) {
         drop_pages(p);
         return false;
     }
     for (size_t k = 0; k < h.parts.size(); ++k)
         strata::core::count_gpu_traffic(cards_[k].dev, 0, h.parts[k]->bytes());
-    if (!in_ram) {
-        p.bytes = std::filesystem::file_size(p.file);
-        std::vector<uint8_t>().swap(p.head.state);
-    }
     say("a conversation of %zu tokens is paused %s (%.0f MiB in %.0f ms)\n", h.live.size(),
         p.file.empty() ? "in RAM" : "on the SSD", (double) p.bytes / 1048576.0, get_ms_since(t0));
     h.release();
@@ -581,14 +595,16 @@ bool PagedEngine::resume(const Paused& p, Held& h, int64_t tokens, std::string& 
     strata::core::PagePool& ram = ram_.pages().pool();
     strata::core::PauseStream file;
     strata::core::PauseHeader saved;
+    if (p.written.valid() && !(err = p.written.get()).empty())
+        return false;
     if (!p.file.empty() &&
         (!find_identity(err) || open_pause_file(p.file, *identity_, (uint64_t) facts_.context, file, saved, err) !=
                                     strata::core::SessionError::none))
         return false;
     // sections of cards at another cut come together in the RAM's pool, whose layout has every layer
-    const bool through_ram = !p.file.empty() && p.head.cut != get_cut();
+    const bool through_ram = !p.file.empty() && p.head.cut != get_saved_cut();
     if (through_ram) {
-        const int64_t whole = h.parts[0]->get_pool_tokens((int64_t) live.size());   // (sections are read whole)
+        const int64_t whole = h.parts.back()->get_pool_tokens((int64_t) live.size());   // (sections are read whole)
         if (const std::string why = ram.grow_conversation(p.serial, whole); !why.empty()) {
             err = "the RAM's pool has no room for a conversation paused before the layer cut moved: " + why;
             return false;
@@ -604,6 +620,8 @@ bool PagedEngine::resume(const Paused& p, Held& h, int64_t tokens, std::string& 
     bool ok = true;
     for (size_t k = 0; ok && k < h.parts.size(); ++k) {
         const PagedCard& card = cards_[k];
+        if (card.lb == card.le)   // (it only lends experts)
+            continue;
         const strata::core::ConversationId id = h.parts[k]->id();
         const strata::core::OnDevice on(card.dev);
         ok = p.file.empty() || through_ram
@@ -635,21 +653,33 @@ bool PagedEngine::move_down() {
 }
 
 bool PagedEngine::move_to_ssd(std::vector<Paused>::iterator p) {
+    if (!has_ssd_room(*p)) {
+        const bool too_large = p->bytes > (uint64_t) settings_.ssd_pause_mib << 20;
+        forget_paused(p);
+        return !too_large;
+    }
     std::string err;
     const std::string file = get_pause_file(p->serial);
-    p->head.cut = get_cut();
-    const bool ok = save_pause_file(*p, file, get_ram_sections(p->serial), err);
+    p->head.cut = get_saved_cut();
+    const bool ok = start_pause_file(*p, file, get_ram_sections(p->serial), err);
     drop_pages(*p);   // (the RAM's pool's: p->file is empty yet)
     if (ok) {
         p->file = file;
-        p->bytes = std::filesystem::file_size(file);
-        std::vector<uint8_t>().swap(p->head.state);
         trim_ssd();
         return true;
     }
     say("warning: moving a paused conversation to the SSD failed, so it is forgotten: %s\n", err.c_str());
     paused_.erase(p);
     return false;
+}
+
+bool PagedEngine::has_ssd_room(const Paused& p) {
+    const uint64_t budget = (uint64_t) settings_.ssd_pause_mib << 20;
+    if (p.bytes > budget)
+        return false;
+    const auto lowest = find_lowest(false);
+    return get_paused_bytes(false) + p.bytes <= budget ||
+           (lowest != paused_.end() && std::pair{p.priority, p.used} >= std::pair{lowest->priority, lowest->used});
 }
 
 void PagedEngine::trim_ram() {
@@ -668,21 +698,26 @@ void PagedEngine::trim_ssd() {
             (long long) settings_.ssd_pause_mib);
         unusable_.erase(unusable_.begin());
     }
-    while (get_paused_bytes(false) > budget) {
-        const auto p = find_lowest(false);
-        say("a paused conversation of %zu tokens is forgotten (--ssd-pause-mib %lld)\n", p->head.live.size(),
-            (long long) settings_.ssd_pause_mib);
-        drop_pages(*p);
-        paused_.erase(p);
-    }
+    while (get_paused_bytes(false) > budget)
+        forget_paused(find_lowest(false));
+}
+
+void PagedEngine::forget_paused(std::vector<Paused>::iterator p) {
+    say("a paused conversation of %zu tokens is forgotten (--ssd-pause-mib %lld)\n", p->head.live.size(),
+        (long long) settings_.ssd_pause_mib);
+    drop_pages(*p);
+    paused_.erase(p);
 }
 
 void PagedEngine::drop_pages(const Paused& p) {
     std::error_code ec;
-    if (p.file.empty())
+    if (p.file.empty()) {
         ram_.pages().pool().remove_conversation(p.serial);
-    else
-        std::filesystem::remove(p.file, ec);
+        return;
+    }
+    if (p.written.valid())
+        p.written.wait();
+    std::filesystem::remove(p.file, ec);
 }
 
 uint64_t PagedEngine::get_paused_bytes(bool in_ram) const {
@@ -705,6 +740,14 @@ uint64_t PagedEngine::get_ram_pause_budget() const {
     return ram_placed_ ? 0 : ram.pages_for(settings_.tokens_max) * ram.page_bytes();
 }
 
+void PagedEngine::forget_unwritten(bool wait) {
+    std::erase_if(paused_, [wait](const Paused& p) {
+        return p.written.valid() &&
+               (wait || p.written.wait_for(std::chrono::seconds(0)) == std::future_status::ready) &&
+               !p.written.get().empty();
+    });
+}
+
 std::string PagedEngine::get_pause_file(uint64_t serial) const {
     return pause_prefix_ + std::to_string(serial) + ".bin";
 }
@@ -712,20 +755,55 @@ std::string PagedEngine::get_pause_file(uint64_t serial) const {
 std::vector<strata::core::PauseSection> PagedEngine::get_gpu_sections(const Held& h) const {
     std::vector<strata::core::PauseSection> sections;
     for (const PagedCard& card : cards_)
-        sections.push_back({&card.experts.pool(), h.parts[card.index]->id(), model_.get_gpu_span(card), card.dev});
+        if (card.lb < card.le)
+            sections.push_back({&card.experts.pool(), h.parts[card.index]->id(), model_.get_gpu_span(card), card.dev});
     return sections;
 }
 
 std::vector<strata::core::PauseSection> PagedEngine::get_ram_sections(uint64_t serial) const {
     std::vector<strata::core::PauseSection> sections;
     for (const PagedCard& card : cards_)
-        sections.push_back({&ram_.pages().pool(), serial, model_.get_ram_span(card.lb, card.le)});
+        if (card.lb < card.le)
+            sections.push_back({&ram_.pages().pool(), serial, model_.get_ram_span(card.lb, card.le)});
     return sections;
 }
 
-bool PagedEngine::save_pause_file(const Paused& p, const std::string& path,
-                                  const std::vector<strata::core::PauseSection>& sections, std::string& err) {
-    return find_identity(err) && strata::core::write_pause_file(path, *identity_, p.head, sections, err);
+bool PagedEngine::start_pause_file(Paused& p, const std::string& path,
+                                   const std::vector<strata::core::PauseSection>& sections, std::string& err) {
+    if (last_written_.valid())   // (each writer holds its conversation's state in RAM, up to 1.4 GB of Qwen's)
+        last_written_.wait();
+    auto writer = std::make_shared<strata::core::PauseFileWriter>();
+    if (!find_identity(err) || !writer->start(path, p.head, sections, err))
+        return false;
+    p.bytes = writer->bytes();
+    // (the state goes with the thread: the file is where it is from now on)
+    auto head = std::make_shared<strata::core::PauseHeader>(std::move(p.head));
+    p.head.images = head->images;
+    p.head.live = head->live;
+    p.head.points = head->points;
+    p.head.cut = head->cut;
+    p.head.last_tokens_at = head->last_tokens_at;
+    // (what the thread needs moves out of the lambda, which lives as long as `written`)
+    p.written = std::async(std::launch::async, [writer = std::move(writer), head = std::move(head),
+                                                identity = *identity_]() mutable {
+        const auto file = std::move(writer);
+        const auto header = std::move(head);
+        strata::platform::name_this_thread("strata-pause");
+        strata::aux_cpus::pin_current_thread();
+        std::string why;
+        try {
+            if (!file->finish(identity, *header, why) && why.empty())
+                why = "its pause file could not be written";
+        } catch (const std::exception& e) {   // (no memory for the header)
+            why = e.what();
+        }
+        if (!why.empty())
+            std::fprintf(stderr, "warning: strata: a paused conversation of %zu tokens is not kept: %s\n",
+                         header->live.size(), why.c_str());
+        return why;
+    }).share();
+    last_written_ = p.written;
+    return true;
 }
 
 std::vector<Paused>::iterator PagedEngine::find_lowest(bool in_ram) {

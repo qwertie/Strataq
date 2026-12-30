@@ -6,6 +6,9 @@
 // service's thread has the engine compute the CPU's experts (its formats and its expert store), sums their rows,
 // weighted, for each token on the host, and answers; the GPU waits for the answer only where it adds a token's sum
 // to its own (DeepSeek in its experts' combine, Qwen3.8 after it: lane_wait_add).
+//
+// Other GPUs, the helpers, may answer the same requests beside the host, with the experts that they hold (Qwen3.8's
+// LentWindow): each reads the request from the same memory and writes a sum of its own (lane_take, lane_help).
 #pragma once
 
 #include <atomic>
@@ -34,6 +37,18 @@ struct LaneSlot {
     int32_t* has = nullptr;        ///< 1 where token t took an expert the CPU computed, else 0
     float* sum = nullptr;          ///< token t's CPU experts' rows weighted and added up, `dim` floats at t * dim
     float* rows = nullptr;         ///< LaneMailbox::init's `row_space`: room for the engine's rows (LaneRequest)
+    // the helpers' part
+    int helpers = 0;               ///< the helper GPUs, which answer every request
+    uint32_t* asked = nullptr;     ///< the request's number again, which the host does not clear as it does `seq`
+    uint32_t* helped = nullptr;    ///< the request's number once helper h's answer is complete, at h * kHelpedStride
+    int32_t* helper_has = nullptr; ///< as `has`, helper h's at h * most_tokens
+    float* helper_sum = nullptr;   ///< as `sum`, helper h's at h * most_tokens * dim
+    uint8_t* x_q8 = nullptr;       ///< token t's expert input as q8_1 blocks (get_q8_row_bytes), for the helpers
+    int most_tokens = 0;           ///< the tokens a request has room for
+
+    static constexpr int kHelpedStride = 16;   ///< (a cache line each)
+    /// Gets the bytes of a row of `dim` values, a multiple of 256, as q8_1 blocks: less than a third of its floats'.
+    static constexpr size_t get_q8_row_bytes(int dim) { return (size_t) dim / 32 * 36; }
 };
 
 /// The mapped memory of one GPU's requests: `slots` slots, request `seq` in slot seq % slots.  The GPU must not
@@ -47,8 +62,9 @@ public:
     LaneMailbox& operator=(const LaneMailbox&) = delete;
     /// Allocates the mapped memory on the current device for requests of up to `rows` tokens of `k` experts of `dim`
     /// floats; `row_space`: with room in each slot for the engine to write the CPU's rows into (mapped, so another
-    /// GPU can write there too), else the engine keeps its rows itself.
-    bool init(int slots, int rows, int k, int dim, bool row_space, std::string& err);
+    /// GPU can write there too), else the engine keeps its rows itself.  `helpers`: the GPUs that answer every request
+    /// beside the host.
+    bool init(int slots, int rows, int k, int dim, bool row_space, std::string& err, int helpers = 0);
     bool ready() const { return base_ != nullptr; }
     LaneSlot host(uint32_t seq) const { return view(base_, seq); }
     LaneSlot device(uint32_t seq) const { return view(dev_, seq); }
@@ -65,10 +81,10 @@ private:
     LaneSlot view(uint8_t* base, uint32_t seq) const;
     uint8_t* base_ = nullptr;
     uint8_t* dev_ = nullptr;
-    int slots_ = 0, dim_ = 0;
+    int slots_ = 0, rows_ = 0, dim_ = 0, helpers_ = 0;
     size_t slot_bytes_ = 0;
     std::atomic<bool> released_{false};   ///< release() was called since the last reset()
-    size_t off_[8] = {};   ///< offsets of the arrays in a slot after the cache lines of its two numbers
+    size_t off_[12] = {};   ///< offsets of the arrays in a slot after the cache lines of its two numbers
 };
 
 /// One request as the engine sees it when it computes the CPU's share.

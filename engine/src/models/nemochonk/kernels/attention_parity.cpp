@@ -20,6 +20,7 @@ using Floats = std::vector<float>;
 using Ids = std::vector<int32_t>;
 constexpr size_t kHeads = 16, kDim = 256, kIndexHeads = 4, kIndexDim = 128;
 constexpr int64_t kCells = 5000;
+constexpr size_t kStep = 16;   // the most tokens of a step
 std::mt19937 rng(5);
 std::normal_distribution<float> normal;
 
@@ -188,8 +189,15 @@ void test_attend(const Conversation& c, int64_t first, size_t n_tok, const Ids& 
                          std::min((size_t) first + t + 1, (size_t) kTopK), want);
     const std::string what = "attend, " + std::to_string(n_tok) + " tokens from " + std::to_string(first) +
                              (ids.empty() ? "" : " to the cells found");
-    check_close(together, want, 1e-5, what);
-    check(same_bits(run(1), together) && same_bits(run(3), together), what + ": the same bits 1 or 3 tokens at a time");
+    const Floats in_steps = run(kStep);
+    check_close(in_steps, want, 1e-5, what + ", in steps");
+    check(same_bits(run(1), in_steps) && same_bits(run(3), in_steps), what + ": the same bits 1 or 3 at a time");
+    if (n_tok <= kStep)
+        return;
+    check_close(together, want, 5e-3, what);   // (a prompt's kernel rounds the queries to FP16, as the keys are)
+    const auto get_first_part = [&](const Floats& all) { return Floats(all.begin(), all.begin() + (kStep + 1) * row); };
+    check(same_bits(get_first_part(run(kStep + 1)), get_first_part(together)),
+          what + ": the same bits with fewer others");
 }
 
 /// Checks that scratch for long prompts also fits their last few tokens, which need the most of it.

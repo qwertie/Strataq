@@ -69,7 +69,8 @@ macro(strata_cuda_mmq)
     # only: the HIP branch below keeps MMQ, and an sm_75 device or an sm_75-only build reports them unavailable)
     add_library(strata_mmq STATIC src/common/kernels/prefill/moe_mmq.cu src/common/kernels/prefill/moe_iq4_w4a8.cu
                 src/common/kernels/prefill/moe_fused.cu src/common/kernels/prefill/moe_fused_iq.cu
-                src/common/kernels/prefill/mmq_nvfp4_w4a8.cu
+                src/common/kernels/prefill/moe_f16_tiles.cu
+                src/common/kernels/prefill/mmq_fp4_w4a8.cu
                 src/common/kernels/prefill/ggml_cuda_host.cu ${_strata_quantize_cu})
     # q8_0: the drafter's matrices (E-9); STRATA_ORCA_Q4KS_MMQ adds q5_0 (#296, in _strata_mmq_types), and
     # STRATA_MMQ_KQUANTS q4_k q5_k q5_1 q6_k, the experts of Unsloth's UD-Q4/Q5/Q6_K_XL (the dispatch
@@ -95,7 +96,7 @@ macro(strata_cuda_mmq)
       # first on the include path: the patched mmq.cuh / ggml.h shadow the pinned ones for this target only
       target_include_directories(strata_mmq BEFORE PRIVATE ${_strata_tq_overlay_dir} ${_strata_tq_overlay_dir}/include)
     endif()
-    # NVFP4: W4A8 (default) in mmq_nvfp4_w4a8.cu with the plain architectures; the opt-in W4A4 needs RTX 50's FP4 MMA,
+    # NVFP4: W4A8 (default) in mmq_fp4_w4a8.cu with the plain architectures; the opt-in W4A4 needs RTX 50's FP4 MMA,
     # which exists only in the arch-specific target, so its one unit alone is built with 12x -> 12xa (the default
     # binary is unchanged and runs on sm_121; a card without that image falls back to W4A8 at run time)
     set(_strata_w4a4_archs ${CMAKE_CUDA_ARCHITECTURES})
@@ -260,6 +261,13 @@ macro(strata_cuda_mmq)
       target_link_libraries(prefill_iq4_w4a8_test PRIVATE strata_mmq ggml-base ${_strata_gpu_runtime_target})
       add_test(NAME prefill_iq4_w4a8_test COMMAND prefill_iq4_w4a8_test)
       set_tests_properties(prefill_iq4_w4a8_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+    endif()
+    if(STRATA_BUILD_TESTS AND NOT STRATA_HIP_GFX906)
+      # a long prompt's Q6_K and Q8_0 experts on FP16 tensor cores (exit 77 without a card from sm_80 on)
+      add_executable(moe_f16_tiles_test src/common/kernels/prefill/moe_f16_tiles_test.cpp)
+      target_link_libraries(moe_f16_tiles_test PRIVATE strata_mmq ggml-base ${_strata_gpu_runtime_target})
+      add_test(NAME moe_f16_tiles_test COMMAND moe_f16_tiles_test)
+      set_tests_properties(moe_f16_tiles_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
     endif()
     if(STRATA_BUILD_TESTS AND _strata_mmq_tab_on)
       # STRATA_MMQ_DIRECT: the pointer-table MMQ bit for bit against the gathered MMQ (exit 77 below sm_80)

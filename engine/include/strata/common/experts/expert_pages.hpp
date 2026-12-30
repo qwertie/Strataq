@@ -64,7 +64,11 @@ public:
         std::function<bool(const ExpertKey* keys, const int32_t* firsts, size_t n, std::string& err)> queue;
         /// Called before an expert's pages go to another use or move (an eviction, a move for a lend or a shrink, a
         /// replacement), so that the engine can first end the queued copies that read or write pages; may be empty.
-        std::function<void()> before_reuse;
+        /// `gone`: the expert in them; layer -1: any pages.
+        std::function<void(ExpertKey gone)> before_reuse;
+        /// Tells whether another pool that shares the model's experts with this one holds an expert or has pages for
+        /// it: `admit`, `claim` and `refill` then leave it out, so that no expert is in both; may be empty.
+        std::function<bool(ExpertKey key)> is_elsewhere;
     };
 
     /// Makes the pool over `cache`'s arena (open, with uniform slots of the page size and no expert yet), which is
@@ -162,8 +166,11 @@ public:
     /// Tells the engine where the experts of the queued copies are, once it knows that the copies ended.
     void finish_landing();
     /// Counts a use of an expert the pool holds, so that a conversation evicts it after the experts used less
-    /// recently (nothing when the pool does not hold it).
-    void note_use(ExpertKey key) { (void) pool_->use_expert(key); }
+    /// recently (nothing when the pool does not hold it).  `slot`: where the pool has it, if the caller knows, which
+    /// spares a search.
+    void note_use(ExpertKey key, int32_t slot = kNotResident) {
+        (void) pool_->use_expert(key, slot == kNotResident ? no_page : (PageId) slot);
+    }
     /// Gets what the pool has done since it opened (EXPERT_TRAFFIC): it counts its loads, evictions and swaps, its
     /// users the hits and misses (RamExperts and the paged engine) and SSD reads (RamExperts).
     ExpertTraffic& traffic() { return traffic_; }
@@ -200,9 +207,10 @@ private:
     int32_t take_pages(ExpertKey gone, ExpertKey key);
     /// Tells the engine where the claimed expert is, its bytes in place.
     void announce(const Claim& claim);
-    void before_reuse() const {
+    bool is_elsewhere(ExpertKey key) const { return hooks_.is_elsewhere && hooks_.is_elsewhere(key); }
+    void before_reuse(ExpertKey gone = {-1, -1}) const {
         if (hooks_.before_reuse)
-            hooks_.before_reuse();
+            hooks_.before_reuse(gone);
     }
     size_t index_of(ExpertKey key) const { return (size_t) key.layer * (size_t) n_expert_ + (size_t) key.expert; }
     /// Gets the clock time that stands for the last use of the expert of rank `rank`.

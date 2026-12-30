@@ -16,6 +16,20 @@ int parse_option(const char* flag, const char* value);
 }  // namespace
 
 int main() {
+    {   // what set_planned_draft_defaults chooses, and that it leaves what was given
+        strata::serve::PagedSettings alone, beside, one, given;
+        alone.step.lookahead = beside.step.lookahead = -1;
+        one.step.lookahead = 1;
+        given.step.lookahead = 3;
+        strata::serve::set_planned_draft_defaults(alone, false);
+        check(alone.suffix_draft == 0 && alone.step.lookahead == 0, "no drafter: no guesses");
+        strata::serve::set_planned_draft_defaults(beside, true);
+        check(beside.suffix_draft == 3 && beside.step.lookahead == 7, "a drafter: its guesses and lookups");
+        strata::serve::set_planned_draft_defaults(one, true);
+        check(one.suffix_draft == 0 && one.step.lookahead == 1, "one guess: no lookups, for early launch");
+        strata::serve::set_planned_draft_defaults(given, true);
+        check(given.suffix_draft == 3 && given.step.lookahead == 3, "a given lookahead stays");
+    }
     for (const char* flag : {"--copy-back", "--remote-experts", "--prompt-order", "--drafter",
                              "--save-on-shutdown"}) {
         for (const char* value : {"auto", "on", "off", "layer", "chunk", "", "AUTO", "a", "on|off",

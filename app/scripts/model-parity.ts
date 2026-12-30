@@ -130,7 +130,7 @@ async function run(o: Options, configName: string, engineArgs: string[]): Promis
             const conversation = fromOpenAI({ messages: [{ role: 'user', content: question }],
                 chat_template_kwargs: { enable_thinking: false } }, model.family);
             const prompt = snapshot?.prompt
-                ?? { text: question, ids: model.tokenizer.encode(model.renderPrompt(conversation), true) };
+                ?? { text: question, ids: model.makePrompt(conversation).tokens };
             const forced = snapshot ? snapshot.forced.slice(0, tokens)
                 : await generateAnswer(model.engine, prompt.ids, tokens ?? ANSWER_TOKENS);
             return { prompt, forced, ...await runSetups(model.engine, prompt.ids, forced, seed) };

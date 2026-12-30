@@ -1,4 +1,4 @@
-// src/common/kernels/prefill/mmq_nvfp4_w4a8.cu - NVFP4 MMQ with 8-bit activations on Blackwell (W4A8).
+// src/common/kernels/prefill/mmq_fp4_w4a8.cu - NVFP4 and MXFP4 MMQ with 8-bit activations, on Blackwell too (W4A8).
 //
 // On sm_120 mmq.cuh compiles NVFP4 as FP4 x FP4 (W4A4): the activations are rounded to E2M1 too, and the first
 // token's distribution drifts by KL 0.0004-0.03 from the exact FP16 prefill (8 prompts). Every other GPU gets
@@ -16,9 +16,13 @@
 #include "mmq.cuh"
 
 DECL_MMQ_CASE(GGML_TYPE_NVFP4);
+DECL_MMQ_CASE(GGML_TYPE_MXFP4);
 
 namespace strata::prefill::mmq {
 void run_nvfp4_w4a8(ggml_backend_cuda_context& ctx, const mmq_args& a, cudaStream_t s) {
     strata_w4a8_mul_mat_q_case<GGML_TYPE_NVFP4>(ctx, a, s);
+}
+void run_mxfp4_w4a8(ggml_backend_cuda_context& ctx, const mmq_args& a, cudaStream_t s) {
+    strata_w4a8_mul_mat_q_case<GGML_TYPE_MXFP4>(ctx, a, s);
 }
 }  // namespace strata::prefill::mmq

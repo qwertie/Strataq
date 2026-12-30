@@ -24,6 +24,10 @@ namespace strata::nemochonk {
 inline constexpr int64_t kGdpUpdates = 3;     ///< state updates (Householder products) per token
 inline constexpr float kReluLimit = 16.0f;    ///< what the activation levels off towards, before it is squared
 
+/// The id of [IMG], the token that stands at each of a picture's rows in a prompt.  (The server looks it up in the
+/// tokenizer.)
+inline constexpr int64_t kImageToken = 10;
+
 enum class Mixer { Gdp, Mqa };
 enum class FeedForward { None, Dense, Moe };
 

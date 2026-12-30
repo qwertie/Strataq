@@ -181,11 +181,21 @@ RunOut run_path(Dev& d, const Args& a, const std::vector<int64_t>& calls, int pa
         if (timed) ck(cudaEventRecord(ev[ci * 4]), "ev");
         sp::gdn_gates(d.ab + t0 * 2 * HV, d.dt, d.ssm_a, d.gate, d.beta, T, nullptr);
         if (timed) ck(cudaEventRecord(ev[ci * 4 + 1]), "ev");
-        sp::gdn_conv(conv_hist, d.qkv + t0 * C, d.conv_w, d.h, T, EPS, nullptr);
+        if (path != sp::kGdnFused)
+            sp::gdn_conv(conv_hist, d.qkv + t0 * C, d.conv_w, d.h, T, EPS, nullptr);
         if (timed) ck(cudaEventRecord(ev[ci * 4 + 2]), "ev");
         probe.force = path;
-        sp::gdn_recurrence(d.state, d.h, d.gate, d.beta, d.z + t0 * HV * S, d.gamma, EPS, kSigmoid, d.y,
-                           d.y16 + t0 * d.ld16, T, nullptr, d.ld16);
+        if (path == sp::kGdnFused) {   // (its time counts as the recurrence's, the convolution's is 0)
+            const bool ran = sp::gdn_conv_recurrence_fused(conv_hist, d.qkv + t0 * C, d.conv_w, d.h, d.state, d.gate, d.beta,
+                                                           d.z + t0 * HV * S, d.gamma, EPS, EPS, kSigmoid, d.y,
+                                                           d.y16 + t0 * d.ld16, T, nullptr, d.ld16);
+            probe.wanted = path;
+            probe.selected = ran ? path : sp::kGdnNone;
+            probe.reason = ran ? "" : "the fused path does not take it (fewer than 128 tokens, or an older card)";
+        } else {
+            sp::gdn_recurrence(d.state, d.h, d.gate, d.beta, d.z + t0 * HV * S, d.gamma, EPS, kSigmoid, d.y,
+                               d.y16 + t0 * d.ld16, T, nullptr, d.ld16);
+        }
         if (probe.selected == sp::kGdnNone && a.fallback_incumbent && path != a.incumbent) {
             probe.force = a.incumbent;
             sp::gdn_recurrence(d.state, d.h, d.gate, d.beta, d.z + t0 * HV * S, d.gamma, EPS, kSigmoid, d.y,
@@ -395,6 +405,7 @@ int run_case(const Args& a, const FixtureSpec& spec, const char* fname, const cu
 int main(int argc, char** argv) {
     Args a;
     bool paths_given = false;
+    strata::settings().set("gdn-fused", "1");   // (only the path `fused` asks for it)
     for (int i = 1; i < argc; ++i) {
         std::string k = argv[i];
         auto val = [&]() -> const char* { if (i + 1 >= argc) { std::fprintf(stderr, "%s needs a value\n", k.c_str()); std::exit(2); } return argv[++i]; };

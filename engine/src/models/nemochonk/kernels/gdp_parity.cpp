@@ -40,9 +40,14 @@ Result run_gpu(const Inputs& in, const Run& run);
 
 void test_formula() {
     const Inputs in = make_inputs(40, 1);
-    const Result want = run_reference(in, in.n_tok), got = run_gpu(in, {{in.n_tok}});
-    check_close(got.y, want.y, 1e-5, "40 tokens' outputs");
-    check_close(got.state, want.state, 1e-5, "the state after them");
+    const Result want = run_reference(in, in.n_tok);
+    const std::pair<Run, std::string> runs[] = {
+        {{{40}}, "40 tokens"}, {{{17, 23}}, "17 and 23"}, {{{16, 16, 8}}, "40 as in steps"}};
+    for (const auto& [run, name] : runs) {
+        const Result got = run_gpu(in, run);
+        check_close(got.y, want.y, 1e-5, name + ": outputs");
+        check_close(got.state, want.state, 1e-5, name + ": the state after them");
+    }
 
     const std::pair<Misreading, const char*> misreadings[] = {
         {Misreading::DecayPerUpdate, "decaying at each update"},

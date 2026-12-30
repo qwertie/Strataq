@@ -4,8 +4,10 @@
 // (src/common/serve/paged_engine.cpp) decodes through it.
 #pragma once
 
+#include "strata/common/spec/confidence.hpp"
 #include "strata/common/spec/window_planner.hpp"
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -19,10 +21,14 @@ namespace strata::spec {
 /// The settings that shape a step.
 struct StepSettings {
     int concurrent = 1;   ///< the most conversations that decode in the same step
-    int rows = 8;         ///< the most rows each group computes; at least its active conversation count
+    /// The most rows each group computes, but for lookup_rows; at least its active conversation count
+    int rows = 8;
     int lookahead = 0;    ///< the most guesses one conversation may add to a step; 0 turns drafting off
     int model_lookahead = -1; ///< --mtp-max-t minus one; negative leaves the model draft width uncapped.
     int groups = 1;       ///< The pipeline groups selected from live concurrency; 1 keeps the serial path.
+    /// The most rows of a step in which a conversation that decodes alone checks what a lookup found.  Rows that repeat
+    /// earlier text are nearly always kept, so more of them pay than of the drafter's.  Others keep to their share too.
+    int lookup_rows = DraftPolicy::kMaxT;
 };
 
 /// Gets each of `active` conversations' share of the rows a step has left once each has its one row: as even as
@@ -75,6 +81,7 @@ struct DraftContext {
     float* probs = nullptr; ///< Receives one confidence per returned token; storage for n floats.
     DraftLimits limits;
     ConfidenceCut cut;
+    int drafted = 0;        ///< Counts the guesses keep_draft was asked about.
     /// Leaves the network's full-chain fast path available when no stopping rule is configured.
     std::function<bool(int, float)> get_stopping_rule() {
         if (limits.confidence <= 0 && limits.cumulative <= 0 && (!planner || !planner->cost_aware))
@@ -85,11 +92,12 @@ struct DraftContext {
     bool keep_draft(int idx, float p) {
         if (idx == 0)
             cut = ConfidenceCut{limits.confidence, limits.cumulative};
+        ++drafted;
         const bool confident = cut.keep(p);
         if (!planner || !planner->cost_aware)
             return confident;
         cost_planned = true;
-        return planner->keep_draft(idx, p) && confident;
+        return confident && planner->keep_draft(p);
     }
     bool cost_planned = false; ///< Prevents replaying an already evaluated cost chain.
 };
@@ -208,17 +216,22 @@ public:
     std::vector<int> get_repeat_rows(const std::vector<Decoding*>& active) const;
 
 private:
+    using Clock = std::chrono::steady_clock;
     /// Keeps proposals alive until every group's stages have drained.
     struct Work {
         StepGroup group;
         std::vector<Window> windows;
         std::vector<Decoding*> stepping;
         std::vector<size_t> start;
+        std::vector<std::vector<float>> confidence;   ///< of each window's guesses from the drafter
+        WindowTime time;                              ///< of a conversation's that steps alone
     };
     /// Builds a group's windows before any pipeline work starts; -1 uses the serial rotation.
     void prepare(const std::vector<Decoding*>& active, Work& work, int group = -1);
-    /// Applies the model's picks after its stages have drained.
-    bool complete(Work& work, int group, double ms, std::string& err);
+    /// Applies the model's picks after its stages have drained; the step began at `start`.
+    bool complete(Work& work, int group, Clock::time_point start, std::string& err);
+    /// Gets how many guesses of a lookup `d` may check, whose share of the guess rows is `share`.
+    int get_lookup_room(const Decoding& d, int share, bool alone) const;
     /// Gets how many of the `n` rows of `d` (its token, then its guesses) from `picks` it keeps, and sets its
     /// emitted tokens and finish.
     int accept(Decoding& d, const StepRow* rows, const int32_t* picks, int n) const;
@@ -237,6 +250,11 @@ private:
     /// Keeps each group's extra-row rotation independent of the number of groups.
     std::vector<int> group_turns_;
     int turn_ = 0;   ///< share_guess_rows' turn: which of the highest-priority equals gets the next extra row
+    /// The conversation that the last step ran alone, and when that ended: its next step's time counts from there, so
+    /// that it has the engine's work in between, unless that took longer than a step (a prompt was read).
+    const Decoding* last_alone_ = nullptr;
+    Clock::time_point last_end_;
+    Clock::duration last_time_{};   ///< of that step
 };
 
 }  // namespace strata::spec

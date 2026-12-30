@@ -41,6 +41,8 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
                           src/common/kernels/cuda/elementwise.cu
                           src/common/kernels/cuda/bf16_gemv.cu
                           src/common/kernels/cuda/native_mmvq.cu
+                          src/common/kernels/cuda/native_q8_0_mma.cu
+                          src/common/kernels/cuda/q8_0_screen.cu
                           src/common/kernels/cuda/native_bf16.cu
                           src/models/qwen38/kernels/cuda/native_gr_norm.cu
                           src/models/common/kernels/cuda/native_moe.cu
@@ -70,8 +72,10 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
                           src/common/kernels/cuda/window_ops.cu
                           src/models/qwen38/kernels/cuda/verify_kernels.cu
                           src/common/kernels/cuda/iq_kernels.cu
+                          src/common/kernels/cuda/whole_row_experts.cu
                           src/models/qwen38/kernels/ngram.cpp
                           src/models/qwen38/ngram/ple_reader.cpp
+                          src/models/qwen38/ngram/row_read_ahead.cpp
                           src/base/platform/direct_file.cpp)
   target_link_libraries(strata_kernels PUBLIC strata_core strata_artifact)
   # Exact gfx1100 prompt scorer (PR1825 method port): optional standalone test,
@@ -178,6 +182,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   # Match the pinned llama.cpp CUDA arithmetic contract for this adapter only.
   if(STRATA_ENABLE_CUDA)
     set_source_files_properties(src/common/kernels/cuda/native_mmvq.cu src/common/kernels/cuda/native_bf16.cu
+      src/common/kernels/cuda/native_q8_0_mma.cu src/common/kernels/cuda/q8_0_screen.cu
       src/models/qwen38/kernels/cuda/native_gr_norm.cu
       src/models/common/kernels/cuda/native_moe.cu
       src/models/qwen38/kernels/cuda/native_gdn.cu
@@ -215,6 +220,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     src/models/qwen38/layer.cpp src/models/qwen38/residual.cpp src/models/qwen38/session.cpp
     src/models/qwen38/native_head.cpp
     src/models/qwen38/native_dense.cpp src/models/qwen38/verify.cpp src/models/qwen38/mtp.cpp
+    src/models/qwen38/lent_window.cpp
     src/models/qwen38/conversation_state.cpp)
   target_include_directories(strata_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(strata_engine PUBLIC strata_core strata_kernels strata_kernels_cpu strata_state strata_split
@@ -239,6 +245,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     # the memory manager's RAM tier (docs/MEMORY_MANAGER_PLAN.md M5): on host memory, through the runtime's copies;
     # the conversations' block tables on a GPU
     foreach(_t common/state/pool_copy common/state/pause_file common/experts/ram_experts common/experts/expert_files
+               common/experts/expert_pages
                common/state/conversation_block_tables)
       get_filename_component(_n ${_t} NAME)
       add_executable(${_n}_test src/${_t}_test.cpp)
@@ -350,6 +357,8 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   # Qwen's prompt path
   add_library(strata_prefill STATIC src/models/qwen38/prefill/kernels.cu
                                     src/models/qwen38/prefill/gdn_kernels.cu
+                                    src/models/qwen38/prefill/gdn_prompt.cu
+                                    src/models/qwen38/prefill/narrow_residual.cu
                                     src/models/qwen38/prefill/prefill.cpp src/models/qwen38/prefill/prefill_run.cpp
                                     src/models/qwen38/prefill/prefill_layer_major.cpp
                                     src/models/qwen38/prefill/prefill_stages.cpp)
@@ -392,16 +401,38 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   target_include_directories(strata_one_gpu PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(strata_one_gpu PUBLIC strata_engine strata_paged ${_strata_gpu_runtime_target})
 
+  if(STRATA_BUILD_TESTS)
+    add_executable(dense_weights_test src/models/common/dense_weights_test.cpp)
+    target_include_directories(dense_weights_test PRIVATE ${_strata_gpu_include_directories})
+    target_link_libraries(dense_weights_test PRIVATE strata_one_gpu ${_strata_gpu_runtime_target})
+    add_test(NAME dense_weights_test COMMAND dense_weights_test)
+    add_executable(row_sampler_test src/models/common/row_sampler_test.cpp)
+    target_include_directories(row_sampler_test PRIVATE ${_strata_gpu_include_directories})
+    target_link_libraries(row_sampler_test PRIVATE strata_one_gpu ${_strata_gpu_runtime_target})
+    add_test(NAME row_sampler_test COMMAND row_sampler_test)
+  endif()
+
   # routed experts without a gate matrix on the CPU
   add_library(strata_relu_expert_cpu STATIC src/common/kernels/cpu/relu_expert.cpp)
   target_link_libraries(strata_relu_expert_cpu PUBLIC strata_kernels_cpu strata_mxfp4_rows)
 
+  # a prompt's routed experts without a gate matrix on NVIDIA cards (elsewhere it takes none)
+  add_library(strata_staged_relu STATIC src/common/kernels/prefill/staged_relu_experts.cu)
+  target_link_libraries(strata_staged_relu PUBLIC strata_kernels strata_core ${_strata_gpu_runtime_target})
+  if(STRATA_ENABLE_CUDA)
+    target_sources(strata_staged_relu PRIVATE src/common/kernels/prefill/moe_mxfp4_i8.cu)
+    target_compile_definitions(strata_staged_relu PRIVATE STRATA_PREFILL_MMQ=1)
+    target_link_libraries(strata_staged_relu PUBLIC strata_mmq)
+  endif()
+
   # Mistral 5 NemoChonk (src/models/nemochonk), whose engine is strata-nemochonk: its own kernels
-  add_library(strata_nemochonk_kernels STATIC src/models/nemochonk/kernels/cuda/attention.cu
+  add_library(strata_nemochonk_kernels STATIC src/models/nemochonk/kernels/cuda/attend_long.cu
+              src/models/nemochonk/kernels/cuda/attention.cu
               src/models/nemochonk/kernels/cuda/feed_forward.cu src/models/nemochonk/kernels/cuda/gdp.cu
-              src/models/nemochonk/kernels/cuda/residual.cu src/models/nemochonk/kernels/cuda/router.cu)
+              src/models/nemochonk/kernels/cuda/request.cu src/models/nemochonk/kernels/cuda/residual.cu
+              src/models/nemochonk/kernels/cuda/router.cu)
   target_include_directories(strata_nemochonk_kernels PRIVATE ${_strata_gpu_include_directories})
-  target_link_libraries(strata_nemochonk_kernels PUBLIC strata_core strata_artifact)
+  target_link_libraries(strata_nemochonk_kernels PUBLIC strata_kernels strata_core strata_artifact)
   if(STRATA_BUILD_TESTS)
     # each kernel against its formula in double precision; needs a GPU, no model
     foreach(_t attention_parity gdp_parity layer_parity)
@@ -412,11 +443,11 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     endforeach()
   endif()
   add_library(strata_nemochonk STATIC src/models/nemochonk/conversation_state.cpp src/models/nemochonk/cpu_experts.cpp
-              src/models/nemochonk/drafter.cpp src/models/nemochonk/model.cpp src/models/nemochonk/paged_model.cpp
-              src/models/nemochonk/weights.cpp)
+              src/models/nemochonk/drafter.cpp src/models/nemochonk/lent_experts.cpp src/models/nemochonk/model.cpp
+              src/models/nemochonk/paged_model.cpp src/models/nemochonk/prompt.cpp src/models/nemochonk/weights.cpp)
   target_include_directories(strata_nemochonk PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(strata_nemochonk PUBLIC strata_nemochonk_kernels strata_relu_expert_cpu strata_one_gpu
-                        strata_gemm)
+                        strata_gemm strata_staged_relu)
   add_executable(strata-nemochonk src/program/nemochonk_main.cpp)
   strata_utf8_manifest(strata-nemochonk)
   target_link_libraries(strata-nemochonk PRIVATE strata_nemochonk)
@@ -430,6 +461,13 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     add_executable(nemochonk_layer_compare tests/nemochonk/layer_compare.cpp)
     target_include_directories(nemochonk_layer_compare PRIVATE ${_strata_gpu_include_directories})
     target_link_libraries(nemochonk_layer_compare PRIVATE strata_nemochonk ${_strata_gpu_runtime_target})
+    # the layers on one GPU against the same on two; needs a model
+    add_executable(nemochonk_split_compare tests/nemochonk/split_compare.cpp)
+    target_include_directories(nemochonk_split_compare PRIVATE ${_strata_gpu_include_directories})
+    target_link_libraries(nemochonk_split_compare PRIVATE strata_nemochonk ${_strata_gpu_runtime_target})
+    # a model of random weights, to test and measure without the real one
+    add_executable(nemochonk_make_synthetic_model tests/nemochonk/make_synthetic_model.cpp)
+    target_link_libraries(nemochonk_make_synthetic_model PRIVATE strata_artifact)
   endif()
 
   # Muse Glimmer (src/models/glimmer), whose engine is strata-glimmer: its own kernels
@@ -845,6 +883,17 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     target_include_directories(mmvq_multi_parity PRIVATE ${_strata_gpu_include_directories})
     target_link_libraries(mmvq_multi_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
     add_test(NAME mmvq_multi_parity COMMAND mmvq_multi_parity)
+    if(NOT STRATA_HIP_GFX906)
+      # a drafter's output layer scored from its 2-bit copy
+      add_executable(q8_0_screen_parity src/common/kernels/q8_0_screen_parity.cpp)
+      target_include_directories(q8_0_screen_parity PRIVATE ${_strata_gpu_include_directories})
+      target_link_libraries(q8_0_screen_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
+      add_test(NAME q8_0_screen_parity COMMAND q8_0_screen_parity)
+      set_tests_properties(q8_0_screen_parity PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
+    # every Q8_0 shape and width on the tensor-core kernel, not only those where it is faster
+    add_test(NAME mmvq_multi_parity_q8_mma COMMAND mmvq_multi_parity)
+    set_tests_properties(mmvq_multi_parity_q8_mma PROPERTIES ENVIRONMENT "STRATA_Q8_MMA=1")
     if(STRATA_HIP_GFX906)   # the CUDA layout, where the negative control has power (the wave64 one is exact at every T)
       add_test(NAME mmvq_multi_parity_cuda_layout COMMAND mmvq_multi_parity)
       set_tests_properties(mmvq_multi_parity_cuda_layout PROPERTIES ENVIRONMENT "STRATA_MMVQ_WAVE=0")
@@ -1084,6 +1133,11 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   target_link_libraries(cpu_lane_test PRIVATE strata_kernels ${_strata_gpu_runtime_target})
   add_test(NAME cpu_lane_test COMMAND cpu_lane_test)
   set_tests_properties(cpu_lane_test PROPERTIES TIMEOUT 60)
+  add_executable(lent_window_test src/models/qwen38/lent_window_test.cpp)
+  target_include_directories(lent_window_test PRIVATE ${_strata_gpu_include_directories})
+  target_link_libraries(lent_window_test PRIVATE strata_engine ${_strata_gpu_runtime_target})
+  add_test(NAME lent_window_test COMMAND lent_window_test)
+  set_tests_properties(lent_window_test PROPERTIES TIMEOUT 120)
 
   add_executable(router_top10_parity src/common/kernels/router_top10_parity.cpp)
   target_include_directories(router_top10_parity PRIVATE ${_strata_gpu_include_directories})
@@ -1098,7 +1152,8 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   # experts without a gate matrix (Mistral 5 NemoChonk's) against the same expert made of single products
   add_executable(relu_expert_parity src/common/kernels/relu_expert_parity.cpp)
   target_include_directories(relu_expert_parity PRIVATE ${_strata_gpu_include_directories})
-  target_link_libraries(relu_expert_parity PRIVATE strata_gemm strata_relu_expert_cpu ${_strata_gpu_runtime_target})
+  target_link_libraries(relu_expert_parity PRIVATE strata_gemm strata_staged_relu strata_relu_expert_cpu
+                        ${_strata_gpu_runtime_target})
   add_test(NAME relu_expert_parity COMMAND relu_expert_parity)
   # the entries of a routed layer sorted by expert against a stable sort
   add_executable(expert_groups_parity src/common/kernels/expert_groups_parity.cpp)
@@ -1145,6 +1200,14 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   target_include_directories(gr_multi_parity PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(gr_multi_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
   add_test(NAME gr_multi_parity COMMAND gr_multi_parity)
+  if(STRATA_ENABLE_CUDA AND NOT STRATA_HIP_GFX906)
+    # the planar Q8_0 hyper-connection read on int8 tensor cores against the plain one
+    add_executable(gr_q8_mma_parity src/models/qwen38/kernels/gr_q8_mma_parity.cpp)
+    target_include_directories(gr_q8_mma_parity PRIVATE ${_strata_gpu_include_directories})
+    target_link_libraries(gr_q8_mma_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
+    add_test(NAME gr_q8_mma_parity COMMAND gr_q8_mma_parity)
+    set_tests_properties(gr_q8_mma_parity PROPERTIES SKIP_RETURN_CODE 77)
+  endif()
   if(STRATA_HIP_GFX906)
     # the S6 router (STRATA_HIP_ROUTER_FAST=1 on gfx906) against the portable kernel, bitwise, on wave64
     add_executable(hip_router_fast tests/hip/router_fast.cpp)
@@ -1233,6 +1296,11 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   add_executable(base_settings_test src/base/settings_test.cpp)
   target_include_directories(base_settings_test PRIVATE include)
   add_test(NAME base_settings_test COMMAND base_settings_test)
+
+  add_executable(platform_job_thread_test src/base/platform/job_thread_test.cpp)
+  target_include_directories(platform_job_thread_test PRIVATE include)
+  target_link_libraries(platform_job_thread_test PRIVATE Threads::Threads)
+  add_test(NAME platform_job_thread_test COMMAND platform_job_thread_test)
 
   # read_pieces: merged unbuffered reads return the bytes a plain read gives (CPU only).
   add_executable(platform_piece_reads_test src/base/platform/piece_reads_test.cpp)

@@ -1,7 +1,7 @@
 // src/common/kernels/relu_expert_parity.cpp - native_expert_grouped on experts without a gate matrix
 // (NativeExpertLayout::relu_limit) against the same expert computed one step at a time: each matrix product by iq_mmvq,
 // or on the host where iq_mmvq has no kernel (MXFP4), and the activation on the host; and a prompt's run_relu_experts
-// against the expert in double precision.  Synthetic weights at Mistral 5
+// (AMD) and StagedReluExperts (NVIDIA) against the expert in double precision.  Synthetic weights at Mistral 5
 // NemoChonk's sizes, in the formats its packs use: no model, needs a GPU.
 #include "../../../tests/gpu_test.hpp"
 #include "../../../tests/random_blocks.hpp"
@@ -9,6 +9,7 @@
 #include "strata/common/kernels/elementwise.hpp"
 #include "strata/common/kernels/iq_kernels.hpp"
 #include "strata/common/kernels/prefill/moe_f16_relu.hpp"
+#include "strata/common/kernels/prefill/staged_relu_experts.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -37,8 +38,12 @@ Floats run_in_steps(const k::NativeExpertLayout& L, const uint8_t* blob, const v
 Floats multiply(int type, const uint8_t* weights, int64_t rows, int64_t cols, const void* x_q8_1, int n_tok);
 Floats multiply_on_host(int type, const uint8_t* weights, int64_t rows, int64_t cols, const void* x_q8_1, int n_tok);
 double widen_half(uint16_t h);
+/// Gets each token's sum of its entries' `rows` times their `weights`, without those of the expert `nowhere`.
+Floats add_up_entries(const Floats& rows, const std::vector<int32_t>& ids, int nowhere, const Floats& weights);
 Floats unpack(int type, const uint8_t* weights, int64_t n);
 std::vector<double> multiply_exactly(const Floats& weights, const std::vector<double>& x);
+Floats run_step_kernel(const k::NativeExpertLayout& L, const std::vector<int32_t>& ids, int n_tok, int per_token,
+                       const std::vector<unsigned long long>& addresses, const Floats& x);
 
 /// Compares every entry of a grouped call with its token's row of run_in_steps.
 void test_formats(int up_type, int d_type) {
@@ -177,6 +182,114 @@ void test_prompt_kernel() {
           "the prompt's kernel: an entry gets the same bits alone");
 }
 
+/// Compares StagedReluExperts with the experts in double precision: more experts than a group holds, one with every
+/// token, some in host memory and one that is nowhere; twice, as the second call finds the staging buffers used.  It
+/// may be a little further off than native_expert_grouped, whose activations have 8 bits too.
+void test_staged_experts(int up_type, int d_type) {
+    const std::string name = "staged: " + random_blocks::get_name(up_type) + " up, " +
+                             random_blocks::get_name(d_type) + " down";
+    const k::NativeExpertLayout L = k::native_relu_expert_layout(up_type, d_type, kWidth, kInner, kLimit);
+    if (!strata::prefill::StagedReluExperts::takes(L)) {
+        std::printf("  %s: this build or GPU has no kernels\n", name.c_str());
+        return;
+    }
+    constexpr int n_tok = 150, per_token = 3, n_expert = 40, nowhere = 5, n = n_tok * per_token;
+    std::mt19937 rng(11);
+    std::normal_distribution<float> normal(0.0f, 60.0f);
+    Uploads gpu;
+    std::vector<strata::prefill::ExpertPlace> places;
+    std::vector<Floats> up, down;
+    std::vector<void*> locked;
+    for (int e = 0; e < n_expert; ++e) {
+        std::vector<uint8_t> blob = random_blocks::make_rows(up_type, kInner, kWidth, rng);
+        const std::vector<uint8_t> second = random_blocks::make_rows(d_type, kWidth, kInner, rng);
+        blob.insert(blob.end(), second.begin(), second.end());
+        const uint8_t* const at = gpu.add(blob);
+        up.push_back(unpack(up_type, at, kInner * kWidth));
+        down.push_back(unpack(d_type, at + L.down_off, kWidth * kInner));
+        places.push_back({e == nowhere ? nullptr : at, false});
+        if (e % 3 == 1) {
+            void* host = nullptr;
+            check_gpu(cudaHostAlloc(&host, blob.size(), cudaHostAllocMapped), "cudaHostAlloc");
+            std::memcpy(host, blob.data(), blob.size());
+            locked.push_back(host);
+            places.back() = {(const uint8_t*) host, true};
+        }
+    }
+    std::vector<int32_t> ids;   // every token: expert 0, one of the others, and expert `nowhere` or 7
+    for (int t = 0; t < n_tok; ++t)
+        ids.insert(ids.end(), {0, 8 + t % (n_expert - 8), t % 2 ? nowhere : 7});
+    const Floats x = make_floats((size_t) (n_tok * kWidth), [&] { return normal(rng); });
+    std::vector<unsigned long long> addresses;
+    for (const strata::prefill::ExpertPlace& p : places)
+        addresses.push_back((unsigned long long) p.at);
+    std::uniform_real_distribution<float> uniform(0.1f, 1.0f);
+    const Floats weights = make_floats(ids.size(), [&] { return uniform(rng); });
+    const Floats in_step =
+        add_up_entries(run_step_kernel(L, ids, n_tok, per_token, addresses, x), ids, nowhere, weights);
+    Floats rows;
+    for (int entry = 0; entry < n; ++entry) {
+        const int e = ids[(size_t) entry];
+        if (e == nowhere) {
+            rows.insert(rows.end(), (size_t) kWidth, 0.0f);
+            continue;
+        }
+        const float* const row = &x[(size_t) (entry / per_token * kWidth)];
+        std::vector<double> inner = multiply_exactly(up[(size_t) e], {row, row + kWidth});
+        for (double& v : inner)
+            v = v > 0 ? std::pow(kLimit * std::tanh(v / kLimit), 2) : 0.0;
+        for (double v : multiply_exactly(down[(size_t) e], inner))
+            rows.push_back((float) v);
+    }
+    const Floats want = add_up_entries(rows, ids, nowhere, weights);
+    const double limit = 1.5 * get_error(in_step, want);
+    strata::prefill::StagedReluExperts experts;
+    std::string err;
+    check(experts.init({L}, n_tok, per_token, n_expert, true, err), name + ": buffers " + err);
+    cudaStream_t stream = nullptr;
+    check_gpu(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "stream");
+    for (const char* which : {"", ", again"}) {
+        float* const out = gpu.add(Floats((size_t) n_tok * kWidth, -1.0f));
+        const float *const inputs = gpu.add(x), *const entry_weights = gpu.add(weights);
+        check_gpu(cudaStreamSynchronize(nullptr), "uploads");   // (or `stream` may read them before they arrive)
+        experts.run(L, ids.data(), n_tok, per_token, places.data(), n_expert, inputs, entry_weights, out, stream);
+        check_gpu(cudaStreamSynchronize(stream), "StagedReluExperts");
+        check_close(download(out, (size_t) n_tok * kWidth), want, limit, name + which);
+    }
+    check_gpu(cudaStreamDestroy(stream), "stream");
+    for (void* p : locked)
+        check_gpu(cudaFreeHost(p), "cudaFreeHost");
+}
+
+/// Gets what native_expert_grouped computes for the entries `ids`, `k` a token, whose experts are at `addresses` (0:
+/// nowhere; its rows stay -1).
+Floats run_step_kernel(const k::NativeExpertLayout& L, const std::vector<int32_t>& ids, int n_tok, int per_token,
+                       const std::vector<unsigned long long>& addresses, const Floats& x) {
+    Uploads gpu;
+    const size_t n = ids.size();
+    const std::vector<int32_t> room(n + 1);
+    const std::vector<k::ExpertTile> tiles((size_t) k::count_most_tiles((int64_t) n, (int64_t) addresses.size()));
+    const k::ExpertGroups groups{gpu.add(std::vector<unsigned long long>(n)), gpu.add(room), gpu.add(room),
+                                 gpu.add(room), gpu.add(room), gpu.add(tiles), gpu.add(room)};
+    k::group_experts(gpu.add(ids), (int) n, per_token, gpu.add(addresses), (int) addresses.size(), groups, nullptr);
+    void* const x_q8_1 = gpu.add(std::vector<uint8_t>((size_t) (n_tok * kWidth / 32) * sizeof(Q81Block)));
+    k::quantize_q8_1_rows(gpu.add(x), n_tok, kWidth, x_q8_1, nullptr);
+    void* const scratch = gpu.add(std::vector<uint8_t>(k::native_expert_scratch_bytes((int64_t) n, kInner)));
+    float* const out = gpu.add(Floats(n * (size_t) kWidth, -1.0f));
+    k::native_expert_grouped(L, groups.expert, groups.start, groups.count, groups.entry, groups.token,
+                             (int64_t) std::min(n, addresses.size()), (int64_t) n, x_q8_1, scratch, out, nullptr);
+    return download(out, n * (size_t) kWidth);
+}
+
+Floats add_up_entries(const Floats& rows, const std::vector<int32_t>& ids, int nowhere, const Floats& weights) {
+    constexpr size_t per_token = 3, width = (size_t) kWidth;
+    Floats sums(ids.size() / per_token * width);
+    for (size_t entry = 0; entry < ids.size(); ++entry)
+        for (size_t i = 0; ids[entry] != nowhere && i < width; ++i)
+            sums[entry / per_token * width + i] += weights[entry] * rows[entry * width + i];
+    return sums;
+}
+
 Floats unpack(int type, const uint8_t* weights, int64_t n) {
     Uploads gpu;
     float* const values = gpu.add(Floats((size_t) n));
@@ -254,5 +367,7 @@ int main() {
     test_formats(IQ3_XXS, IQ3_S);
     test_formats(IQ2_XXS, IQ2_S);
     test_prompt_kernel();
+    test_staged_experts(kMxfp4, kMxfp4);
+    test_staged_experts(IQ3_S, IQ3_XXS);
     return report("relu_expert_parity");
 }

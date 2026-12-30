@@ -180,10 +180,10 @@ int main() {
         check(!full.keep_copy({0, 4}, gpu.data(), usage), "every expert of its size is used more");
         std::vector<int32_t> on_gpu(3 * kExperts, -1);
         on_gpu[2 * kExperts + 1] = 0;   // (2, 1), used as much as any: a GPU holds it too
-        full.set_gpu_residency(&on_gpu);
+        full.set_gpu_check([&](ExpertKey k) { return on_gpu[(size_t) (k.layer * kExperts + k.expert)] >= 0; });
         check(full.keep_copy({0, 4}, gpu.data(), usage) && full.holds(0, 4) && !full.holds(2, 1),
               "a copy takes the pages of an expert a GPU also holds first");
-        full.set_gpu_residency(nullptr);
+        full.set_gpu_check(nullptr);
     }
     {   // a copy use_blobs gave a GPU goes first, until use_if_held says the GPU dropped the expert
         Ssd order_ssd;
@@ -406,7 +406,7 @@ int main() {
         for (uint64_t j = 0; j < kPage; ++j)
             gpu6[j] = get_byte(0, 6, j);
         void* const fake_stream = (void*) (uintptr_t) 1;
-        check(async_ram.keep_copies({{{0, 6}, gpu6.data()}}, u, nullptr, fake_stream) == 1 && async_ram.holds(0, 6),
+        check(async_ram.keep_copies({{{0, 6}, gpu6.data(), -1, fake_stream}}, u) == 1 && async_ram.holds(0, 6),
               "async keep_copies admits the expert on the given stream");
         const uint64_t ver_pending = async_ram.get_places_version();
         check(async_ram.device_alias(0, 6) == nullptr, "device_alias hides an expert while its D2H copy is pending");
@@ -422,7 +422,7 @@ int main() {
         std::vector<uint8_t> gpu7(kPage);
         for (uint64_t j = 0; j < kPage; ++j)
             gpu7[j] = get_byte(0, 7, j);
-        check(async_ram.keep_copies({{{0, 7}, gpu7.data()}}, u, nullptr, fake_stream) == 1,
+        check(async_ram.keep_copies({{{0, 7}, gpu7.data(), -1, fake_stream}}, u) == 1,
               "second async keep_copies succeeds");
         const uint64_t ver2 = async_ram.get_places_version();
         const int waits2 = waits;
@@ -440,6 +440,53 @@ int main() {
         async_ram.clear_pending_moves();
         check(async_ram.use_blobs(&miss1, &b1, 1, [](const uint8_t* const*) { return true; }) && waits == w_u0 + 1,
               "clear_pending_moves releases gpu_staging_ for reuse without waiting");
+
+        // An expert that leaves a GPU takes the place of the copy that is needed least: the GPUs' most used expert's.
+        std::vector<ExpertKey> held, gone;
+        for (const int32_t l : {0, 2})
+            for (int32_t e = 0; e < kExperts; ++e)
+                (async_ram.holds(l, e) ? held : gone).push_back({l, e});
+        check(held.size() >= 4 && gone.size() >= 3, "the async test pool has and lacks a few one-page experts");
+        const auto is_same = [](ExpertKey a, ExpertKey b) { return a.layer == b.layer && a.expert == b.expert; };
+        const auto count = [&](ExpertKey k) -> float& { return u[(size_t) (k.layer * kExperts + k.expert)]; };
+        const auto holds = [&](ExpertKey k) { return async_ram.holds(k.layer, k.expert); };
+        const auto leave = [&](ExpertKey k) {
+            return async_ram.keep_copies({{k, gpu7.data(), -1, fake_stream}}, u) == 1;
+        };
+        std::fill(u.begin(), u.end(), 1.0f);
+        count(held[0]) = 0.5f;   // (in RAM alone, and used least)
+        count(held[1]) = 3.0f;
+        count(held[2]) = 9.0f;
+        async_ram.set_gpu_check([&](ExpertKey k) { return is_same(k, held[1]) || is_same(k, held[2]); });
+        int before = waits;
+        check(leave(gone[0]) && !holds(held[2]) && holds(held[1]) && holds(held[0]) && waits == before,
+              "the copy of the GPUs' most used expert goes first, without a wait while no copy reads it");
+        // While a copy into a GPU may still read a page, the page is no spare one, and its reuse waits.
+        check(async_ram.use_blobs(&held[1], &b1, 1, [](const uint8_t* const*) { return true; }, true) &&
+                  leave(gone[1]) && holds(held[1]) && !holds(held[0]) && waits == before,
+              "an expert that is being copied to a GPU keeps its copy, and the least used one goes");
+        std::fill(u.begin(), u.end(), 7.0f);
+        count(held[1]) = 0.5f;
+        before = waits;
+        check(leave(gone[2]) && !holds(held[1]) && waits == before + 1,
+              "reusing a page that is being read waits first");
+        // A copy made ahead takes only a spare one's place, after those that really leave.
+        async_ram.clear_pending_moves();
+        for (const int32_t l : {0, 2})
+            for (int32_t e = 0; e < kExperts; ++e)
+                if (!async_ram.holds(l, e))
+                    gone.push_back({l, e});
+        const ExpertKey spare = gone[0], ahead = gone[gone.size() - 1], leaves = gone[gone.size() - 2];
+        std::fill(u.begin(), u.end(), 1.0f);
+        count(ahead) = 9.0f;
+        count(leaves) = 2.0f;
+        async_ram.set_gpu_check([&](ExpertKey k) { return is_same(k, spare); });
+        const std::vector<RamExperts::Leaving> both{{ahead, gpu7.data(), -1, fake_stream, true},
+                                                    {leaves, gpu7.data(), -1, fake_stream}};
+        check(async_ram.keep_copies(both, u) == 1 && holds(leaves) && !holds(ahead) && !holds(spare),
+              "an expert that leaves goes before one that is copied ahead, which takes no place but a spare copy's");
+        async_ram.set_gpu_check(nullptr);
+        async_ram.clear_pending_moves();
     }
     {
         // a start in memory that runs out after 2 of the 4 chunks asked for (another program holds the rest)

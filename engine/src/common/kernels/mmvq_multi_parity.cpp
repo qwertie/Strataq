@@ -30,6 +30,7 @@
 // blocks of 256) each thread holds at most one block in both layouts and they coincide; its case uses n_in = 4096.
 #include "strata/common/kernels/iq_kernels.hpp"
 #include "strata/common/kernels/native_mmvq.hpp"
+#include "strata/common/kernels/window_limits.hpp"
 
 #include <cuda_runtime.h>
 
@@ -52,12 +53,18 @@ struct Case {
     int block_elems;   // elements per weight block
     int block_bytes;
     int scale_at[2];   // byte offsets of the block's fp16 scales in native_mmvq.cu's block structs; -1 = none
+    bool has_control = true;   // false: a row so short that both layouts group it alike gives no negative control
 };
 
 // the types a head or a projection can have in this model
 const Case CASES[] = {
     {"Q4_0", 2, 2048, 512, 32, 18, {0, -1}},          // Q40Block: half d
     {"Q8_0", 8, 2048, 512, 32, 34, {0, -1}},          // Q80Block: half d
+    // native_q8_0_mma.cu: more tiles of 16 rows than blocks, a last tile of 7 rows, rows of 16, 96 and 128 blocks
+    {"Q8_0 tall", 8, 2048, 8199, 32, 34, {0, -1}},
+    {"Q8_0 short", 8, 512, 2048, 32, 34, {0, -1}, false},
+    {"Q8_0 3072", 8, 3072, 1536, 32, 34, {0, -1}},
+    {"Q8_0 4096", 8, 4096, 2048, 32, 34, {0, -1}},
     {"Q4_K", 12, 2048, 512, 256, 144, {0, 2}},        // Q4KBlock: half2 dm
     {"Q5_K", 13, 2048, 512, 256, 176, {0, 2}},        // Q5KBlock: half2 dm
     {"Q6_K", 14, 2048, 512, 256, 210, {208, -1}},     // Q6KBlock: half d after ql, qh, scales
@@ -72,7 +79,7 @@ uint16_t sane_half(std::mt19937& rng) {
 }
 
 // T = 4 is the last width where the two layouts coincide, T = 5 the first where they differ
-const int WIDTHS[] = {1, 2, 3, 4, 5, 6, 8};
+const int WIDTHS[] = {1, 2, 3, 4, 5, 6, 8, 11, 16};
 constexpr int COINCIDE_MAX_T = 4;
 
 bool ck(cudaError_t e, const char* what) {
@@ -89,7 +96,7 @@ long long compare(const Case& c, int T, cudaStream_t s, long long& nonfinite, lo
 
     const std::size_t wbytes = strata::kernels::native_mmvq_weight_bytes(c.type, c.n_in, c.n_out);
     const std::size_t qcol = strata::kernels::native_q8_1_bytes(c.n_in, 1);   // Q8_1 bytes of ONE column
-    const std::size_t qall = strata::kernels::native_q8_1_bytes(c.n_in, T);
+    const std::size_t qall = T <= strata::kernels::kWindowMaxT ? strata::kernels::native_q8_1_bytes(c.n_in, T) : T * qcol;
     if (qall != qcol * (std::size_t) T) {
         std::printf("%-12s T=%d: the Q8_1 bytes of T columns (%zu) are not T times those of one (%zu): the test "
                     "assumes contiguous columns and they are not\n", c.name, T, qall, qcol);
@@ -121,11 +128,16 @@ long long compare(const Case& c, int T, cudaStream_t s, long long& nonfinite, lo
     float* dmulti = nullptr;
     float* dsingle = nullptr;
     const std::size_t ybytes = (std::size_t) T * c.n_out * 4;
-    if (!ck(cudaMalloc(&dw, wbytes), "malloc w") || !ck(cudaMalloc(&xq, qall), "malloc xq") ||
+    // The single columns read a copy 4 bytes off a multiple of 16, which the tensor-core kernel does not take: they run
+    // the plain kernel even under STRATA_Q8_MMA=1.
+    const std::size_t single_at = (wbytes + 15) / 16 * 16 + 4;
+    if (!ck(cudaMalloc(&dw, single_at + wbytes), "malloc w") || !ck(cudaMalloc(&xq, qall), "malloc xq") ||
         !ck(cudaMalloc(&dx, x.size() * 4), "malloc x") || !ck(cudaMalloc(&dmulti, ybytes), "malloc multi") ||
         !ck(cudaMalloc(&dsingle, ybytes), "malloc single"))
         return -1;
+    const auto* const dw_single = static_cast<uint8_t*>(dw) + single_at;
     if (!ck(cudaMemcpy(dw, w.data(), wbytes, cudaMemcpyHostToDevice), "copy w") ||
+        !ck(cudaMemcpy((void*) dw_single, w.data(), wbytes, cudaMemcpyHostToDevice), "copy w for the single columns") ||
         !ck(cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "copy x"))
         return -1;
 
@@ -136,7 +148,7 @@ long long compare(const Case& c, int T, cudaStream_t s, long long& nonfinite, lo
     try {
         strata::kernels::native_mmvq(c.type, dw, xq, dmulti, c.n_in, c.n_out, T, s);
         for (int j = 0; j < T; ++j)
-            strata::kernels::native_mmvq(c.type, dw, (const uint8_t*) xq + (std::size_t) j * qcol,
+            strata::kernels::native_mmvq(c.type, dw_single, (const uint8_t*) xq + (std::size_t) j * qcol,
                                          dsingle + (std::size_t) j * c.n_out, c.n_in, c.n_out, 1, s);
     } catch (const std::exception& e) {
         std::printf("%-12s T=%d: %s\n", c.name, T, e.what());
@@ -165,6 +177,48 @@ long long compare(const Case& c, int T, cudaStream_t s, long long& nonfinite, lo
     }
     cudaFree(dw); cudaFree(xq); cudaFree(dx); cudaFree(dmulti); cudaFree(dsingle);
     ran = true;
+    return diff;
+}
+
+// native_mmvq_pair against two native_mmvq calls: the number of outputs that differ, or -1.
+long long compare_pair(int n_in, int n_out, int T, cudaStream_t s) {
+    namespace k = strata::kernels;
+    const std::size_t wb = k::native_mmvq_weight_bytes(8, n_in, n_out), yb = (std::size_t) T * n_out * 4;
+    std::mt19937 rng(99u + (unsigned) T);
+    std::vector<uint8_t> w(2 * wb);
+    for (std::size_t i = 0; i < w.size(); ++i) w[i] = (uint8_t) (rng() & 0xff);
+    for (std::size_t i = 0; i < w.size(); i += 34) {
+        const uint16_t h = sane_half(rng);
+        std::memcpy(&w[i], &h, 2);
+    }
+    std::vector<float> x((std::size_t) T * n_in);
+    std::normal_distribution<float> nd(0.f, 1.f);
+    for (auto& v : x) v = nd(rng);
+    uint8_t *dw = nullptr, *dy = nullptr;
+    void* xq = nullptr;
+    float* dx = nullptr;
+    // the second matrix starts at a multiple of 16 bytes as the first does
+    const std::size_t w2_at = (wb + 15) / 16 * 16;
+    if (!ck(cudaMalloc(&dw, w2_at + wb), "malloc w") || !ck(cudaMalloc(&dy, 4 * yb), "malloc y") ||
+        !ck(cudaMalloc(&xq, k::native_q8_1_bytes(n_in, T)), "malloc xq") || !ck(cudaMalloc(&dx, x.size() * 4), "malloc x") ||
+        !ck(cudaMemcpy(dw, w.data(), wb, cudaMemcpyHostToDevice), "copy w1") ||
+        !ck(cudaMemcpy(dw + w2_at, w.data() + wb, wb, cudaMemcpyHostToDevice), "copy w2") ||
+        !ck(cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "copy x"))
+        return -1;
+    k::quantize_q8_1_rows(dx, T, n_in, xq, s);
+    auto y = [&](int i) { return reinterpret_cast<float*>(dy + (std::size_t) i * yb); };
+    long long diff = -1;
+    if (k::native_mmvq_pair(8, dw, dw + w2_at, xq, y(0), y(1), n_in, n_out, T, s)) {
+        k::native_mmvq(8, dw, xq, y(2), n_in, n_out, T, s);
+        k::native_mmvq(8, dw + w2_at, xq, y(3), n_in, n_out, T, s);
+        std::vector<uint32_t> out(yb);   // 4 yb bytes
+        if (ck(cudaStreamSynchronize(s), "pair") && ck(cudaMemcpy(out.data(), dy, 4 * yb, cudaMemcpyDeviceToHost), "read")) {
+            diff = 0;
+            for (std::size_t i = 0; i < yb / 2; ++i)
+                diff += out[i] != out[i + yb / 2];
+        }
+    }
+    cudaFree(dw); cudaFree(dy); cudaFree(xq); cudaFree(dx);
     return diff;
 }
 
@@ -203,7 +257,7 @@ int sweep(bool exact, cudaStream_t s, Totals& t) {
             std::printf("%-12s %3d %10lld %10lld %14lld %10lld  %s\n", c.name, T, n, diff, dfin, nf, verdict);
             if (exact && diff != 0) ++bad;
         }
-        if (!exact && case_wide == 0) ++t.powerless_cases;
+        if (!exact && c.has_control && case_wide == 0) ++t.powerless_cases;
     }
     return bad;
 }
@@ -215,7 +269,12 @@ int main() {
     if (!ck(cudaStreamCreate(&s), "stream create")) return 1;
 
     Totals on, off;
-    const int bad = sweep(true, s, on);
+    int bad = sweep(true, s, on);
+    for (int T : {1, 2, 4, 5, 8}) {
+        const long long diff = compare_pair(2048, 519, T, s);
+        std::printf("Q8_0 pair    %3d %10d %10lld  %s\n", T, 2 * T * 519, diff, diff == 0 ? "ok" : "FAIL");
+        bad += diff != 0;
+    }
     const int bad_off = sweep(false, s, off);
     strata::kernels::native_mmvq_set_multi_exact(true);   // back to the default
 
@@ -256,8 +315,8 @@ int main() {
         return 1;
     }
     std::printf("\nmmvq_multi_parity: ok. With multi_exact on every column is bitwise equal to a single-column "
-                "call; with it off the control finds differences at T > %d in every case, so the comparison has "
-                "power.\n",
+                "call; with it off the control finds differences at T > %d in every case that has a control, so the "
+                "comparison has power.\n",
                 COINCIDE_MAX_T);
     return 0;
 }

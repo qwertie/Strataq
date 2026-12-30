@@ -64,6 +64,8 @@ public:
     uint32_t row_bytes() const;
     void close();
     bool is_open() const;
+    /// Tells whether a thread of its own reads (`open`'s io_thread), so that `issue` and `collect` may run on several.
+    bool is_threaded() const;
 
     /// Start fetching `n` rows; row i's raw bytes land at `out_raw + row_bytes * i`. `out_raw` must stay valid
     /// until `collect` returns. Out-of-range rows produce zero bytes (the mmap path's behaviour).

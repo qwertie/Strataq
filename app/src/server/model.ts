@@ -8,7 +8,7 @@ import { type ToolActivity } from '../base/mcp-types.ts';
 import { getFamily, setArg, type ModelFamily, type ModelConfigEntry } from '../base/model-configs.ts';
 import { type ChatMessage, type ContentPart, type Conversation } from '../chat/messages.ts';
 import { getToolSyntax, OutputParser, type OutputEvent, type ToolSyntax } from '../chat/output-parser.ts';
-import { readPicture } from '../chat/pictures.ts';
+import { encodePrompt, PICTURE_PLACEHOLDERS, readPicture } from '../chat/pictures.ts';
 import { findTurnOpeners, getRestorePointKeys, type TurnOpeners } from '../chat/restore-points.ts';
 import { ChatTemplate } from '../chat/template.ts';
 import { Detokenizer, Tokenizer } from '../chat/tokenizer.ts';
@@ -101,15 +101,17 @@ export class LoadedModel {
         return this.entry.config.model_name ?? this.entry.name;
     }
 
-    /** Renders a conversation into the prompt text the model reads. */
-    renderPrompt(conversation: Conversation): string {
-        return this.template.render(conversation.messages, conversation.tools, true, conversation.kwargs);
+    /** Renders a conversation into the prompt the model reads, and gets its tokens. */
+    makePrompt(conversation: Conversation): { text: string; tokens: number[] } {
+        return encodePrompt(conversation, PICTURE_PLACEHOLDERS[this.family],
+            c => this.template.render(c.messages, c.tools, true, c.kwargs),
+            (text, parseSpecial) => this.tokenizer.encode(text, parseSpecial));
     }
 
     /** Counts the prompt tokens of a conversation without generating. Each picture counts as one token here, not
      *  as the run of tokens it takes when chat reads it. */
     countTokens(conversation: Conversation): number {
-        return this.tokenizer.encode(this.renderPrompt(conversation), true).length;
+        return this.makePrompt(conversation).tokens.length;
     }
 
     /** Generates the model's answer to a conversation, yielding it as parsed events. Throws a `RangeError`
@@ -118,8 +120,7 @@ export class LoadedModel {
         if (options.maxTokens != null && (!Number.isInteger(options.maxTokens) || options.maxTokens < 1))
             throw new RangeError('The output token limit must be a positive whole number.');
         const { messages, pictures } = await this.readPictures(conversation.messages, options.signal);
-        const text = this.renderPrompt({ ...conversation, messages });
-        const tokens = this.tokenizer.encode(text, true);
+        const { text, tokens } = this.makePrompt({ ...conversation, messages });
         const request = pictures.length ? await this.pictures!.build(tokens, pictures) : undefined;
         try {
             yield* this.generate(text, request?.ids ?? tokens, conversation.tools, options, request);

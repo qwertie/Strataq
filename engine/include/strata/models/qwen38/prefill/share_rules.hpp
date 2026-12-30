@@ -29,6 +29,17 @@ constexpr int64_t default_share_limit(bool raise = true) { return raise ? kShare
 constexpr int64_t kShareLimitGfx12Fused = 1536;
 constexpr int64_t gfx12_share_limit(bool fused_iq2s) { return fused_iq2s ? kShareLimitGfx12Fused : kShareLimitNew; }
 
+/// Gets the limit for a CUDA card that runs all layers of a model with `experts` experts a layer, whose link from RAM
+/// moves `link_gbps` GB/s; 0: the default.  With 256 experts a layer (Qwen4-35B-A3B), a chunk of 1,024 tokens uses most
+/// of them, so few copies that begin before the routing is known are for nothing, and a fast link moves them while the
+/// rest of the layer runs.  RTX 3080, 24 GB/s, Q6_K: 1,671 to 2,080 tokens in 0.83-0.88 s against 0.97-1.03 with the
+/// share.  (Qwen3.8's 512 experts on the same card, and cards on slow links, gained from the share.)
+constexpr int64_t few_experts_share_limit(int64_t experts, double link_gbps) {
+    return experts <= 256 && link_gbps >= 20.0 ? kShareLimitOld : 0;
+}
+static_assert(few_experts_share_limit(256, 24.0) == 1024 && few_experts_share_limit(512, 24.0) == 0 &&
+              few_experts_share_limit(256, 2.8) == 0);
+
 /// Most token rows the CPU share takes in one layer (x 2560 floats: 160 MiB pinned); the prompt path and
 /// Model::is_cpu_share_default_ok's RAM estimate use it.
 constexpr int64_t kShareRowsMax = 16384;

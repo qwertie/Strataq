@@ -150,7 +150,8 @@ void print_usage() {
                  "  --mtp-draft-vocab FILE  opt-in: the draft head's token subset (default <mtp>/draft_vocab.bin)\n"
                  "  --no-fused-gr        A/B: the six-kernel hyper-connection read and a separate write (native)\n"
                  "  --prefill-chunk CHUNK (also --prefill) the largest prompt chunk; each prompt reads in the largest\n"
-                 "                       chunk up to it whose buffers the page pools can lend then (auto or 0: 8192)\n"
+                 "                       chunk up to it whose buffers the page pools can lend then (auto or 0: 8192,\n"
+                 "                       or 16384 for Qwen4-35B-A3B on one RTX 30 card with 16 GB or more)\n"
                  "  --prefill-pipe R     a layer split: prompt chunks sized so the stages read at once - R is this\n"
                  "                       PC's b/a in tokens (setup's --calibrate measures it); 1 (default) only evens\n"
                  "                       out the buffers' chunk count (STRATA_PREFILL_EQUAL's rule); 0 off. Or set\n"
@@ -596,10 +597,9 @@ const char* get_visible_devices_var() {
 //   decode 2 to 3.6% and two expert slots, four normal ones did not even fix the starts.
 //   STRATA_HIP_QUEUE_PRIME unset: gfx1200 / gfx1201 on Linux only, "nn" (not when GPU_MAX_HW_QUEUES is 1 or 2, #3480); "0": off; any other string is a spec
 //   ('n' = a stream at the default priority, 'h' = at the highest) for experiments on other cards.
-void prime_gpu_queues() {
+void prime_gpu_queues(int dev) {
     const char* env = strata::settings().text("hip-queue-prime");
     if (env != nullptr && std::strcmp(env, "0") == 0) return;
-    const int dev = std::max(0, strata::settings().int_or("primary-device", 0));
     int n_dev = 0;
     if (cudaGetDeviceCount(&n_dev) != cudaSuccess || dev >= n_dev) { (void) cudaGetLastError(); return; }
     const char* spec = env;
@@ -648,8 +648,12 @@ void prime_gpu_queues() {
     std::fprintf(stderr, "strata generate: opened %zu GPU queues in a fixed order (STRATA_HIP_QUEUE_PRIME=0 turns it off)\n", ss.size());
 }
 #else
-void prime_gpu_queues() {}
+void prime_gpu_queues(int) {}
 #endif
+
+int get_main_device(const Options& o) {
+    return o.main_device >= 0 ? o.main_device : std::max(0, strata::settings().int_or("primary-device", 0));
+}
 
 namespace {
 

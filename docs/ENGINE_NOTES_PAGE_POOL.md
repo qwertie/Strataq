@@ -54,14 +54,39 @@ stages occupied together. Record identity failures apart from speeds.
 
 ### Drafting
 
-Both engines can use greedy prompt lookup with `--suffix-draft 3` (`0`, the default, turns it off). They share the
-`WindowPlanner` of the original Qwen engine, with its measured row costs, lookup acceptance rates and
-`--lookup-chain K` / `--lookup-chain-min M` extension after model drafts. `--mtp-max-t M` caps the model drafter's
-window; `--lookahead` and `--rows` bound all guesses and the step's total work. `spec-cost` also selects the
-planner's probability-based MTP stopping rule. Solo steps teach the planner their full draft, verification and commit
-time; joint steps keep acceptance tallies but do not teach solo row costs. The step applies the configured individual
-and cumulative confidence floors (request keys `dspark_conf`, `dspark_cum` / `spec_cum`, `spec`) before the cost
-choice; a negative floor uses the engine's default.
+A step checks a window of rows: the conversation's next token and guesses of the tokens after it. The guesses come from
+the model's drafter or from a **lookup** in the conversation's own text, which takes no GPU time:
+
+- What followed an earlier repeat of the last tokens (`--suffix-draft N`: of at least N; `SuffixDrafter`).
+- How a repeating layout goes on (`propose_series`): after `{"id": 7}, {"id": 8}, {"id": 9},` it guesses
+  `{"id": 10}`. The method is Basalt-Ampere's. It needs three blocks of the same length, of at most 256 tokens.
+
+Lookups are on by default (`--suffix-draft 3`) in `strata-qwen4` and `strata-nemochonk` when a drafter is there, and
+off (`0`) otherwise, as they forgo early launch, which must know the next step's rows. A conversation that decodes alone
+may check a lookup in up to `--lookup-rows` rows (default and maximum: 16; on CUDA a build with `STRATA_WINDOW_MAX_T=8`
+stays at 8); among others it has its share of `--rows`.
+
+The `WindowPlanner` chooses each window by the time it measured (`DraftPolicy` explains the rule):
+
+- A guess of the drafter joins if the chance that it and all before it are kept, times the time a token takes, is more
+  than the time of one more row. If a token takes 6 ms and a row 3 ms, that is a chance above 1/2. The chances come from
+  the share of kept guesses with about the same drafter probability. `--spec-cost 0` turns this off, and it is off in
+  `strata-ds41`. `--lookahead` (default 7), `--rows`, `--mtp-max-t` and the confidence limits (`--draft-confidence-pct`,
+  `--draft-cumulative-pct`; request keys `dspark_conf`, `dspark_cum` / `spec_cum`, `spec`) still cap it.
+- A lookup is checked instead of asking the drafter when it should write more tokens per millisecond.
+- The drafter makes at least one guess in every step without a lookup, also where none pays.
+
+Steps of one conversation teach the costs; steps of several only teach the shares of kept guesses. A new conversation
+starts with the costs that the last one learned.
+
+Sampled requests look up too under the draft rules `exact` and `speculative`, and it does not change what their answers
+are drawn from. (The other rules keep a guess that is merely likely enough. A lookup guesses that the text repeats
+itself, so with them it would make answers repeat themselves more.) A lookup's guess is fixed before
+anything is drawn, so a row keeps it as often as it would draw that token (`step_test` and `row_sampler_test` check the
+distributions). For the same reason the planner chooses a lookup before the drafter runs, and learns from a step only
+once no later step draws for its positions again. In `strata-ds41`, only greedy requests look up.
+
+`--lookup-chain K` / `--lookup-chain-min M` append lookup guesses to the drafter's in greedy requests.
 
 `--lookahead 0` turns all drafting off; `--drafter off` only the model drafter. `--drafter auto`, the default, loads
 the model drafter while a row of each step is free for its guesses and the GPUs' memory settings exceed 20% of the

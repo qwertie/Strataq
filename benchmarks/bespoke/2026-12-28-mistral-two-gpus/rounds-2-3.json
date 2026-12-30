@@ -1,0 +1,1348 @@
+{
+ "tests": [
+  "seasons",
+  "pac-man",
+  "sprites",
+  "parser",
+  "list-3000",
+  "prose"
+ ],
+ "starts": [
+  {
+   "arm": "mistral/new-split",
+   "round": 0,
+   "date": "2026-12-28T20:35:54.416Z",
+   "answers": {
+    "seasons": {
+     "promptTokens": 61,
+     "reusedTokens": 0,
+     "answerTokens": 512,
+     "firstTokenMs": 613.9172479999979,
+     "lastTokenMs": 7662.731404999999,
+     "promptSpeed": 99.36192572976906,
+     "answerSpeed": 72.49446341162772,
+     "finish": "length",
+     "start": "I'll respond with a detailed explanation of at least 600 words on Earth's seasons, axial tilt, solstices, equinoxes, and",
+     "hash": "52cbf759ee9b",
+     "timings": {
+      "prompt_n": 61,
+      "prompt_ms": 549.319669,
+      "prompt_per_second": 111.04645153348768,
+      "predicted_n": 512,
+      "predicted_ms": 7111.325634,
+      "predicted_per_second": 71.9978280212727
+     }
+    },
+    "pac-man": {
+     "promptTokens": 44,
+     "reusedTokens": 0,
+     "answerTokens": 512,
+     "firstTokenMs": 661.2402440000005,
+     "lastTokenMs": 8361.575217999998,
+     "promptSpeed": 66.54162446894259,
+     "answerSpeed": 66.360749464196,
+     "finish": "length",
+     "start": "I'll respond to user request: \"[Round 1, pac-man] Write a traditional Pac-Man clone in plain HTML with embedded JS (cont",
+     "hash": "60c639b42463",
+     "timings": {
+      "prompt_n": 44,
+      "prompt_ms": 594.680717,
+      "prompt_per_second": 73.98928322742303,
+      "predicted_n": 512,
+      "predicted_ms": 7764.245028,
+      "predicted_per_second": 65.94330783657489
+     }
+    },
+    "sprites": {
+     "promptTokens": 33,
+     "reusedTokens": 0,
+     "answerTokens": 512,
+     "firstTokenMs": 673.9238309999928,
+     "lastTokenMs": 8185.086620999995,
+     "promptSpeed": 48.96695810716976,
+     "answerSpeed": 68.03207629587267,
+     "finish": "length",
+     "start": "I'll respond to user: \"[Round 1, sprites] Propose sprites written in SVG for a Pac-Man clone\". Should infer wants propos",
+     "hash": "166f3f277faa",
+     "timings": {
+      "prompt_n": 33,
+      "prompt_ms": 611.871392,
+      "prompt_per_second": 53.932902291990146,
+      "predicted_n": 512,
+      "predicted_ms": 7571.813297,
+      "predicted_per_second": 67.61920558749878
+     }
+    },
+    "parser": {
+     "promptTokens": 63,
+     "reusedTokens": 0,
+     "answerTokens": 512,
+     "firstTokenMs": 601.5803820000001,
+     "lastTokenMs": 7997.171797000003,
+     "promptSpeed": 104.72415970506165,
+     "answerSpeed": 69.09521785689398,
+     "finish": "length",
+     "start": "I need to respond to the user request. Should infer wants code modern C++ console app recursive descent parser evaluator",
+     "hash": "c3d9c5651852",
+     "timings": {
+      "prompt_n": 63,
+      "prompt_ms": 530.527387,
+      "prompt_per_second": 118.74976022679863,
+      "predicted_n": 512,
+      "predicted_ms": 7464.30499,
+      "predicted_per_second": 68.59312430104762
+     }
+    },
+    "list-3000": {
+     "promptTokens": 4259,
+     "reusedTokens": 0,
+     "answerTokens": 16,
+     "firstTokenMs": 3466.946338000009,
+     "lastTokenMs": 3914.2636639999982,
+     "promptSpeed": 1228.4585871198994,
+     "answerSpeed": 33.53324167908568,
+     "finish": "length",
+     "start": "I'll respond to user: huge list words, summarize kinds in five sentences",
+     "hash": "634d7c92d5fe",
+     "timings": {
+      "prompt_n": 4259,
+      "prompt_ms": 3387.474806,
+      "prompt_per_second": 1257.2787235070582,
+      "predicted_n": 16,
+      "predicted_ms": 522.895559,
+      "predicted_per_second": 30.59884469204298
+     }
+    },
+    "prose": {
+     "promptTokens": 10456,
+     "reusedTokens": 0,
+     "answerTokens": 16,
+     "firstTokenMs": 10571.119646000006,
+     "lastTokenMs": 10813.792675000004,
+     "promptSpeed": 989.109985521395,
+     "answerSpeed": 61.811566212412245,
+     "finish": "length",
+     "start": "I'll produce a summary of the provided long text in five sentences. Should",
+     "hash": "3b80976f4eb8",
+     "timings": {
+      "prompt_n": 10456,
+      "prompt_ms": 10498.739291,
+      "prompt_per_second": 995.929102550757,
+      "predicted_n": 16,
+      "predicted_ms": 292.735856,
+      "predicted_per_second": 54.656782461250664
+     }
+    }
+   },
+   "engineSha256": "ea3f8bdd36db9a653cfe896b5a48f4bb60269fb83ffe3b2c3e0ee8733067915e",
+   "config": {
+    "args": [
+     "--max-context",
+     "32768",
+     "--concurrent",
+     "1",
+     "--drafter",
+     "auto",
+     "--save-on-shutdown",
+     "off",
+     "--expert-skip-hack",
+     "0",
+     "--expert-drop-pct-hack",
+     "0",
+     "--disk-skip-hack",
+     "0",
+     "--route-prior-pct",
+     "0",
+     "--draft-rule",
+     "speculative",
+     "--ram-mib",
+     "30720",
+     "--vram-reserve-mib",
+     "1024",
+     "--ssd-pause-mib",
+     "0",
+     "--remote-experts",
+     "off"
+    ],
+    "gpu": [
+     0,
+     1
+    ]
+   },
+   "loadSeconds": 25.735998927,
+   "gpuUsedMiB": [
+    8763,
+    19080
+   ],
+   "ramFreeGiB": 9.155281066894531
+  },
+  {
+   "arm": "mistral/new-lent",
+   "round": 0,
+   "date": "2026-12-28T20:37:45.265Z",
+   "answers": {
+    "seasons": {
+     "promptTokens": 61,
+     "reusedTokens": 0,
+     "answerTokens": 512,
+     "firstTokenMs": 459.8978070000012,
+     "lastTokenMs": 5976.461841000011,
+     "promptSpeed": 132.63816237332014,
+     "answerSpeed": 92.63012209240661,
+     "finish": "length",
+     "start": "I'll respond with a detailed explanation of at least 600 words on Earth's seasons, axial tilt, solstices, equinoxes, and",
+     "hash": "ca3eb4563692",
+     "timings": {
+      "prompt_n": 61,
+      "prompt_ms": 407.677449,
+      "prompt_per_second": 149.62809483239283,
+      "predicted_n": 512,
+      "predicted_ms": 5566.59227,
+      "predicted_per_second": 91.97727715020882
+     }
+    },
+    "pac-man": {
+     "promptTokens": 44,
+     "reusedTokens": 0,
+     "answerTokens": 512,
+     "firstTokenMs": 534.4690969999938,
+     "lastTokenMs": 6298.129497999995,
+     "promptSpeed": 82.32468490128723,
+     "answerSpeed": 88.65893623977931,
+     "finish": "length",
+     "start": "I'll respond to user request: \"[Round 1, pac-man] Write a traditional Pac-Man clone in plain HTML with embedded JS (cont",
+     "hash": "84e12127df2d",
+     "timings": {
+      "prompt_n": 44,
+      "prompt_ms": 474.41834,
+      "prompt_per_second": 92.745149776461,
+      "predicted_n": 512,
+      "predicted_ms": 5822.724808,
+      "predicted_per_second": 87.9313408898441
+     }
+    },
+    "sprites": {
+     "promptTokens": 33,
+     "reusedTokens": 0,
+     "answerTokens": 512,
+     "firstTokenMs": 563.919510000007,
+     "lastTokenMs": 7345.402163999999,
+     "promptSpeed": 58.518989704753416,
+     "answerSpeed": 75.3522534926181,
+     "finish": "length",
+     "start": "I'll respond to user: \"[Round 1, sprites] Propose sprites written in SVG for a Pac-Man clone\". Should infer wants SVG sp",
+     "hash": "7cbd61b96b45",
+     "timings": {
+      "prompt_n": 33,
+      "prompt_ms": 505.450275,
+      "prompt_per_second": 65.28832138829087,
+      "predicted_n": 512,
+      "predicted_ms": 6838.156394,
+      "predicted_per_second": 74.87398218169504
+     }
+    },
+    "parser": {
+     "promptTokens": 63,
+     "reusedTokens": 0,
+     "answerTokens": 512,
+     "firstTokenMs": 454.3363390000013,
+     "lastTokenMs": 6295.611006000021,
+     "promptSpeed": 138.6637928602929,
+     "answerSpeed": 87.48090598904177,
+     "finish": "length",
+     "start": "I need to respond to the user request. Should infer wants code modern C++ console app recursive descent parser evaluator",
+     "hash": "e4219bdb4c2b",
+     "timings": {
+      "prompt_n": 63,
+      "prompt_ms": 392.01751,
+      "prompt_per_second": 160.70710719018646,
+      "predicted_n": 512,
+      "predicted_ms": 5901.693295,
+      "predicted_per_second": 86.7547624736402
+     }
+    },
+    "list-3000": {
+     "promptTokens": 4259,
+     "reusedTokens": 0,
+     "answerTokens": 16,
+     "firstTokenMs": 2700.7344150000135,
+     "lastTokenMs": 3027.3005859999976,
+     "promptSpeed": 1576.9784605051507,
+     "answerSpeed": 45.93249801125523,
+     "finish": "length",
+     "start": "I'll respond to user: huge list words, summarize kinds in five sentences",
+     "hash": "634d7c92d5fe",
+     "timings": {
+      "prompt_n": 4259,
+      "prompt_ms": 2574.360326,
+      "prompt_per_second": 1654.3915616574025,
+      "predicted_n": 16,
+      "predicted_ms": 449.574286,
+      "predicted_per_second": 35.5892240687449
+     }
+    },
+    "prose": {
+     "promptTokens": 10456,
+     "reusedTokens": 0,
+     "answerTokens": 16,
+     "firstTokenMs": 8617.108724999998,
+     "lastTokenMs": 8806.164323999983,
+     "promptSpeed": 1213.4000316910242,
+     "answerSpeed": 79.34173904048833,
+     "finish": "length",
+     "start": "I'll produce a summary of the provided long text in five sentences. Should",
+     "hash": "3b80976f4eb8",
+     "timings": {
+      "prompt_n": 10456,
+      "prompt_ms": 8507.418502,
+      "prompt_per_second": 1229.0449796894216,
+      "predicted_n": 16,
+      "predicted_ms": 281.307724,
+      "predicted_per_second": 56.87721535865115
+     }
+    }
+   },
+   "engineSha256": "ea3f8bdd36db9a653cfe896b5a48f4bb60269fb83ffe3b2c3e0ee8733067915e",
+   "config": {
+    "args": [
+     "--max-context",
+     "32768",
+     "--concurrent",
+     "1",
+     "--drafter",
+     "auto",
+     "--save-on-shutdown",
+     "off",
+     "--expert-skip-hack",
+     "0",
+     "--expert-drop-pct-hack",
+     "0",
+     "--disk-skip-hack",
+     "0",
+     "--route-prior-pct",
+     "0",
+     "--draft-rule",
+     "speculative",
+     "--ram-mib",
+     "30720",
+     "--vram-reserve-mib",
+     "1024",
+     "--ssd-pause-mib",
+     "0"
+    ],
+    "gpu": [
+     0,
+     1
+    ]
+   },
+   "loadSeconds": 24.791313921000008,
+   "gpuUsedMiB": [
+    10788,
+    19005
+   ],
+   "ramFreeGiB": 8.665260314941406
+  },
+  {
+   "arm": "mistral/old-split",
+   "round": 0,
+   "date": "2026-12-28T20:39:26.589Z",
+   "answers": {
+    "seasons": {
+     "promptTokens": 61,
+     "reusedTokens": 0,
+     "answerTokens": 512,
+     "firstTokenMs": 594.5691259999876,
+     "lastTokenMs": 7588.889085999981,
+     "promptSpeed": 102.5953036115119,
+     "answerSpeed": 73.05928280695933,
+     "finish": "length",
+     "start": "I'll respond with a detailed explanation of at least 600 words on Earth's seasons, axial tilt, solstices, equinoxes, and",
+     "hash": "1ffdb4316010",
+     "timings": {
+      "prompt_n": 61,
+      "prompt_ms": 541.902265,
+      "prompt_per_second": 112.56642376277942,
+      "predicted_n": 512,
+      "predicted_ms": 7044.546943,
+      "predicted_per_second": 72.68033049432118
+     }
+    },
+    "pac-man": {
+     "promptTokens": 44,
+     "reusedTokens": 0,
+     "answerTokens": 512,
+     "firstTokenMs": 690.8325249999762,
+     "lastTokenMs": 8760.31171400001,
+     "promptSpeed": 63.69126873405609,
+     "answerSpeed": 63.32502854664687,
+     "finish": "length",
+     "start": "I'll respond to user request: \"[Round 1, pac-man] Write a traditional Pac-Man clone in plain HTML with embedded JS (cont",
+     "hash": "a756bfd79943",
+     "timings": {
+      "prompt_n": 44,
+      "prompt_ms": 621.913294,
+      "prompt_per_second": 70.74941221629523,
+      "predicted_n": 512,
+      "predicted_ms": 8136.059881,
+      "predicted_per_second": 62.92972366091661
+     }
+    },
+    "sprites": {
+     "promptTokens": 33,
+     "reusedTokens": 0,
+     "answerTokens": 512,
+     "firstTokenMs": 665.9651089999825,
+     "lastTokenMs": 8398.420700000017,
+     "promptSpeed": 49.55214553139731,
+     "answerSpeed": 66.08508694117344,
+     "finish": "length",
+     "start": "I'll respond to user: \"[Round 1, sprites] Propose sprites written in SVG for a Pac-Man clone\". Should infer wants propos",
+     "hash": "ef0194b832bd",
+     "timings": {
+      "prompt_n": 33,
+      "prompt_ms": 605.203965,
+      "prompt_per_second": 54.527071712096266,
+      "predicted_n": 512,
+      "predicted_ms": 7790.960703,
+      "predicted_per_second": 65.717184249543
+     }
+    },
+    "parser": {
+     "promptTokens": 63,
+     "reusedTokens": 0,
+     "answerTokens": 512,
+     "firstTokenMs": 578.9642959999619,
+     "lastTokenMs": 7533.444725999958,
+     "promptSpeed": 108.81500022585874,
+     "answerSpeed": 73.4778111957388,
+     "finish": "length",
+     "start": "I need to respond to the user request. Should infer wants code modern C++ console app recursive descent parser evaluator",
+     "hash": "701a7c3fd5fa",
+     "timings": {
+      "prompt_n": 63,
+      "prompt_ms": 508.29042,
+      "prompt_per_second": 123.94488961645195,
+      "predicted_n": 512,
+      "predicted_ms": 7023.089936,
+      "predicted_per_second": 72.90238408816526
+     }
+    },
+    "list-3000": {
+     "promptTokens": 4259,
+     "reusedTokens": 0,
+     "answerTokens": 16,
+     "firstTokenMs": 3435.6570819999906,
+     "lastTokenMs": 3896.8847979999846,
+     "promptSpeed": 1239.6464194036266,
+     "answerSpeed": 32.52189640745743,
+     "finish": "length",
+     "start": "I'll respond to user: huge list words, summarize kinds in five sentences",
+     "hash": "634d7c92d5fe",
+     "timings": {
+      "prompt_n": 4259,
+      "prompt_ms": 3354.77564,
+      "prompt_per_second": 1269.5334821257973,
+      "predicted_n": 16,
+      "predicted_ms": 537.840744,
+      "predicted_per_second": 29.748582974591454
+     }
+    },
+    "prose": {
+     "promptTokens": 10456,
+     "reusedTokens": 0,
+     "answerTokens": 16,
+     "firstTokenMs": 10599.013777000015,
+     "lastTokenMs": 10845.87942500005,
+     "promptSpeed": 986.5068788465625,
+     "answerSpeed": 60.76179541998426,
+     "finish": "length",
+     "start": "I'll produce a summary of the provided long text in exactly five sentences.",
+     "hash": "f1dcc68195f9",
+     "timings": {
+      "prompt_n": 10456,
+      "prompt_ms": 10529.035434,
+      "prompt_per_second": 993.0634259464873,
+      "predicted_n": 16,
+      "predicted_ms": 296.938687,
+      "predicted_per_second": 53.883177573288044
+     }
+    }
+   },
+   "engineSha256": "21e8f77f00a5ca03ba0dc538312d573533f587338b8c1eba32638efc7cfda423",
+   "config": {
+    "args": [
+     "--max-context",
+     "32768",
+     "--concurrent",
+     "1",
+     "--drafter",
+     "auto",
+     "--save-on-shutdown",
+     "off",
+     "--expert-skip-hack",
+     "0",
+     "--expert-drop-pct-hack",
+     "0",
+     "--disk-skip-hack",
+     "0",
+     "--route-prior-pct",
+     "0",
+     "--draft-rule",
+     "speculative",
+     "--ram-mib",
+     "30720",
+     "--vram-reserve-mib",
+     "1024",
+     "--ssd-pause-mib",
+     "0",
+     "--remote-experts",
+     "off"
+    ],
+    "gpu": [
+     0,
+     1
+    ]
+   },
+   "loadSeconds": 24.730728781000014,
+   "gpuUsedMiB": [
+    8723,
+    19026
+   ],
+   "ramFreeGiB": 9.030288696289062
+  },
+  {
+   "arm": "mistral/old-lent",
+   "round": 0,
+   "date": "2026-12-28T20:41:18.672Z",
+   "answers": {
+    "seasons": {
+     "promptTokens": 61,
+     "reusedTokens": 0,
+     "answerTokens": 512,
+     "firstTokenMs": 455.30862800002797,
+     "lastTokenMs": 6129.846799999999,
+     "promptSpeed": 133.9750583421763,
+     "answerSpeed": 90.05138118929946,
+     "finish": "length",
+     "start": "I'll respond with a detailed explanation of at least 600 words on Earth's seasons, axial tilt, solstices, equinoxes, and",
+     "hash": "ef20d7e949db",
+     "timings": {
+      "prompt_n": 61,
+      "prompt_ms": 402.394209,
+      "prompt_per_second": 151.59263884933293,
+      "predicted_n": 512,
+      "predicted_ms": 5725.084148,
+      "predicted_per_second": 89.43099992318227
+     }
+    },
+    "pac-man": {
+     "promptTokens": 44,
+     "reusedTokens": 0,
+     "answerTokens": 512,
+     "firstTokenMs": 538.4540760000236,
+     "lastTokenMs": 7599.153118000017,
+     "promptSpeed": 81.71541819658928,
+     "answerSpeed": 72.37243748251528,
+     "finish": "length",
+     "start": "I'll respond to user request: \"[Round 1, pac-man] Write a traditional Pac-Man clone in plain HTML with embedded JS (cont",
+     "hash": "77df9229f047",
+     "timings": {
+      "prompt_n": 44,
+      "prompt_ms": 473.360144,
+      "prompt_per_second": 92.95248144085406,
+      "predicted_n": 512,
+      "predicted_ms": 7124.097429,
+      "predicted_per_second": 71.86875321437999
+     }
+    },
+    "sprites": {
+     "promptTokens": 33,
+     "reusedTokens": 0,
+     "answerTokens": 512,
+     "firstTokenMs": 628.6698259999976,
+     "lastTokenMs": 7852.641919000016,
+     "promptSpeed": 52.49178286473086,
+     "answerSpeed": 70.73670737116436,
+     "finish": "length",
+     "start": "I'll respond to user: \"[Round 1, sprites] Propose sprites written in SVG for a Pac-Man clone\". Should infer wants SVG sp",
+     "hash": "6efed2133958",
+     "timings": {
+      "prompt_n": 33,
+      "prompt_ms": 566.607497,
+      "prompt_per_second": 58.24137551077973,
+      "predicted_n": 512,
+      "predicted_ms": 7284.120184,
+      "predicted_per_second": 70.2898891103744
+     }
+    },
+    "parser": {
+     "promptTokens": 63,
+     "reusedTokens": 0,
+     "answerTokens": 512,
+     "firstTokenMs": 479.56250400003046,
+     "lastTokenMs": 6566.71597900003,
+     "promptSpeed": 131.36973694673176,
+     "answerSpeed": 83.94728375071898,
+     "finish": "length",
+     "start": "I'll respond to the user request. Should infer wants code modern C++ console app recursive descent parser evaluator floa",
+     "hash": "faff5501400c",
+     "timings": {
+      "prompt_n": 63,
+      "prompt_ms": 401.393063,
+      "prompt_per_second": 156.95338511617476,
+      "predicted_n": 512,
+      "predicted_ms": 6163.478501,
+      "predicted_per_second": 83.06997419021258
+     }
+    },
+    "list-3000": {
+     "promptTokens": 4259,
+     "reusedTokens": 0,
+     "answerTokens": 16,
+     "firstTokenMs": 2781.947440000018,
+     "lastTokenMs": 3168.616680999985,
+     "promptSpeed": 1530.941936128014,
+     "answerSpeed": 38.7928451748798,
+     "finish": "length",
+     "start": "I'll respond to user: huge list words, summarize kinds in five sentences",
+     "hash": "634d7c92d5fe",
+     "timings": {
+      "prompt_n": 4259,
+      "prompt_ms": 2654.120729,
+      "prompt_per_second": 1604.674555103857,
+      "predicted_n": 16,
+      "predicted_ms": 511.482413,
+      "predicted_per_second": 31.281622971462753
+     }
+    },
+    "prose": {
+     "promptTokens": 10456,
+     "reusedTokens": 0,
+     "answerTokens": 16,
+     "firstTokenMs": 8885.437772999983,
+     "lastTokenMs": 9107.663547999982,
+     "promptSpeed": 1176.7568764898062,
+     "answerSpeed": 67.49892086100306,
+     "finish": "length",
+     "start": "I'll produce a summary of the provided long text in exactly five sentences.",
+     "hash": "f1dcc68195f9",
+     "timings": {
+      "prompt_n": 10456,
+      "prompt_ms": 8777.087777,
+      "prompt_per_second": 1191.283517455473,
+      "predicted_n": 16,
+      "predicted_ms": 313.393539,
+      "predicted_per_second": 51.05401997454709
+     }
+    }
+   },
+   "engineSha256": "21e8f77f00a5ca03ba0dc538312d573533f587338b8c1eba32638efc7cfda423",
+   "config": {
+    "args": [
+     "--max-context",
+     "32768",
+     "--concurrent",
+     "1",
+     "--drafter",
+     "auto",
+     "--save-on-shutdown",
+     "off",
+     "--expert-skip-hack",
+     "0",
+     "--expert-drop-pct-hack",
+     "0",
+     "--disk-skip-hack",
+     "0",
+     "--route-prior-pct",
+     "0",
+     "--draft-rule",
+     "speculative",
+     "--ram-mib",
+     "30720",
+     "--vram-reserve-mib",
+     "1024",
+     "--ssd-pause-mib",
+     "0"
+    ],
+    "gpu": [
+     0,
+     1
+    ]
+   },
+   "loadSeconds": 25.37595446400001,
+   "gpuUsedMiB": [
+    10790,
+    19237
+   ],
+   "ramFreeGiB": 8.407363891601562
+  },
+  {
+   "arm": "mistral/new-lent",
+   "round": 1,
+   "date": "2026-12-28T20:43:02.730Z",
+   "answers": {
+    "seasons": {
+     "promptTokens": 61,
+     "reusedTokens": 0,
+     "answerTokens": 512,
+     "firstTokenMs": 525.2561519999872,
+     "lastTokenMs": 6298.014703999972,
+     "promptSpeed": 116.13381350743606,
+     "answerSpeed": 88.51920540188935,
+     "finish": "length",
+     "start": "I'll respond with a detailed explanation of at least 600 words on Earth's seasons, axial tilt, solstices, equinoxes, and",
+     "hash": "1f7730229136",
+     "timings": {
+      "prompt_n": 61,
+      "prompt_ms": 436.279752,
+      "prompt_per_second": 139.81854468460412,
+      "predicted_n": 512,
+      "predicted_ms": 5859.746094,
+      "predicted_per_second": 87.37579952896846
+     }
+    },
+    "pac-man": {
+     "promptTokens": 44,
+     "reusedTokens": 0,
+     "answerTokens": 512,
+     "firstTokenMs": 544.0134560000151,
+     "lastTokenMs": 6811.945781999966,
+     "promptSpeed": 80.8803523418707,
+     "answerSpeed": 81.52608761909022,
+     "finish": "length",
+     "start": "I'll respond to user: \"[Round 2, pac-man] Write a traditional Pac-Man clone in plain HTML with embedded JS (controls: ar",
+     "hash": "2ce135e5e521",
+     "timings": {
+      "prompt_n": 44,
+      "prompt_ms": 468.813056,
+      "prompt_per_second": 93.85404147106347,
+      "predicted_n": 512,
+      "predicted_ms": 6341.435147,
+      "predicted_per_second": 80.73882143890037
+     }
+    },
+    "sprites": {
+     "promptTokens": 33,
+     "reusedTokens": 0,
+     "answerTokens": 512,
+     "firstTokenMs": 611.3411959999939,
+     "lastTokenMs": 7163.089991999965,
+     "promptSpeed": 53.97967651439006,
+     "answerSpeed": 77.9944433022188,
+     "finish": "length",
+     "start": "I'll respond to user: \"[Round 2, sprites] Propose sprites written in SVG for a Pac-Man clone\". Should infer wants SVG sp",
+     "hash": "60beb8853dfd",
+     "timings": {
+      "prompt_n": 33,
+      "prompt_ms": 547.485716,
+      "prompt_per_second": 60.2755451614376,
+      "predicted_n": 512,
+      "predicted_ms": 6613.797021,
+      "predicted_per_second": 77.41392703379125
+     }
+    },
+    "parser": {
+     "promptTokens": 63,
+     "reusedTokens": 0,
+     "answerTokens": 512,
+     "firstTokenMs": 464.0678079999634,
+     "lastTokenMs": 6145.885813999979,
+     "promptSpeed": 135.7560229646547,
+     "answerSpeed": 89.93600278297941,
+     "finish": "length",
+     "start": "I'll respond to the user request. Should infer wants code modern C++ console app recursive descent parser evaluator floa",
+     "hash": "86af071cd41f",
+     "timings": {
+      "prompt_n": 63,
+      "prompt_ms": 396.859059,
+      "prompt_per_second": 158.74653374108817,
+      "predicted_n": 512,
+      "predicted_ms": 5748.093978,
+      "predicted_per_second": 89.07300436624837
+     }
+    },
+    "list-3000": {
+     "promptTokens": 4259,
+     "reusedTokens": 0,
+     "answerTokens": 16,
+     "firstTokenMs": 2710.2772789999726,
+     "lastTokenMs": 3015.611213999975,
+     "promptSpeed": 1571.4259323206477,
+     "answerSpeed": 49.12654074955633,
+     "finish": "length",
+     "start": "I'll respond to user: huge list words, summarize kinds in five sentences",
+     "hash": "634d7c92d5fe",
+     "timings": {
+      "prompt_n": 4259,
+      "prompt_ms": 2579.980225,
+      "prompt_per_second": 1650.787846639406,
+      "predicted_n": 16,
+      "predicted_ms": 432.5118,
+      "predicted_per_second": 36.9932103586538
+     }
+    },
+    "prose": {
+     "promptTokens": 10456,
+     "reusedTokens": 0,
+     "answerTokens": 16,
+     "firstTokenMs": 8635.407940999954,
+     "lastTokenMs": 8881.776437999972,
+     "promptSpeed": 1210.8287264989624,
+     "answerSpeed": 60.884407635928085,
+     "finish": "length",
+     "start": "I'll produce a summary of the provided long technical doc in exactly five sentences",
+     "hash": "3487656465a1",
+     "timings": {
+      "prompt_n": 10456,
+      "prompt_ms": 8526.666147,
+      "prompt_per_second": 1226.2705985831064,
+      "predicted_n": 16,
+      "predicted_ms": 337.367927,
+      "predicted_per_second": 47.42596648791692
+     }
+    }
+   },
+   "engineSha256": "ea3f8bdd36db9a653cfe896b5a48f4bb60269fb83ffe3b2c3e0ee8733067915e",
+   "config": {
+    "args": [
+     "--max-context",
+     "32768",
+     "--concurrent",
+     "1",
+     "--drafter",
+     "auto",
+     "--save-on-shutdown",
+     "off",
+     "--expert-skip-hack",
+     "0",
+     "--expert-drop-pct-hack",
+     "0",
+     "--disk-skip-hack",
+     "0",
+     "--route-prior-pct",
+     "0",
+     "--draft-rule",
+     "speculative",
+     "--ram-mib",
+     "30720",
+     "--vram-reserve-mib",
+     "1024",
+     "--ssd-pause-mib",
+     "0"
+    ],
+    "gpu": [
+     0,
+     1
+    ]
+   },
+   "loadSeconds": 24.904037778,
+   "gpuUsedMiB": [
+    10788,
+    18991
+   ],
+   "ramFreeGiB": 8.441650390625
+  },
+  {
+   "arm": "mistral/old-split",
+   "round": 1,
+   "date": "2026-12-28T20:44:44.903Z",
+   "answers": {
+    "seasons": {
+     "promptTokens": 61,
+     "reusedTokens": 0,
+     "answerTokens": 512,
+     "firstTokenMs": 600.5889100000495,
+     "lastTokenMs": 8029.859312000102,
+     "promptSpeed": 101.56697698596362,
+     "answerSpeed": 68.78198966380769,
+     "finish": "length",
+     "start": "I'll respond with a detailed explanation of at least 600 words on Earth's seasons, axial tilt, solstices, equinoxes, and",
+     "hash": "6e02cdaffed5",
+     "timings": {
+      "prompt_n": 61,
+      "prompt_ms": 536.798657,
+      "prompt_per_second": 113.6366479396762,
+      "predicted_n": 512,
+      "predicted_ms": 7491.069644,
+      "predicted_per_second": 68.3480496553771
+     }
+    },
+    "pac-man": {
+     "promptTokens": 44,
+     "reusedTokens": 0,
+     "answerTokens": 512,
+     "firstTokenMs": 662.0832219999284,
+     "lastTokenMs": 8201.51741500001,
+     "promptSpeed": 66.45690230163356,
+     "answerSpeed": 67.77696932144235,
+     "finish": "length",
+     "start": "I'll respond to user: \"[Round 2, pac-man] Write a traditional Pac-Man clone in plain HTML with embedded JS (controls: ar",
+     "hash": "06ec1184d2c0",
+     "timings": {
+      "prompt_n": 44,
+      "prompt_ms": 587.666305,
+      "prompt_per_second": 74.87242270934694,
+      "predicted_n": 512,
+      "predicted_ms": 7612.120189,
+      "predicted_per_second": 67.26115553717514
+     }
+    },
+    "sprites": {
+     "promptTokens": 33,
+     "reusedTokens": 0,
+     "answerTokens": 512,
+     "firstTokenMs": 688.1094509999966,
+     "lastTokenMs": 8238.158059999929,
+     "promptSpeed": 47.95748692601544,
+     "answerSpeed": 67.6816834517952,
+     "finish": "length",
+     "start": "I'll respond to user: \"[Round 2, sprites] Propose sprites written in SVG for a Pac-Man clone\". Should infer wants SVG sp",
+     "hash": "88d06643d2d2",
+     "timings": {
+      "prompt_n": 33,
+      "prompt_ms": 627.744312,
+      "prompt_per_second": 52.56917405569419,
+      "predicted_n": 512,
+      "predicted_ms": 7607.623119,
+      "predicted_per_second": 67.30091540960838
+     }
+    },
+    "parser": {
+     "promptTokens": 63,
+     "reusedTokens": 0,
+     "answerTokens": 512,
+     "firstTokenMs": 585.8264310000231,
+     "lastTokenMs": 7990.746607000008,
+     "promptSpeed": 107.5403851145076,
+     "answerSpeed": 69.00817130428997,
+     "finish": "length",
+     "start": "I'll respond to the user request. Should infer wants code modern C++ console app recursive descent parser evaluator floa",
+     "hash": "840c266d759c",
+     "timings": {
+      "prompt_n": 63,
+      "prompt_ms": 512.49975,
+      "prompt_per_second": 122.9268892326289,
+      "predicted_n": 512,
+      "predicted_ms": 7476.662732,
+      "predicted_per_second": 68.47975070597313
+     }
+    },
+    "list-3000": {
+     "promptTokens": 4259,
+     "reusedTokens": 0,
+     "answerTokens": 16,
+     "firstTokenMs": 3410.463941999944,
+     "lastTokenMs": 3801.5357180000283,
+     "promptSpeed": 1248.8037030828311,
+     "answerSpeed": 38.356130307897146,
+     "finish": "length",
+     "start": "I'll respond to user: huge list words, summarize kinds in five sentences",
+     "hash": "634d7c92d5fe",
+     "timings": {
+      "prompt_n": 4259,
+      "prompt_ms": 3331.792891,
+      "prompt_per_second": 1278.2907399510386,
+      "predicted_n": 16,
+      "predicted_ms": 465.652229,
+      "predicted_per_second": 34.360406766140486
+     }
+    },
+    "prose": {
+     "promptTokens": 10456,
+     "reusedTokens": 0,
+     "answerTokens": 16,
+     "firstTokenMs": 10558.995875999914,
+     "lastTokenMs": 10878.875579999993,
+     "promptSpeed": 990.2456751371578,
+     "answerSpeed": 46.892628111211124,
+     "finish": "length",
+     "start": "I'll produce a summary of the provided long technical doc in exactly five sentences",
+     "hash": "3487656465a1",
+     "timings": {
+      "prompt_n": 10456,
+      "prompt_ms": 10491.518286,
+      "prompt_per_second": 996.6145714059903,
+      "predicted_n": 16,
+      "predicted_ms": 368.025276,
+      "predicted_per_second": 43.475274779768114
+     }
+    }
+   },
+   "engineSha256": "21e8f77f00a5ca03ba0dc538312d573533f587338b8c1eba32638efc7cfda423",
+   "config": {
+    "args": [
+     "--max-context",
+     "32768",
+     "--concurrent",
+     "1",
+     "--drafter",
+     "auto",
+     "--save-on-shutdown",
+     "off",
+     "--expert-skip-hack",
+     "0",
+     "--expert-drop-pct-hack",
+     "0",
+     "--disk-skip-hack",
+     "0",
+     "--route-prior-pct",
+     "0",
+     "--draft-rule",
+     "speculative",
+     "--ram-mib",
+     "30720",
+     "--vram-reserve-mib",
+     "1024",
+     "--ssd-pause-mib",
+     "0",
+     "--remote-experts",
+     "off"
+    ],
+    "gpu": [
+     0,
+     1
+    ]
+   },
+   "loadSeconds": 24.708144415999996,
+   "gpuUsedMiB": [
+    8723,
+    18994
+   ],
+   "ramFreeGiB": 8.685531616210938
+  },
+  {
+   "arm": "mistral/old-lent",
+   "round": 1,
+   "date": "2026-12-28T20:46:36.009Z",
+   "answers": {
+    "seasons": {
+     "promptTokens": 61,
+     "reusedTokens": 0,
+     "answerTokens": 512,
+     "firstTokenMs": 487.60681500006467,
+     "lastTokenMs": 6444.411037000013,
+     "promptSpeed": 125.10079458178186,
+     "answerSpeed": 85.78425292420236,
+     "finish": "length",
+     "start": "I'll respond with a detailed explanation of at least 600 words on Earth's seasons, axial tilt, solstices, equinoxes, and",
+     "hash": "13072d693c05",
+     "timings": {
+      "prompt_n": 61,
+      "prompt_ms": 416.636067,
+      "prompt_per_second": 146.41075228851946,
+      "predicted_n": 512,
+      "predicted_ms": 6026.445405,
+      "predicted_per_second": 84.95887137303288
+     }
+    },
+    "pac-man": {
+     "promptTokens": 44,
+     "reusedTokens": 0,
+     "answerTokens": 512,
+     "firstTokenMs": 524.283861999982,
+     "lastTokenMs": 6589.549330999958,
+     "promptSpeed": 83.92400222305814,
+     "answerSpeed": 84.25022822360523,
+     "finish": "length",
+     "start": "I'll respond to user: \"[Round 2, pac-man] Write a traditional Pac-Man clone in plain HTML with embedded JS (controls: ar",
+     "hash": "2c8e9072f147",
+     "timings": {
+      "prompt_n": 44,
+      "prompt_ms": 461.12811,
+      "prompt_per_second": 95.41816915043414,
+      "predicted_n": 512,
+      "predicted_ms": 6127.443069,
+      "predicted_per_second": 83.55850788566504
+     }
+    },
+    "sprites": {
+     "promptTokens": 33,
+     "reusedTokens": 0,
+     "answerTokens": 512,
+     "firstTokenMs": 571.3021559999324,
+     "lastTokenMs": 7038.030320999911,
+     "promptSpeed": 57.76277868624725,
+     "answerSpeed": 79.01986707369223,
+     "finish": "length",
+     "start": "I'll respond to user: \"[Round 2, sprites] Propose sprites written in SVG for a Pac-Man clone\". Should infer wants SVG sp",
+     "hash": "a5b146a457ec",
+     "timings": {
+      "prompt_n": 33,
+      "prompt_ms": 495.039787,
+      "prompt_per_second": 66.66130857881934,
+      "predicted_n": 512,
+      "predicted_ms": 6541.334324,
+      "predicted_per_second": 78.27149242647394
+     }
+    },
+    "parser": {
+     "promptTokens": 63,
+     "reusedTokens": 0,
+     "answerTokens": 512,
+     "firstTokenMs": 457.3229359999532,
+     "lastTokenMs": 6281.984086000011,
+     "promptSpeed": 137.75823393210797,
+     "answerSpeed": 87.73042531409658,
+     "finish": "length",
+     "start": "I'll respond to the user request. Should infer wants code modern C++ console app recursive descent parser evaluator floa",
+     "hash": "9a895289814b",
+     "timings": {
+      "prompt_n": 63,
+      "prompt_ms": 383.304676,
+      "prompt_per_second": 164.3601133631879,
+      "predicted_n": 512,
+      "predicted_ms": 5896.808584,
+      "predicted_per_second": 86.82662709948328
+     }
+    },
+    "list-3000": {
+     "promptTokens": 4259,
+     "reusedTokens": 0,
+     "answerTokens": 16,
+     "firstTokenMs": 2731.173134999932,
+     "lastTokenMs": 3098.6718969999347,
+     "promptSpeed": 1559.40315369282,
+     "answerSpeed": 40.81646402933973,
+     "finish": "length",
+     "start": "I'll respond to user: huge list words, summarize kinds in five sentences",
+     "hash": "634d7c92d5fe",
+     "timings": {
+      "prompt_n": 4259,
+      "prompt_ms": 2607.274308,
+      "prompt_per_second": 1633.5066804946248,
+      "predicted_n": 16,
+      "predicted_ms": 488.411563,
+      "predicted_per_second": 32.75925717589942
+     }
+    },
+    "prose": {
+     "promptTokens": 10456,
+     "reusedTokens": 0,
+     "answerTokens": 16,
+     "firstTokenMs": 8788.672296000062,
+     "lastTokenMs": 9052.967074000044,
+     "promptSpeed": 1189.7132636016909,
+     "answerSpeed": 56.75481034287049,
+     "finish": "length",
+     "start": "I'll produce a summary of the provided long technical doc in exactly five sentences",
+     "hash": "3487656465a1",
+     "timings": {
+      "prompt_n": 10456,
+      "prompt_ms": 8679.946439,
+      "prompt_per_second": 1204.6157281593337,
+      "predicted_n": 16,
+      "predicted_ms": 356.403183,
+      "predicted_per_second": 44.89297728858948
+     }
+    }
+   },
+   "engineSha256": "21e8f77f00a5ca03ba0dc538312d573533f587338b8c1eba32638efc7cfda423",
+   "config": {
+    "args": [
+     "--max-context",
+     "32768",
+     "--concurrent",
+     "1",
+     "--drafter",
+     "auto",
+     "--save-on-shutdown",
+     "off",
+     "--expert-skip-hack",
+     "0",
+     "--expert-drop-pct-hack",
+     "0",
+     "--disk-skip-hack",
+     "0",
+     "--route-prior-pct",
+     "0",
+     "--draft-rule",
+     "speculative",
+     "--ram-mib",
+     "30720",
+     "--vram-reserve-mib",
+     "1024",
+     "--ssd-pause-mib",
+     "0"
+    ],
+    "gpu": [
+     0,
+     1
+    ]
+   },
+   "loadSeconds": 25.145200722000094,
+   "gpuUsedMiB": [
+    10788,
+    19115
+   ],
+   "ramFreeGiB": 8.201698303222656
+  },
+  {
+   "arm": "mistral/new-split",
+   "round": 1,
+   "date": "2026-12-28T20:48:19.044Z",
+   "answers": {
+    "seasons": {
+     "promptTokens": 61,
+     "reusedTokens": 0,
+     "answerTokens": 512,
+     "firstTokenMs": 619.400144000072,
+     "lastTokenMs": 8155.995370000019,
+     "promptSpeed": 98.48237942933527,
+     "answerSpeed": 67.80250029046785,
+     "finish": "length",
+     "start": "I'll respond with a detailed explanation of at least 600 words on Earth's seasons, axial tilt, solstices, equinoxes, and",
+     "hash": "3a716b789327",
+     "timings": {
+      "prompt_n": 61,
+      "prompt_ms": 553.707826,
+      "prompt_per_second": 110.1664038969173,
+      "predicted_n": 512,
+      "predicted_ms": 7599.050996,
+      "predicted_per_second": 67.37683432701101
+     }
+    },
+    "pac-man": {
+     "promptTokens": 44,
+     "reusedTokens": 0,
+     "answerTokens": 512,
+     "firstTokenMs": 664.0180010000477,
+     "lastTokenMs": 8196.64797400008,
+     "promptSpeed": 66.26326384786795,
+     "answerSpeed": 67.83819221594968,
+     "finish": "length",
+     "start": "I'll respond to user: \"[Round 2, pac-man] Write a traditional Pac-Man clone in plain HTML with embedded JS (controls: ar",
+     "hash": "5083cfbd03ae",
+     "timings": {
+      "prompt_n": 44,
+      "prompt_ms": 592.798248,
+      "prompt_per_second": 74.22424095963254,
+      "predicted_n": 512,
+      "predicted_ms": 7601.1874,
+      "predicted_per_second": 67.35789726747166
+     }
+    },
+    "sprites": {
+     "promptTokens": 33,
+     "reusedTokens": 0,
+     "answerTokens": 512,
+     "firstTokenMs": 651.4921670000767,
+     "lastTokenMs": 8374.760062000016,
+     "promptSpeed": 50.652949753724535,
+     "answerSpeed": 66.16370258641716,
+     "finish": "length",
+     "start": "I'll respond to user: \"[Round 2, sprites] Propose sprites written in SVG for a Pac-Man clone\". Should infer wants SVG sp",
+     "hash": "e97ab092aabe",
+     "timings": {
+      "prompt_n": 33,
+      "prompt_ms": 590.298015,
+      "prompt_per_second": 55.903965728226275,
+      "predicted_n": 512,
+      "predicted_ms": 7782.776661,
+      "predicted_per_second": 65.78628968831462
+     }
+    },
+    "parser": {
+     "promptTokens": 63,
+     "reusedTokens": 0,
+     "answerTokens": 512,
+     "firstTokenMs": 595.3714920000639,
+     "lastTokenMs": 8505.71601600002,
+     "promptSpeed": 105.81628587616895,
+     "answerSpeed": 64.59895627170573,
+     "finish": "length",
+     "start": "I'll respond to the user request. Should infer wants code modern C++ console app recursive descent parser evaluator floa",
+     "hash": "738aef3672ae",
+     "timings": {
+      "prompt_n": 63,
+      "prompt_ms": 518.527392,
+      "prompt_per_second": 121.49792078872471,
+      "predicted_n": 512,
+      "predicted_ms": 7984.844327,
+      "predicted_per_second": 64.12147551439672
+     }
+    },
+    "list-3000": {
+     "promptTokens": 4259,
+     "reusedTokens": 0,
+     "answerTokens": 16,
+     "firstTokenMs": 3444.1096419999376,
+     "lastTokenMs": 3874.1511259999825,
+     "promptSpeed": 1236.604069760935,
+     "answerSpeed": 34.88035586817581,
+     "finish": "length",
+     "start": "I'll respond to user: huge list words, summarize kinds in five sentences",
+     "hash": "634d7c92d5fe",
+     "timings": {
+      "prompt_n": 4259,
+      "prompt_ms": 3362.149412,
+      "prompt_per_second": 1266.7491768209377,
+      "predicted_n": 16,
+      "predicted_ms": 508.034819,
+      "predicted_per_second": 31.493904357764105
+     }
+    },
+    "prose": {
+     "promptTokens": 10456,
+     "reusedTokens": 0,
+     "answerTokens": 16,
+     "firstTokenMs": 10675.666367000085,
+     "lastTokenMs": 10914.145086999983,
+     "promptSpeed": 979.4236388204203,
+     "answerSpeed": 62.898693854137,
+     "finish": "length",
+     "start": "I'll produce a summary in exactly five sentences of the provided long technical doc",
+     "hash": "db84ac6839ee",
+     "timings": {
+      "prompt_n": 10456,
+      "prompt_ms": 10603.107611,
+      "prompt_per_second": 986.1259909455804,
+      "predicted_n": 16,
+      "predicted_ms": 291.219184,
+      "predicted_per_second": 54.941435451587566
+     }
+    }
+   },
+   "engineSha256": "ea3f8bdd36db9a653cfe896b5a48f4bb60269fb83ffe3b2c3e0ee8733067915e",
+   "config": {
+    "args": [
+     "--max-context",
+     "32768",
+     "--concurrent",
+     "1",
+     "--drafter",
+     "auto",
+     "--save-on-shutdown",
+     "off",
+     "--expert-skip-hack",
+     "0",
+     "--expert-drop-pct-hack",
+     "0",
+     "--disk-skip-hack",
+     "0",
+     "--route-prior-pct",
+     "0",
+     "--draft-rule",
+     "speculative",
+     "--ram-mib",
+     "30720",
+     "--vram-reserve-mib",
+     "1024",
+     "--ssd-pause-mib",
+     "0",
+     "--remote-experts",
+     "off"
+    ],
+    "gpu": [
+     0,
+     1
+    ]
+   },
+   "loadSeconds": 24.844676637999946,
+   "gpuUsedMiB": [
+    8763,
+    19005
+   ],
+   "ramFreeGiB": 8.501976013183594
+  }
+ ]
+}

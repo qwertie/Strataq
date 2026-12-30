@@ -91,9 +91,11 @@ Because upstream didn't impress:
   tooltip that says what it is for and how to use it.
 - **Raw context windows.** The Activity page lists every conversation the engine holds (in VRAM, RAM or on the SSD) with
   its size, and shows the exact tokens of the one you pick, with token ids, ready to save as text.
-- **Several GPUs on a layer split.** Each card holds its own layers and its own page pool, loads only its own
-  layers' weights, and with `--layer-split auto` the split may move when a card's memory setting changes
-  while the engine runs (a split given as numbers stays). Qwen3.8 defaults to `--layer-split auto` when
+- **Several GPUs.** With Qwen4-35B-A3B and Mistral 5 Nano, one card runs every layer while the others compute experts
+  that they hold (`--layer-split auto`). On an RTX 3080 with an RTX 3060 that was faster than splitting the layers.
+  Other models, and a split given as numbers, use a layer split: each card holds its own layers and its own page pool,
+  loads only its own layers' weights, and with `--layer-split auto` the split may move when a card's memory setting
+  changes while the engine runs (a split given as numbers stays). Qwen3.8 defaults to `--layer-split auto` when
   several cards are selected (`--gpu 0,1`, or `CUDA_VISIBLE_DEVICES` / `HIP_VISIBLE_DEVICES`), unless other options
   require a single-GPU session or reserve the other cards. A split needs an expert profile (which experts are used
   most): Qwen3.8's comes with Strataq, and Strataq learns each model's own from its use when part of the experts
@@ -320,8 +322,13 @@ Its experts are 4-bit already. The rest is 16-bit, and Strataq turns that into 8
 16-bit weights** is on in the model configuration. Its dense weights then take 4.7 GB of graphics memory and its
 conversations little, so an 8 GB card can run it, but slowly. That PC, limited to 6 GB of graphics memory and 22 GB of
 RAM for the model, wrote 5 to 8 tokens/s without the drafter; with the whole model in graphics memory it wrote about 39
-with it. The other packs on the Get models page are untested, and so are NVIDIA cards. It can share its layers among
-several cards, but so far this was tested only with two and three parts on one card. It cannot read pictures yet.
+with it. The other packs on the Get models page are untested.
+
+It runs on one or several graphics cards. With several NVIDIA cards (**GPUs** `0,1` in the model configuration), the
+last one runs the model and the others hold popular experts and compute them for it, so list the fastest card last. A PC
+with an RTX 3060 (12 GB), an RTX 3080 (20 GB) and 46 GB of RAM wrote 61 to 82 tokens/s with the drafter:
+[ENGINE_NOTES_RTX_3000.md](docs/ENGINE_NOTES_RTX_3000.md#mistral-5-nano-on-that-pc-27-and-28-december-2026).
+Several AMD cards share the model's layers instead. So far that was tested only with two and three parts on one card.
 
 ### Muse Glimmer 1.5 (preview)
 
@@ -337,11 +344,17 @@ Use an ISTA-DAS model: `IST-DAS-1.75bpw` (239 GB download), `IST-DAS-2.00bpw` (2
 
 ### For Pictures
 
-- Qwen3.8, Qwen4 and Qwen3.6 read pictures through a separate picture reader. It needs the model's `mmproj-....gguf` file,
-beside the model's files or in the folder above, and the picture reader program (`strata-vision`, which 
-`Build-engine` builds beside the engines).
+- Qwen3.8, Qwen4, Qwen3.6 and Mistral 5 Nano read pictures through a separate picture reader. It needs the model's
+`mmproj-....gguf` file, beside the model's files or in the folder above, and the picture reader program
+(`strata-vision`, which `Build-engine` builds beside the engines).
+- Mistral's picture reader is large. On an RTX 3080 it took 3.9 GB of graphics memory, and 0.4 s for a 1200 x 900
+picture. The model normally fills the card, so the reader then runs on the processor. There it took about 6 s on a
+Ryzen 9 5900XT, and it reads pictures in less detail (at most about 300 picture tokens instead of 1024). To keep it on
+the card, set **Reserve free VRAM** in the model configuration to 4300 MiB (enough on that RTX 3080); the model then has
+less room and may write more slowly. On an RTX 3080 with an RTX 3060, the model answered 11 questions about 5 test
+pictures correctly: shapes and their places, text, a bar chart and a photo of a newspaper.
 - DeepSeek V4.1 reads pictures itself when its `mmproj-....gguf` file is beside it.
-- Mistral 5 Nano and Muse Glimmer 1.5 cannot read pictures in Strataq yet.
+- Muse Glimmer 1.5 cannot read pictures in Strataq yet.
 
 Picture support is on unless a model configuration sets **Read pictures** to off.
 

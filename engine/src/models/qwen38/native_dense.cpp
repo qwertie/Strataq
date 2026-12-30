@@ -56,7 +56,8 @@ int get_hc_q8_choice() {
 bool hc_q8_env() {
     // STRATA_HC_Q8: 1 = on (the GGUF's own Q8_0 projections, or - a bf16 pack - a Q8_0 copy quantized at load); 0 = off;
     // unset / auto = on for gfx12 (RDNA4: the R9700 decode +2.5 to +4%, KL 0.0003-0.0010 over its noise floor) unless
-    // STRATA_GFX12_DEFAULTS=0; also on for gfx1151 (Strix Halo, STRATA_HC_Q8=0 turns it off), off elsewhere
+    // STRATA_GFX12_DEFAULTS=0; also on for gfx1151 (Strix Halo, STRATA_HC_Q8=0 turns it off); on NVIDIA cards
+    // choose_hc_q8 chooses by the file
     static const bool on = [] {
         if (!get_kernel_geometry().has_hyper_connections())   // Qwen3.6: no hyper-connections
             return false;
@@ -672,6 +673,18 @@ bool NativeDense::gguf_carries_q8_hc(const std::vector<std::string>& shards) {
 }
 
 bool NativeDense::hc_q8_requested() { return hc_q8_env(); }
+
+void NativeDense::choose_hc_q8(const std::vector<std::string>& shards) {
+#if !defined(STRATA_USE_HIP)
+    if (get_hc_q8_choice() >= 0 || !gguf_carries_q8_hc(shards))
+        return;
+    strata::settings().set("hc-q8", "1");
+    std::fprintf(stderr, "strata: the hyper-connection weights are read as the Q8_0 that the file stores (faster than "
+                         "bf16 copies of them); STRATA_HC_Q8=0 makes the copies\n");
+#else
+    (void) shards;
+#endif
+}
 
 bool NativeDense::add_hc_skip(const std::string& pack_dir, std::set<std::string>& skip) {
     std::FILE* f = std::fopen((pack_dir + "/index.txt").c_str(), "rb");

@@ -133,7 +133,9 @@ int64_t Prefill::lm_prepare(int64_t n, std::string& why, int64_t cap) {
             if (f.tail_off || mmq::fp4_activations(f.gu_type)) { why = "an NVFP4 layer"; return 0; }
         }
     }
-    if (m.fused_bufs) { why = "the fused expert layout"; return 0; }
+    if (m.moe_layout != MoeLayout::Mmq) { why = "the expert layout of the fused kernels or the tiles"; return 0; }
+    // (its groups are larger than run_impl's, which the cap is made for)
+    if (m.group_cap > 0) { why = "buffers of one expert group (STRATA_PF_GROUP_SCRATCH=0 has whole ones)"; return 0; }
     if (!m.GU || !m.Dm || (n_mmq > 0 && !m.ids_identity)) { why = "the MoE buffers are missing"; return 0; }
     // (an explicit STRATA_PREFILL_LM_TOKENS may be one chunk: the A/B against the default path, experts aside)
     const int64_t min_s = (lm_force_ || lm_force_env()) ? 1 : (lm_tokens_env() > 0 ? m.T : 2 * m.T);   // (lm_force_: run_multi - several prompts, however short)
@@ -889,7 +891,7 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
                 if (l == 1 && ple_on && !ple_land(gi, T)) return false;
                 // ---- the PLE block at layer 1 (batched or token by token)
                 if (l == 1 && ple_on &&
-                    !m.run_ple_block(m.ss->ple.w, ssp->ple_hist, m.ss->ple.scratch, T, ple_batch, pt, stats_.ms_ple,
+                    !m.run_ple_block(m.ss->ple.w, ssp->ple_hist, m.ss->ple.scratch, T, ple_batch, {}, pt, stats_.ms_ple,
                                      err)) {
                     return false;
                 }
@@ -912,12 +914,13 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
                     if (half == 0 && !core::is_qsa_layer(g, l)) {
                         // ======================= GDN (run_impl's) =======================
                         float* state = ssp->gdn_state + (size_t) (gdn_index - ssp->gdn_ord0) * gdn_floats;
-                        if (!m.run_gdn_layer(v, state, T, 0, pt, err))
+                        if (!m.run_gdn_layer(v, state, T, 0, {}, pt, err))
                             return false;
                         ++gdn_index;
                     } else if (half == 0) {
                         // ======================= QSA (run_impl's) =======================
-                        if (!m.run_qsa_layer(v, ssp->qsa_states[qsa_index], s, l, p0, T, Impl::QsaStageOpts{}, pt, err))
+                        if (!m.run_qsa_layer(v, ssp->qsa_states[qsa_index], s, l, p0, T, Impl::QsaStageOpts{}, {}, pt,
+                                             err))
                             return false;
                         ++qsa_index;
                     } else {
@@ -1020,6 +1023,14 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
                      (long long) n, total, line.c_str());
     }
     return true;
+}
+
+bool Prefill::copies_points() const {
+#if defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906)
+    return false;   // (its fused GDN kernels were not measured on parts of a chunk)
+#else
+    return stage_count() == 1 && !is_layer_major_on();
+#endif
 }
 
 bool Prefill::is_layer_major_on() const {

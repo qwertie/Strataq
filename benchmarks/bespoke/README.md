@@ -8,6 +8,14 @@ statement about a later release. Current numbers are in the [README](../../READM
 that Strataq no longer has; they are in the git history.
 
 
+## 2026-12
+
+| Folder | What | Files |
+| --- | --- | ---: |
+| [2026-12-28-mistral-two-gpus](2026-12-28-mistral-two-gpus/) | Two GPUs for Mistral 5 Nano: lent experts or split layers, 28 December 2026 | 4 |
+| [2026-12-28-strataq-strata-llama](2026-12-28-strataq-strata-llama/) | Strataq, Strata and llama.cpp on Mistral 5 Nano, 28 December 2026 | 12 |
+| [2026-12-29-strataq-basalt](2026-12-29-strataq-basalt/) | Strataq and Basalt-Ampere on Qwen4-35B-A3B and Mistral 5 Nano, 29 December 2026 | 5 |
+
 ## 2026-11
 
 | Folder | What | Files |

@@ -553,6 +553,18 @@ void PleTable::prefetch_rows(const uint32_t* rows16) {
 #endif
 }
 
+uint64_t PleTable::get_cached_rows() const {
+    const bool can_warm = impl_->mode == PleIo::Direct && impl_->reader.is_open() && impl_->reader.is_threaded();
+    return can_warm ? impl_->reader.cache_capacity() : 0;
+}
+
+bool PleTable::warm_rows(const uint32_t* rows, size_t n_tokens) {
+    // (the reader locks itself; impl_->mu stays free for the prompt path and the decode steps)
+    std::vector<uint8_t> raw(n_tokens * PLE_N_HEADS * impl_->rb);
+    std::string ignored;
+    return impl_->reader.collect(impl_->reader.issue(rows, n_tokens * PLE_N_HEADS, raw.data()), ignored);
+}
+
 void PleTable::close() {
     wait_prefetches();
     impl_->reader.close();
@@ -765,6 +777,7 @@ bool PleTable::gather_raw_iq4nl(const uint32_t* rows, size_t n_tokens, uint8_t* 
 
 void PleTable::set_injected_delay_us(double us) { impl_->reader.set_injected_delay_us(us); }
 
+uint64_t PleTable::count_ssd_reads() const { return impl_->reader.snapshot().reads; }
 std::string PleTable::io_report() const {
     if (impl_->mode != PleIo::Direct || !impl_->reader.is_open()) return {};
     const strata::ngram::ReaderStats s = impl_->reader.snapshot();

@@ -54,28 +54,32 @@ public:
     /// use one batch of SSD reads, including layers past the pool's (DeepSeek's drafter). Keeps the pages and staging
     /// buffer stable until `use` returns; `use` must not call this pool again or keep the pointers. Counts each expert
     /// as a hit or a miss, as blob does. Returns false on allocation, read or consumer failure.
+    /// `queues`: `use` only queues its copies, so the pages stay busy until clear_pending_moves().
     bool use_blobs(const ExpertKey* keys, const uint64_t* bytes, size_t n,
-                   const std::function<bool(const uint8_t* const*)>& use);
+                   const std::function<bool(const uint8_t* const*)>& use, bool queues = false);
     /// Takes or gives back chunks so that the pool and the staging ring hold `bytes` (ExpertPages::resize).
     PoolResize resize(uint64_t bytes) { return pages_.resize(bytes > ring_bytes() ? bytes - ring_bytes() : 0); }
     /// Copies expert `key` in from `bytes` (any memory: a GPU's pages it is leaving) when the pool does not hold it:
     /// into free pages, else into those of the expert of its size used least, when that one's count in `usage` (the
     /// adaptive tier's decayed routing counts, per layer * n_expert + expert; none counts 0) is below `key`'s.  An
-    /// expert a GPU also holds (set_gpu_residency) counts below every other, as the GPU serves it without this copy.
+    /// expert a GPU also holds (set_gpu_check) counts below every other, as the GPU serves it without this copy.
     /// Tells whether it did.  An expert of a layer past the pool's (DeepSeek's drafter, whose experts only the GPU's
     /// pool holds) is never copied.
     bool keep_copy(ExpertKey key, const uint8_t* bytes, const std::vector<float>& usage);
-    /// An expert leaving a GPU's pool, for keep_copies: its bytes in the GPU's memory.
+    /// An expert leaving a GPU's pool, for keep_copies.
     struct Leaving {
         ExpertKey key;
-        const uint8_t* bytes;
+        const uint8_t* bytes;     ///< its bytes in the GPU's memory
+        int device = -1;          ///< the GPU's device index; -1: the current one
+        void* stream = nullptr;   ///< the GPU's stream to queue the copy on; null: keep_copies waits for the copy
+        bool is_ahead = false;    ///< it stays on the GPU for now: it gets only free pages or a spare copy's
     };
-    /// Does keep_copy's work for several experts at once, the most used first: one search for the experts they may
-    /// replace, and one wait for the copies (or queued asynchronously on `copy_stream` when non-null, until
-    /// clear_pending_moves() or a reader needs a pending expert).  Gets how many it copied in; `copied` (when not
-    /// null) which.
+    /// Does keep_copy's work for several experts at once, the most used first and those `is_ahead` last: one search
+    /// for the experts they may replace, and one wait for the copies.  A copy queued on a stream is pending until
+    /// clear_pending_moves() or until a reader needs the expert.  Give it the experts that leave all GPUs in one call: another call would first wait
+    /// for the queued copies before it reuses pages.  Gets how many it copied in; `copied` (when not null) which.
     int keep_copies(const std::vector<Leaving>& leaving, const std::vector<float>& usage,
-                    std::vector<bool>* copied = nullptr, void* copy_stream = nullptr);
+                    std::vector<bool>* copied = nullptr);
     /// Records that all asynchronous GPU moves (keep_copies D2H and use_blobs H2D) have completed on the GPU, clearing
     /// pending flags and advancing get_places_version() when newly landed copies become visible to device_alias.  Does
     /// not synchronize streams; the caller must have already synchronized them.
@@ -87,10 +91,10 @@ public:
     /// Gives the pool the engine's wait for the GPU copies that may still read its pages (ExpertPages::Hooks::
     /// before_reuse); it may run on any thread that changes the pool, a decode step's included.
     void set_before_reuse(std::function<void()> wait) { before_reuse_ = std::move(wait); }
-    /// Gives the pool the GPUs' residency table (per layer * n_expert + expert: a GPU slot, or negative), which
-    /// keep_copy reads to give up a copy of a GPU's expert first; null: none is known.  It is read without a lock, so
-    /// it must change only on the thread that calls keep_copy and keep_copies (PagedEngine's).
-    void set_gpu_residency(const std::vector<int32_t>* residency) { gpu_residency_ = residency; }
+    /// Gives the pool a check whether a GPU holds an expert so that it needs no copy here, which keep_copy uses to give
+    /// up a copy of such an expert first; null: none is known.  It runs on the thread that calls keep_copy and
+    /// keep_copies (PagedEngine's).
+    void set_gpu_check(std::function<bool(ExpertKey)> is_on_gpu) { is_on_gpu_ = std::move(is_on_gpu); }
     /// Lends a run at the top of the pool for a prompt path's host buffers (ExpertPages::lend); a moved expert is read
     /// from its new pages.  Gets the run's address, or null (`lend.refusal` says why).
     uint8_t* lend(uint64_t bytes, PoolLend& lend) {
@@ -178,14 +182,16 @@ private:
     uint64_t gpu_staging_bytes_ = 0;
     /// True after use_blobs wrote to gpu_staging_ and handed it to a consumer that may still read it asynchronously
     bool gpu_staging_busy_ = false;
-    /// While keep_copies runs, the bytes the `load` hook copies in instead of reading the SSD, one per expert of the
-    /// batch; empty otherwise.
-    std::vector<const uint8_t*> copy_from_;
-    void* copy_stream_ = nullptr;          ///< stream for keep_copies' D2H copies (null: default stream, synchronous)
+    /// While keep_copies runs, the experts the `load` hook copies in instead of reading the SSD; empty otherwise.
+    std::vector<Leaving> copy_from_;
     std::vector<uint8_t> d2h_pending_;     ///< per expert: 1 while an async keep_copies D2H copy writes its RAM pages
     std::vector<size_t> d2h_pending_list_; ///< indices currently marked in d2h_pending_
+    std::vector<uint8_t> h2d_pending_;     ///< per expert: 1 while a copy that use_blobs' `use` queued may read it
+    std::vector<size_t> h2d_pending_list_; ///< indices currently marked in h2d_pending_
+    /// Tells whether a queued copy may still read or write the pages of the pool's expert `index`.
+    bool is_being_copied(size_t index) const { return d2h_pending_[index] || h2d_pending_[index]; }
     std::function<void()> before_reuse_;   ///< set_before_reuse
-    const std::vector<int32_t>* gpu_residency_ = nullptr;   ///< set_gpu_residency
+    std::function<bool(ExpertKey)> is_on_gpu_;   ///< set_gpu_check's
     ExpertSource* files_ = nullptr;
     /// The memory is page-locked (the GPU reads it in place), else pageable: decided by the first allocation.
     bool page_locked_ = true;

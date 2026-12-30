@@ -186,6 +186,16 @@ bool conversation_unpaged_save(const SessionState& ss, const ModelGeometry& g, s
     return copy_running_state(layout, get_running_state(ss), get_host_image(layout, 0, out.data()), error);
 }
 
+bool resize_running_copy(const SessionState& ss, const ModelGeometry& g, RunningStateCopy& copy, std::string& error) {
+    ConversationStateSizes z;
+    StateLayout layout;
+    if (!conversation_session_sizes(g, ss, z, error) || !describe_unpaged_state(ss, g, layout, error))
+        return false;
+    copy.gdn.resize(z.gdn);
+    copy.unpaged.resize(layout.bytes_for(0));
+    return true;
+}
+
 bool conversation_unpaged_restore(const std::vector<uint8_t>& saved, SessionState& ss, const ModelGeometry& g,
                                   const std::vector<int32_t>& ids, std::string& error) {
     StateLayout layout;

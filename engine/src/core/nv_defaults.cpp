@@ -26,6 +26,9 @@ std::vector<std::pair<std::string, std::string>> nv_default_env(int major, int m
             // the fused prompt expert kernels instead of MMQ (they round differently).  Qwen3.8 IQ3_S, each card alone,
             // 2 starts x 2 reads: 1K prompt RTX 3080 365 -> 387 tok/s, RTX 3060 89 -> 93; 4K-16K within 1%.
             {"pf-fused", "1"},
+            // the hyper-connection read's up projection and mix of a prompt in one kernel, the same bits.  Qwen4-35B
+            // Q6_K, RTX 3080: 141 -> 115 ms of an 8,192-token chunk.
+            {"hc-upmix", "1"},
         };
     }
     return t;

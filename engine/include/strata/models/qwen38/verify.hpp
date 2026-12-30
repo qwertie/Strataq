@@ -44,6 +44,8 @@
 #include <string>
 #include <vector>
 
+namespace strata::qwen38 { class LentWindow; }
+
 namespace strata::core {
 
 /// Gets the logit bonus verify windows give GPU-resident experts (0: the router's own choice).
@@ -87,6 +89,11 @@ public:
     int lane_id() const { return lane_id_; }
     /// The CPU pool entry the lane's requests go to (run and run_slot_rows set it for their window).
     void set_pool(PoolMultiFn pool, void* user) { pool_ = pool, pool_user_ = user; }
+    /// The GPUs that compute experts for the windows beside this one (lent_window.hpp); before init.
+    void set_lenders(std::vector<strata::qwen38::LentWindow*> lenders) { lenders_ = std::move(lenders); }
+    /// With lenders: the routed entries of the windows so far, and those that both this GPU and a lender computed,
+    /// which must be none (an expert counts once).
+    std::atomic<int64_t> computed_entries{0}, computed_twice{0};
     /// Whether the GPU plans each layer's experts itself (the default): those its pages hold and its share of the
     /// others (set_ram_share), leaving the rest to the lane; or the pool plans the GPU's share (GpuPlanSink): what the
     /// peer and helper GPUs and Foresight need.  Between windows (each plan has its own graphs).
@@ -775,6 +782,10 @@ private:
     strata::models::CpuExpertLane* lane_ = nullptr;
     int lane_id_ = -1;                    ///< lane_box_'s index in lane_
     PoolMultiFn pool_ = nullptr;          ///< set_pool
+    std::vector<strata::qwen38::LentWindow*> lenders_;
+    std::vector<int32_t> on_gpus_;        ///< serve_request's: per entry, whether this GPU or a lender computes it
+    /// Queues the lenders' part of a window of `rows` rows that is about to be launched.
+    bool launch_lenders(int rows, std::string& err);
     void* pool_user_ = nullptr;
     /// Latches a lane failure so later requests cannot overwrite serve_err_ while a serve loop reads it.
     std::atomic<bool> serve_failed_{false};

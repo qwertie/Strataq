@@ -19,10 +19,10 @@ export async function findAddon(modelFile: string, arch: string, kind: DownloadA
         }
         if (arch === 'muse-glimmer')   // (its engine has neither a drafter nor a picture reader yet)
             return undefined;
-        if (arch === 'nemochonk')   // (its engine does not read pictures yet)
-            return kind === 'pictures' ? undefined : await findMistralDrafterFile(modelFile);
         if (kind === 'pictures')
             return await findPictureReaderWeights(modelFile);
+        if (arch === 'nemochonk')
+            return await findMistralDrafterFile(modelFile);
         const drafter = await findDrafterSource(modelFile, arch);
         return drafter && (drafter.files[0] ?? modelFile);
     } catch {

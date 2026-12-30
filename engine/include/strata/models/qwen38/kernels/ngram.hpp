@@ -207,6 +207,12 @@ public:
     /// Non-blocking prefetch of 16 rows for one token into the reader's row cache while the GPU is busy.
     void prefetch_rows(const uint32_t* rows16);
     void wait_prefetches();
+    /// Reads the rows of `n_tokens` tokens (as gather_batch's) into the row cache; false when the read failed.  May run
+    /// on a thread beside the other calls, whose rows wait in the SSD's queue behind these.  Only where
+    /// `get_cached_rows` is above 0.
+    bool warm_rows(const uint32_t* rows, size_t n_tokens);
+    /// Gets how many rows the cache that warm_rows fills can hold: 0 but in Direct mode with an I/O thread.
+    uint64_t get_cached_rows() const;
     /// Plan v0.3 P5: the rows of `n_tokens` tokens (16 each, `rows` token-major) into `out` (2560 floats per token),
     /// as ONE reader request - page dedupe and sort across the whole batch, the reader's full queue depth.  Not
     /// while a single-token `issue` is pending.  The mapped mode gathers row by row.
@@ -252,6 +258,8 @@ public:
     /// Bytes actually touched since `open`, for the "how often is it not ready" measurement P2.S4 asks for.
     uint64_t bytes_read() const;
 
+    /// Gets how many reads the SSD has served (Direct mode), without the keep-alive's.
+    uint64_t count_ssd_reads() const;
     /// One line of reader statistics (Direct mode), e.g. for --stats. Empty in Mmap mode.
     std::string io_report() const;
     PleIo mode() const;

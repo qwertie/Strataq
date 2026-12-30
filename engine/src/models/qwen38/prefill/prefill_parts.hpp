@@ -56,6 +56,7 @@
 #include "strata/models/qwen38/kernels/qsa_two_pass_status.hpp"
 #include "strata/common/kernels/prefill/gemm.hpp"
 #include "strata/common/kernels/prefill/moe_fused.hpp"
+#include "strata/common/kernels/prefill/moe_f16_tiles.hpp"
 #include "strata/common/kernels/prefill/moe_fused_iq.hpp"
 #include "strata/common/kernels/prefill/moe_mmq.hpp"
 #include "strata/models/qwen38/prefill/routed_stream.hpp"
@@ -242,7 +243,7 @@ inline bool fused_ring() {
     if (core::peer_portable()) return false;   // multi-GPU: --peer-device keeps the MMQ path and its buffer sizes
     const strata::kernels::cpu::ExpertLayout& lay = strata::kernels::cpu::expert_layout();
     if (!lay.native) return false;
-    // EVERY layer: fused_layout() shrinks the MoE buffers to the fused path's needs, so a layer the native kernels do
+    // EVERY layer: get_moe_layout() shrinks the MoE buffers to the fused path's needs, so a layer the native kernels do
     // not cover (Unsloth UD-IQ4_XS's Q8_0 down projections) would run MMQ in them at the full chunk and overflow them
     // (garbage, an illegal memory access or a hung prompt on gfx1151).  A pack with such a layer keeps MMQ's buffers;
     // its covered layers still take the fused kernels.
@@ -299,9 +300,9 @@ struct HandWorker {
     std::deque<std::packaged_task<bool()>> jobs;
     bool stop = false;
     std::thread th;
-    HandWorker() {
-        th = std::thread([this] {
-            strata::platform::name_this_thread("strata-hand");
+    explicit HandWorker(const char* name = "strata-hand") {
+        th = std::thread([this, name] {
+            strata::platform::name_this_thread(name);
             strata::aux_cpus::pin_current_thread();
             for (;;) {
                 std::packaged_task<bool()> job;
@@ -333,6 +334,41 @@ struct HandWorker {
         cv.notify_one();
         if (th.joinable()) th.join();
     }
+};
+/// Copies pieces of device memory into (pageable) vectors while the caller goes on queueing work for the GPU: a piece
+/// goes into a page-locked slot on the caller's stream, and a thread takes it from there.  For one device.
+class StateCopier {
+public:
+    explicit StateCopier(int device) : device_(device) {}
+    StateCopier(const StateCopier&) = delete;
+    StateCopier& operator=(const StateCopier&) = delete;
+    ~StateCopier();
+    /// Runs `size` on a thread of its own; it gives the vectors of the copies that follow their size. Forgets the
+    /// failure of earlier copies, which `finish` was called for.
+    void prepare(std::function<bool()> size);
+    /// Queues a copy of `bytes` at `from`, as they are when `stream` gets there, to `offset` in `to`. False when the
+    /// GPU or an earlier copy failed.
+    bool copy(std::vector<uint8_t>& to, size_t offset, const void* from, size_t bytes, cudaStream_t stream);
+    /// Waits until every copy has arrived; false when one since `prepare` failed, however often it is asked. The
+    /// vectors must live until then.
+    bool finish();
+
+private:
+    struct Slot {
+        uint8_t* memory = nullptr;
+        size_t bytes = 0;
+        cudaEvent_t filled = nullptr;
+        std::future<bool> emptied;   ///< valid while the slot holds a copy that is on its way
+    };
+    bool queue_copy(std::vector<uint8_t>& to, size_t offset, const void* from, size_t bytes, cudaStream_t stream);
+    bool take_sizes();
+
+    int device_;
+    bool failed_ = false;   ///< a copy since the last `prepare` failed (the caller's thread only)
+    std::array<Slot, 6> slots_;
+    size_t next_ = 0;
+    std::vector<std::future<bool>> sizing_;
+    HandWorker worker_{"strata-state"};   // (last: it ends before what its jobs use)
 };
 inline constexpr int64_t XN_PAD = 64;
 // S (opt-in STRATA_HCD_EXACT=1, on chunks of STRATA_PF_SWITCH_MIN_T+ tokens): the HC down projection by a WMMA kernel with
@@ -489,15 +525,53 @@ inline const MmqPlan& mmq_plan() {
 }
 // the FP16 buffers (Xs, Hh): only for the FP16 fallback path
 inline bool fp16_bufs(const MmqPlan& mp) { return mp.fallback; }
-// STRATA_PF_GROUP_SCRATCH=1 (opt-in): on a layout whose every layer takes MMQ (no fused experts, no FP16 fallback or pf_wmma), the
+// S23 (opt-in STRATA_HC_UPMIX=1): the hyper-connection read's up projection and gr_mix_r as one kernel (gr_upmix:
+// gfx11, and CUDA sm_80+ on chunks of 33+ tokens - there, with CUDA 13.3 on an RTX 5090, cuBLAS's up GEMM sums K in
+// the fused kernel's order and the read is the default pair's bits: gr_upmix_parity, STRATA_HC_UPMIX_CHECK);
+// STRATA_HC_UPMIX_CHECK=N also runs the default pair on the first N reads and reports the difference of `mixed`
+inline int64_t pf_switch_min_t() {   // S23: STRATA_PF_SWITCH_MIN_T=N - the rounding-level prompt switches only on chunks of
+    // N or more tokens (shorter prompts keep the default numerics, and their outputs; the switches pay on long ones)
+    static const int64_t v = (int64_t) strata::settings().i64_or("pf-switch-min-t", 0);
+    return v;
+}
+// STRATA_PF_TILES: a long chunk's Q6_K and Q8_0 experts in FP16 tiles instead of MMQ
+inline bool pf_tiles() {
+    static const int asked = strata::settings().tri("pf-tiles");
+    return runs_here_as_measured(asked);
+}
+inline fused::NativeGeom get_native_geometry(const strata::kernels::cpu::NativeFmt& f) {
+    return {f.gu_type, f.d_type, f.gu_row, f.d_row, f.up_off, f.down_off, f.n_embd, f.n_ff};
+}
+// STRATA_PF_NARROW_RESIDUAL: the residual's rows as BF16 (prefill/kernels.hpp), rounded after every half's write.  Its
+// kernels take the hyper-connection matrices in BF16, which STRATA_HC_REQ8 does not keep.
+inline bool narrow_residual() {
+    static const bool has_matrices = !strata::settings().is_on("hc-req8", false);
+    static const int asked = strata::settings().tri("pf-narrow-residual");
+    return has_matrices && core::get_kernel_geometry().has_hyper_connections() && runs_here_as_measured(asked);
+}
+inline bool hc_upmix() {
+    static const bool v = strata::settings().is_on("hc-upmix", false);
+    return v;
+}
+// CUDA: the fused read only on chunks of 33+ tokens - below that cuBLAS's up GEMM takes another kernel, rounding-level
+// apart, so short chunks keep the default pair
+inline int64_t hc_upmix_min_t() {
+#if defined(__HIPCC__)
+    return 0;
+#else
+    return 33;
+#endif
+}
+// STRATA_PF_GROUP_SCRATCH (on where runs_here_as_measured; else opt-in): on a layout whose every
+// layer takes MMQ (no fused experts or tiles, no FP16 fallback or pf_wmma), the
 // gate/up output, its SwiGLU and its q8_1 copy (GU, H, Hq) hold one expert group's rows instead of the whole chunk's:
 // a group's products read them and are done with them before the next group starts, so the products and the bits are
 // the ones of the chunk-sized buffers.  ~84 KB a token less, which lets a bigger chunk fit in the slots the prompt
 // path borrows (fewer chunks: every streamed expert crosses PCIe fewer times per token).  A group whose rows pass the
 // cap runs as sub-ranges of its experts (one expert holds at most T rows: a token routes to an expert once).
 inline bool pf_group_scratch() {
-    static const bool on = strata::settings().is_on("pf-group-scratch", false);
-    if (!on) return false;
+    static const int asked = strata::settings().tri("pf-group-scratch");
+    if (asked != 1 && (asked == 0 || !runs_here_as_measured(-1))) return false;
     // decided once, with a line saying why when it stays off (recommend, never force: the switch is ignored, the prompt path is as before)
     static const bool ok = [] {
         const MmqPlan& mp = mmq_plan();
@@ -505,7 +579,11 @@ inline bool pf_group_scratch() {
         if (!mp.any || fp16_bufs(mp)) why = "the prompt path runs the FP16 path or pf_wmma here, not MMQ";   // the FP16 path's or pf_wmma's buffers
         else for (char c : mp.layer) if (!c) { why = "a layer does not take MMQ"; break; }
         if (why == nullptr) for (char c : mp.direct) if (c) { why = "STRATA_MMQ_DIRECT is on for a layer (its guard tables are per whole group)"; break; }   // per whole group
-        if (why != nullptr)
+        const auto& lay = strata::kernels::cpu::expert_layout();
+        for (size_t l = 0; why == nullptr && lay.native && l < lay.fmt.size(); ++l)   // (they take some layers, MMQ the others)
+            if (const auto& f = lay.fmt[l]; fused::native_supported(f.gu_type, f.d_type, f.n_embd, f.n_ff))
+                why = "a layer takes the fused int8 kernels";
+        if (why != nullptr && asked == 1)
             std::fprintf(stderr, "strata prefill: STRATA_PF_GROUP_SCRATCH=1 is ignored: %s%s", why, "\n");
         return why == nullptr;
     }();
@@ -573,6 +651,11 @@ inline const char* const kPfNames[kPfCount] = {"embed+steps", "hc read", "gdn", 
                                         "qsa attn", "router+shared", "host grouping", "gather", "wait copy", "dequant",
                                         "gemm gate/up", "gemm down", "combine", "ple", "kv stage", "gdn conv+gates",
                                         "gdn recurrence", "gdn out proj", "hc write", "hc read: down+silu", "hc read: up", "hc read: inject", "hc read: mix", "qsa: indexer gemms", "qsa: norm/rope/kv append/q prep"};
+// The MoE buffers that MMQ, the fused kernels and the tiles share, in elements: GU, H and Dm in floats, Xq and Hq in
+// bytes.
+struct MoeBufs { size_t gu, h, xq, hq, dm; };
+// Whose needs they have for a chunk's full size: the fused kernels and the tiles need less than MMQ.
+enum class MoeLayout { Mmq, Fused, Tiles };
 struct PfTimer {
     bool on = strata::settings().is_on("prefill-timing", false);
     std::vector<cudaEvent_t> ev;
@@ -642,6 +725,8 @@ struct Prefill::Impl {
     // chunk buffers
     float *emb = nullptr, *R = nullptr, *xn = nullptr, *lo = nullptr, *gated = nullptr, *inj = nullptr;
     float* grs = nullptr;                    // F-1: the hyper-connection read's row scales (T x 4)
+
+    uint16_t* narrow = nullptr;              // room for the residual's rows in BF16, or null (kernels.hpp, "narrow residual")
     uint16_t *xn16 = nullptr, *lo16 = nullptr;
     float* mixed = nullptr;
     uint16_t *mixed_bf = nullptr, *mixed_h = nullptr;
@@ -765,9 +850,10 @@ struct Prefill::Impl {
     // staging buffers this layout holds), and the lender's slots on top of them.  `ring` is `room_at` + `room` while
     // a roomed prompt runs and `rule` alone otherwise (set_ring_room_active).
     int ring_rule = 0, ring_room = 0, ring_room_at = 0;
-    // this layout's GU, H and Xq are the fused path's (moe_bufs' `fused`), so a layer that runs MMQ or the FP16 path may
-    // only write stream_all_min() - 1 of its rows into them; fused_layout() keeps the two in step (#583, #954)
-    bool fused_bufs = false;
+    // unless Mmq, a layer that runs MMQ or the FP16 path may write only stream_all_min() - 1 tokens' rows into this
+    // layout's MoE buffers; get_moe_layout() keeps the two in step (#583, #954)
+    MoeLayout moe_layout = MoeLayout::Mmq;
+    size_t gated_room = 0;   // floats of `gated`
     std::unique_ptr<Stager> stager;          // the unpinned experts' host copies (step 4)
     std::unique_ptr<PrefillWarmer> warmer;   // STRATA_PREFILL_WARM=1: the per-layer walk's page warming
     std::vector<std::vector<int64_t>> warm_prev;   // per layer: the file-tier experts of the previous chunk
@@ -894,6 +980,7 @@ struct Prefill::Impl {
         bool xf16 = false;
         bool allow_upmix = false;
         bool detail_marks = false;
+        uint16_t* narrow = nullptr;   ///< the residual's rows where they are BF16 (`Impl::narrow`), else null: they are R
     };
 
     struct QsaStageOpts {
@@ -906,13 +993,43 @@ struct Prefill::Impl {
         std::function<void(const char*, int64_t)> pf_step;
     };
 
+    /// A place in a chunk where a restore point takes a copy of a part of the running state: after the chunk's first
+    /// `rows` rows, to `offset` in `to`.
+    struct PointCopy {
+        int64_t rows = 0;
+        std::vector<uint8_t>* to = nullptr;
+        size_t offset = 0;
+    };
+    /// One part's copies in a chunk, in the order of their rows (none, mostly).
+    using PointCopies = std::vector<PointCopy>;
+    std::unique_ptr<StateCopier> state_copier;   // (made for the first restore point inside a chunk)
+    /// A piece of device memory: where, and its bytes.
+    using StateRegion = std::pair<const void*, size_t>;
+    /// Runs `advance(first, count)`, which moves the running state in `state` past that many of the chunk's rows, over
+    /// all `T` rows, in spans that end at `copies`, and there copies `state`'s regions, one after the other.
+    bool advance_with_copies(int64_t T, const PointCopies& copies, const std::vector<StateRegion>& state,
+                             const std::function<bool(int64_t first, int64_t count)>& advance, std::string& err);
+
+    /// Queues one of those copies.
+    bool copy_state_to(const PointCopy& copy, const std::vector<StateRegion>& state);
+    /// Gets a QSA layer's indexer state: its tail, dead key and block position.
+    static std::vector<StateRegion> get_indexer_state(const core::QsaState& st, const strata::kernels::QsaShapes& s) {
+        const size_t key_bytes = (size_t) s.idx_dim * sizeof(float);
+        return {{st.idx_tail, (size_t) (s.idx_block - 1) * key_bytes}, {st.idx_dead, key_bytes},
+                {st.idx_block_pos, sizeof(int32_t)}};
+    }
     bool run_ple_block(const strata::kernels::PleWeights& pw, float* ple_hist, void* ple_scratch, int64_t T,
-                       bool ple_batch, PfTimer& pt, double& ms_ple, std::string& err);
+                       bool ple_batch, const PointCopies& copies, PfTimer& pt, double& ms_ple, std::string& err);
+    bool write_read_narrow(uint16_t* rows, const float* bo, const core::LayerView& v, int half, int64_t T,
+                           std::string& err);
     bool run_hc_read(const core::LayerView& v, int64_t layer, int half, int64_t T, bool& normed,
                      const HcReadOpts& opts, PfTimer& pt, std::string& err);
-    bool run_gdn_layer(const core::LayerView& v, float* state, int64_t T, int64_t ld_y, PfTimer& pt, std::string& err);
+    bool run_gdn_layer(const core::LayerView& v, float* state, int64_t T, int64_t ld_y,
+                       const PointCopies& copies, PfTimer& pt, std::string& err);
+    /// `tails`: where the indexer's tail, dead key and block position go, one after the other.
     bool run_qsa_layer(const core::LayerView& v, const core::QsaState& st, const strata::kernels::QsaShapes& s,
-                       int64_t layer, int64_t p0, int64_t T, const QsaStageOpts& opts, PfTimer& pt, std::string& err);
+                       int64_t layer, int64_t p0, int64_t T, const QsaStageOpts& opts, const PointCopies& tails,
+                       PfTimer& pt, std::string& err);
     bool run_shared_expert(const core::LayerView& v, const core::WeightRef* wgi, const core::WeightRef* wsg,
                            const core::WeightRef* wsu, const core::WeightRef* wsd, int64_t T, std::string& err);
 };

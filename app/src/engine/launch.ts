@@ -93,16 +93,16 @@ export function getEngineCommand(entry: ModelConfigEntry, logsFolder: string, en
     };
 }
 
-/** How a loaded model reads the pictures in requests, or why it cannot: Qwen models through the picture reader
- *  that the first of `readers` that starts runs, DeepSeek V4.1 through its engine's own vision tower, which its
+/** How a loaded model reads the pictures in requests, or why it cannot: Qwen and Mistral models through the picture
+ *  reader that the first of `readers` that starts runs, DeepSeek V4.1 through its engine's own vision tower, which its
  *  `pack` describes. */
 export type PictureSetup = { readers: PictureReaderCommand[] } | { pack: string } | { off: string };
 
 /** Finds how the model in `entry` (from prepareModel) reads pictures; `engine` is the
- *  command that starts its engine. Pictures are on unless the model configuration says `--vision off`. A Qwen model
- *  needs its picture reader's weights (an mmproj file beside the model, findPictureReaderWeights) and the picture
- *  reader program (findReaderPrograms, which looks among `engines` too), which a Strata-era model configuration's
- *  `vision` section may name instead. */
+ *  command that starts its engine. Pictures are on unless the model configuration says `--vision off`. A Qwen or
+ *  Mistral model needs its picture reader's weights (an mmproj file beside the model, findPictureReaderWeights) and the
+ *  picture reader program (findReaderPrograms, which looks among `engines` too), which a Strata-era model
+ *  configuration's `vision` section may name instead. */
 export async function findPictureSetup(entry: ModelConfigEntry, engine: EngineCommand, engines: EngineFolders)
     : Promise<PictureSetup> {
     const p = entry.config;

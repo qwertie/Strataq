@@ -13,18 +13,16 @@
 // this engine by 9.0e-3 from their GPU's values and 9.5e-3 from their CPU's; in the recurrent layers after it, this
 // engine gave most tokens their CPU's values to 3e-7.  A file with BF16 weights adds their conversion to Q8_0, which
 // llama.cpp does not do: up to 1.3e-2 a layer (600 tokens).
-#include "../gpu_test.hpp"
-#include "strata/common/experts/expert_files.hpp"
+#include "loaded_model.hpp"
 #include "strata/common/serve/split_stages.hpp"
 #include "strata/core/gpu_defaults.hpp"
-#include "strata/models/nemochonk/model.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <deque>
 #include <fstream>
 
-using namespace strata::nemochonk;
+using namespace nemochonk_test;
 using namespace gpu_test;
 
 namespace {
@@ -129,10 +127,10 @@ public:
 
     /// Takes the odd experts' addresses from the GPU, so that the CPU computes them.
     bool leave_odd_experts_to_cpu(std::string& err) {
-        for (size_t i = 1; i < addresses_.size(); i += 2)
-            addresses_[i] = nullptr;
-        model_.set_cpu_experts(&cpu_, 0);
-        return cpu_.start(model_.weights(), host_, step_, {0}, err) && model_.set_expert_addresses(addresses_, err);
+        for (size_t i = 1; i < places_.size(); i += 2)
+            places_[i] = {};
+        model_.set_cpu_experts(&cpu_, 0, true);
+        return cpu_.start(model_.weights(), host_, step_, {0}, err) && model_.set_expert_places(places_, err);
     }
 
     /// Lets run() share the layers between models, each later one from its entry of `cuts` on.  A call has no fewer
@@ -150,8 +148,7 @@ public:
             void* on_gpu = nullptr;
             hand_offs_.push_back((float*) strata::core::gpu_host_alloc_mapped(floats * sizeof(float), &on_gpu));
             if (!hand_offs_.back() || !part.open(model, "", err) ||
-                !part.load(lb, le, step_, (int64_t) tokens_.size(), 0, err) ||
-                !part.set_expert_addresses(addresses_, err))
+                !part.load(lb, le, step_, (int64_t) tokens_.size(), 0, err) || !part.set_expert_places(places_, err))
                 return false;
         }
         return true;
@@ -173,7 +170,7 @@ public:
             states.push_back(make_state());
         const auto run_window = [&](size_t at, size_t n, bool keep, const int32_t* tokens) {
             for (size_t k = 0; k < models.size(); ++k)
-                if (!models[k]->run({{&states[k], (int64_t) at, 0, (int) n, keep}}, tokens,
+                if (!models[k]->run({{&states[k], (int64_t) at, 0, (int) n, keep}}, tokens, nullptr,
                                     k > 0 ? hand_offs_[k] : nullptr,
                                     k + 1 < models.size() ? hand_offs_[k + 1] : nullptr))
                     check(false, "the hand-off");
@@ -228,54 +225,21 @@ public:
 
 private:
     bool load_experts(std::string& err) {
-        const std::vector<strata::core::ExpertFileLayout> layouts = model_.weights().get_expert_files();
-        const size_t n_expert = (size_t) model_.geometry().n_expert;
-        if (!files_.open(model_.weights().get_file_paths(), layouts, err))
-            return false;
-        addresses_.assign(layouts.size() * n_expert, nullptr);
-        host_.n_expert = n_expert;
-        host_.layers.resize(layouts.size());
-        for (size_t l = 0; l < layouts.size(); ++l) {
-            if (layouts[l].n_exp == 0)
-                continue;
-            const size_t blob = (size_t) layouts[l].blob;
-            std::vector<uint8_t>& experts = host_.layers[l];
-            experts.resize(n_expert * blob);
-            std::vector<int32_t> layer(n_expert, (int32_t) l), expert(n_expert);
-            std::vector<uint8_t*> to(n_expert);
-            for (size_t e = 0; e < n_expert; ++e)
-                expert[e] = (int32_t) e, to[e] = &experts[e * blob];
-            if (!files_.copy_blobs(layer.data(), expert.data(), to.data(), n_expert)) {
-                err = "the experts of layer " + std::to_string(l) + " could not be read";
-                return false;
-            }
-            const uint8_t* const on_gpu = memory_.add(experts);
+        host_.n_expert = (size_t) model_.geometry().n_expert;
+        host_.layers.resize(model_.weights().get_expert_files().size());
+        places_ = nemochonk_test::load_experts(model_.weights(), 0, get_layers(), memory_,
+                                               [&](size_t l, auto&& experts) {
             expert_bytes_ += experts.size();
-            for (size_t e = 0; e < n_expert; ++e)
-                addresses_[l * n_expert + e] = on_gpu + e * blob;
-            if (!has_host_copies())
-                host_.layers = std::vector<std::vector<uint8_t>>(layouts.size());
-        }
-        return model_.set_expert_addresses(addresses_, err);
+            if (has_host_copies())
+                host_.layers[l] = std::move(experts);
+            else
+                host_.layers = std::vector<std::vector<uint8_t>>(host_.layers.size());
+        }, err);
+        return !places_.empty() && model_.set_expert_places(places_, err);
     }
 
     ConversationState make_state() {
-        const Geometry& g = model_.geometry();
-        const size_t cells = tokens_.size() + kWindowTokens;
-        ConversationState s;
-        s.gdp.resize(g.layers.size());
-        s.mqa.resize(g.layers.size());
-        for (size_t l = 0; l < g.layers.size(); ++l)
-            if (g.layers[l].mixer == Mixer::Gdp) {
-                s.gdp[l].state = memory_.add(Floats((size_t) g.gdp_state_floats()));
-                s.gdp[l].history = memory_.add(Floats((size_t) (g.gdp_conv_channels() * (g.gdp_taps - 1))));
-            } else {
-                s.mqa[l].kv.base = memory_.add(std::vector<uint8_t>(cells * MqaCache::kKvBytes));
-                s.mqa[l].kv.bytes = MqaCache::kKvBytes;
-                s.mqa[l].index.base = memory_.add(std::vector<uint8_t>(cells * MqaCache::kIndexBytes));
-                s.mqa[l].index.bytes = MqaCache::kIndexBytes;
-            }
-        return s;
+        return nemochonk_test::make_state(model_.geometry(), 0, get_layers(), tokens_.size() + kWindowTokens, memory_);
     }
 
     /// Gets tokens' streams [n][3][n_embd] from llama.cpp's order [n][n_embd][3].
@@ -302,10 +266,9 @@ private:
     Model model_;
     std::deque<Model> split_;         ///< split_layers' models
     std::vector<float*> hand_offs_;   ///< per model of split_: what the one before it gives it
-    strata::core::ExpertFiles files_;
     HostExperts host_;
     CpuExperts cpu_;
-    std::vector<const uint8_t*> addresses_;   ///< of the experts, per layer * n_expert + expert
+    std::vector<ExpertPlace> places_;   ///< of the experts, per layer * n_expert + expert
     uint64_t expert_bytes_ = 0;
     const std::vector<int32_t>& tokens_;
     const std::string dir_;

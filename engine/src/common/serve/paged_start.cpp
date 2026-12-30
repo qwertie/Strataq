@@ -110,6 +110,14 @@ int take_paged_options(int& argc, char** argv, const std::string& program, Paged
     return -1;
 }
 
+void set_planned_draft_defaults(PagedSettings& s, bool has_drafter) {
+    // (with one guess the next step can be launched early, which lookups of many rows would prevent)
+    if (has_drafter && s.step.lookahead != 1 && strata::settings().text("suffix-draft") == nullptr)
+        s.suffix_draft = 3;
+    if (s.step.lookahead < 0)
+        s.step.lookahead = has_drafter || s.suffix_draft > 0 || s.lookup_chain > 0 ? 7 : 0;
+}
+
 std::string read_paged_settings(const strata::Settings& from, PagedSettings& s) {
     s.tokens_min = from.i64_or("tokens-min", s.tokens_min);
     s.tokens_max = from.i64_or("tokens-max", s.tokens_max);
@@ -124,6 +132,8 @@ std::string read_paged_settings(const strata::Settings& from, PagedSettings& s) 
     s.ssd_pause_mib = from.i64_or("ssd-pause-mib", s.ssd_pause_mib);
     s.step.rows = (int) std::clamp<int64_t>(from.i64_or("rows", s.step.rows), 0, INT32_MAX);
     s.step.lookahead = (int) std::clamp<int64_t>(from.i64_or("lookahead", s.step.lookahead), -1, INT32_MAX);
+    s.step.lookup_rows = (int) std::clamp<int64_t>(from.i64_or("lookup-rows", s.step.lookup_rows), 1,
+                                                   strata::spec::DraftPolicy::kMaxT);
     s.step.concurrent = (int) std::clamp<int64_t>(from.i64_or("concurrent", s.step.concurrent), -1, INT32_MAX);
     if (const int64_t mtp_rows = from.i64_or("mtp-max-t", 0); mtp_rows > 0)
         s.step.model_lookahead = (int) std::min<int64_t>(mtp_rows - 1, 7);
@@ -447,11 +457,13 @@ void say_gpu_pool(const std::string& program, const PagedCard& card, const CardP
     if (plan.gpu_mib >= 0 && ((uint64_t) plan.gpu_mib << 20) > plan.room + plan.weights)
         std::snprintf(capped, sizeof capped, "; --gpu-mib %lld asked for more than the GPU has room for",
                       (long long) plan.gpu_mib);
-    std::fprintf(stderr, "%s: the page pool of %s (layers %lld-%lld): %.2f GiB (of %.2f GiB it could take) beside "
+    const std::string layers =
+        card.le > card.lb ? "layers " + std::to_string(card.lb) + "-" + std::to_string(card.le - 1) : "no layers";
+    std::fprintf(stderr, "%s: the page pool of %s (%s): %.2f GiB (of %.2f GiB it could take) beside "
                          "%.2f GiB of dense weights, in chunks "
                          "of %.0f MiB%s, pages of %llu bytes, for the experts and the conversations, %lld tokens of it "
                          "kept for the conversations%s\n",
-                 program.c_str(), card.id.c_str(), (long long) card.lb, (long long) card.le - 1,
+                 program.c_str(), card.id.c_str(), layers.c_str(),
                  (double) pool.report().total.bytes / 1073741824.0, (double) plan.room / 1073741824.0,
                  (double) plan.weights / 1073741824.0,
                  (double) pool.chunk_bytes() / 1048576.0,

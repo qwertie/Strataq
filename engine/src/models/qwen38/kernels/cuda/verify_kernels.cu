@@ -1341,7 +1341,7 @@ __global__ void __launch_bounds__(NT) resident_plan_kernel(const int32_t* __rest
         return tot;
     };
     // the misses `miss` gives the GPU (MissShare), whose copies it reads from host memory: a group of the second list
-    const bool missing = tid < n && slot < 0 && eid >= 0 && eid < n_expert;
+    const bool missing = tid < n && slot < 0 && slot != kOnHelper && eid >= 0 && eid < n_expert;
     unsigned long long at_host = 0;
     if (host != nullptr && miss.share > 0) {
         const int row = tid / k * k, rank = tid % k;
@@ -1654,7 +1654,7 @@ __global__ void __launch_bounds__(256) route_plan_publish_1_kernel(
                 }
             }
             const bool is_first = (tid < 10 && first_j == tid && slot >= 0);
-            const bool missing = (tid < 10 && slot < 0 && eid >= 0 && eid < 512);
+            const bool missing = (tid < 10 && slot < 0 && slot != kOnHelper && eid >= 0 && eid < 512);
             unsigned long long at_host = 0;
             if (host != nullptr && miss.share > 0) {
                 const float wsum = miss.skips.drop_pct > 0 && missing

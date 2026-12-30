@@ -3,6 +3,7 @@
 //
 // `nemochonk_geometry_test --real SHARD1`: what a real model's metadata shard declares, or why it is refused.
 #include "../../../tests/core/gguf_fixture.hpp"
+#include "strata/models/nemochonk/prompt_chunks.hpp"
 #include "strata/models/nemochonk/read_geometry.hpp"
 
 #include <chrono>
@@ -26,6 +27,15 @@ std::vector<Kv> replace(std::vector<Kv> kv, const Kv& by);
 std::vector<Kv> remove(std::vector<Kv> kv, const std::string& key);
 std::string read(const std::vector<Kv>& kv, Geometry& g);
 int show_real_model(const std::string& shard);
+
+void test_prompt_chunks() {
+    using Chunks = std::vector<int>;
+    check(split_into_chunks(5, 8, {}) == Chunks{5}, "a prompt smaller than a chunk");
+    check(split_into_chunks(16, 8, {}) == Chunks{8, 8}, "whole chunks");
+    check(split_into_chunks(17, 8, {}) == Chunks{6, 6, 5}, "chunks of about the same size");
+    check(split_into_chunks(20, 8, {3, 12}) == Chunks{3, 5, 4, 8}, "one ends at each restore point");
+    check(split_into_chunks(8, 8, {8}) == Chunks{8}, "none is empty");
+}
 
 void test_nano_shape() {
     Geometry g;
@@ -183,6 +193,7 @@ int show_real_model(const std::string& shard) {
 int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--real")
         return show_real_model(argv[2]);
+    test_prompt_chunks();
     test_nano_shape();
     test_mtp_file();
     test_refusals();

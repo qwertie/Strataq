@@ -43,6 +43,16 @@ int main() {
     check(choose_expert_swaps(std::vector<float>{3.0f, 0.0f}, std::vector<int32_t>{-1, -1}, 1, 2, 1.5f, none, true)
                   .size() == 1,
           "unpaired: a layer with no expert on the GPU still brings in its candidates");
+    // across layers: layer 2's experts 2 and 3 have the most routings, and layers 0 and 2 the least-routed slots
+    const std::vector<ExpertSwap> across = choose_swaps_across_layers(usage, res, 3, 4, 1.5f, 8, none);
+    check(across.size() == 3 && is_swap(across[0], 2, 2, 0) && across[0].out_layer == 0 &&
+              is_swap(across[1], 2, 3, 0) && across[1].out_layer == 2 && is_swap(across[2], 0, 2, 1) &&
+              across[2].out_layer == 2,
+          "across layers: the most-routed experts of all layers take the least-routed slots; an even pair keeps its");
+    check(choose_swaps_across_layers(usage, res, 3, 4, 1.5f, 2, none).size() == 2, "across layers: at most `most`");
+    const std::vector<ExpertSwap> rest = choose_swaps_across_layers(usage, res, 3, 4, 3.0f, 8, none, true);
+    check(rest.size() == 4 && rest[3].layer == 1 && rest[3].in == 2 && rest[3].out == -1,
+          "across layers, unpaired: a candidate without a partner it beats by the margin comes for free pages");
     std::printf("expert_swaps_test: %d checks passed\n", checks);
     return 0;
 }

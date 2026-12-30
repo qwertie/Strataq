@@ -200,10 +200,7 @@ int Model::apply_options(LoadState& ls) {
     // enumerates the cards in a fixed order no HIP_VISIBLE_DEVICES list can change (it only filters), so with a
     // slower card first a run could only put the model on it (RX 6600 before RX 6800).  0 (unset) is upstream's
     // behavior; the helper caches and the peer tier follow it, a layer split still assumes device 0 (see below).
-    primary_device = [] {
-        const int n = strata::settings().int_or("primary-device", 0);
-        return n > 0 ? n : 0;
-    }();
+    primary_device = get_main_device(o);
     strata::core::set_primary_device(primary_device);
     // parking with --layer-split saves every stage (SavedConversation::stage_images)
     // Layer split (multi-GPU): the later stages run layers [K_i, K_i+1) on their own GPUs (--split-device, default
@@ -424,9 +421,7 @@ int Model::apply_options(LoadState& ls) {
                 std::find(o.native_dense_gguf.begin(), o.native_dense_gguf.end(), o.ple_gguf) == o.native_dense_gguf.end())
                 o.native_dense_gguf.push_back(o.ple_gguf);
         }
-        // STRATA_HC_Q8 (8-bit hyper-connection weights) is off on CUDA unless set, also for a file that carries the
-        // projections as Q8_0 (Unsloth's UD-* files): it was not measured there with strata-qwen4.  The HIP defaults
-        // (gfx1151, gfx12) are hc_q8_env's in native_dense.cpp.
+        strata::core::NativeDense::choose_hc_q8(o.native_dense_gguf);
         // Plan v0.3 (24 Sep): the CPU experts stay on the VNNI kernel.  The llama.cpp-CPU-exact q8_0 contract
         // cost 27.0 vs 17.2 ms/token of pool time and G-C does not need it; `--cpu-oracle-q8-0` still selects it.
     }
@@ -1591,7 +1586,7 @@ int Model::open_expert_source(LoadState&) {
                 int igpu_dev = 0;
                 cudaDeviceProp igpu_p{};
                 if (cudaGetDevice(&igpu_dev) == cudaSuccess && cudaGetDeviceProperties(&igpu_p, igpu_dev) == cudaSuccess &&
-                    igpu_p.integrated != 0 && o.adapt_every > 0 && o.adapt_swaps > 0)
+                    igpu_p.integrated != 0 && o.adapt_every != 0 && o.adapt_swaps > 0)
                     std::fprintf(stderr, "strata generate: WARNING: STRATA_IO_PREFETCH=1 with the adaptive tier on an AMD iGPU (%s): "
                                          "GPU resets were seen with this combination under memory pressure (Radeon 780M); "
                                          "--adapt-every 100000 avoided them. Continuing as asked.\n", igpu_p.gcnArchName);
@@ -2188,11 +2183,13 @@ int Model::build_hit_tables(bool dumping_layers) {
     return 0;
 }
 
-cudaError_t Model::put_residency(int32_t* dst) const {
+cudaError_t Model::put_residency(int32_t* dst) const { return put_residency(dst, host_res); }
+
+cudaError_t Model::put_residency(int32_t* dst, const std::vector<int32_t>& slots) const {
     // The residency table is read by kernels on non-blocking streams, which do not wait for the legacy stream a plain
     // cudaMemcpy runs on, and a pageable copy can return before its DMA has landed: each upload waits for its own copy
     // (the current device's legacy stream, stream 0 - nothing else; HIP has no cudaStreamLegacy name, #550).
-    const cudaError_t e = gpu::copy(dst, host_res.data(), host_res.size() * sizeof(int32_t), cudaMemcpyHostToDevice);
+    const cudaError_t e = gpu::copy(dst, slots.data(), slots.size() * sizeof(int32_t), cudaMemcpyHostToDevice);
     return e != cudaSuccess ? e : gpu::synchronize_stream(nullptr);
 }
 
@@ -2303,7 +2300,7 @@ bool Model::is_cpu_share_default_ok() {
     return false;
 }
 
-void Model::arm_prompt_cpu_share() {
+void Model::arm_prompt_cpu_share(double link_gbps) {
 #if defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906)
     constexpr bool cuda = false;
 #else
@@ -2315,7 +2312,8 @@ void Model::arm_prompt_cpu_share() {
                                                            strata::settings().is_on("split-cpu-share", true), cuda) &&
         !o.no_pool &&
         strata::prefill::share_rules::default_share_has_work(xcache.resident(), (int64_t) (g.n_layers * g.n_expert)) &&
-        is_cpu_share_default_ok());   // H11
+        is_cpu_share_default_ok(),   // H11
+        cuda && !multi_gpu ? strata::prefill::share_rules::few_experts_share_limit(g.n_expert, link_gbps) : 0);
 }
 
 void Model::use_expert_source(strata::core::ExpertSource& source) { srcp = drive.d.src = &source; }

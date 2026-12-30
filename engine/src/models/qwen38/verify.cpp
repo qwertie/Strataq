@@ -32,6 +32,7 @@
 #include <intrin.h>
 #endif
 
+#include "strata/models/qwen38/lent_window.hpp"
 #include "strata/models/qwen38/native_head.hpp"
 #include "strata/base/gpu/on_device.hpp"
 #include "strata/base/gpu/traffic.hpp"
@@ -50,6 +51,7 @@
 #include "strata/models/qwen38/kernels/gr.hpp"
 #include "strata/models/qwen38/kernels/kv_q4.hpp"
 #include "strata/models/qwen38/kernels/kv_q8.hpp"
+#include "strata/common/kernels/mma_card.hpp"
 #include "strata/common/kernels/native_mmvq.hpp"
 #include "strata/core/dispatch_stats.hpp"
 #include "strata/models/qwen38/kernels/native_gr_postops.hpp"
@@ -166,6 +168,13 @@ RouteResidentCfg& route_resident_cfg() {
     return c;
 }
 inline bool g_lfuse_gate() { static const bool on = strata::settings().is_on("lfuse-gate", true); return on; }
+/// Whether to compute the shared expert's gate and up products in one launch (the same bits as two) on the current
+/// card even without the rest of lfuse.  It was faster at every window size on an RTX 3080 and a 3060; other cards of
+/// compute capability 8.x follow them.
+inline bool is_pair_faster() {
+    const int cc = strata::kernels::get_mma_card().cc;
+    return cc >= 80 && cc < 90;
+}
 inline bool g_lfuse_pair() { static const bool on = strata::settings().is_on("lfuse-pair", true); return on; }
 inline bool g_qdedup() { static const bool on = strata::settings().is_on("verify-qdedup", false); return on; }
 // S26 STRATA_QFUSE=1: activation q8_1 images written by their producers (the GDN output norm) - the same bytes
@@ -525,6 +534,18 @@ void Verifier::serve_request(const strata::models::LaneRequest& req, strata::mod
     if (pool_ != nullptr) {
         strata::models::LaneRequest r = req;
         if (!gpu_plan_) r.gpu = nullptr;   // (the pool plans the GPU's share itself)
+        if (r.gpu != nullptr && !lenders_.empty()) {
+            on_gpus_.assign(r.gpu, r.gpu + r.tokens * r.k);
+            computed_entries += (int64_t) on_gpus_.size();
+            for (size_t i = 0; i < on_gpus_.size(); ++i) {
+                const bool is_lent = r.ids[i] >= 0 && r.ids[i] < g_->n_expert &&
+                                     std::any_of(lenders_.begin(), lenders_.end(),
+                                                 [&](const auto* lender) { return lender->holds(l, r.ids[i]); });
+                computed_twice += is_lent && on_gpus_[i];
+                on_gpus_[i] |= is_lent;
+            }
+            r.gpu = on_gpus_.data();
+        }
         pool_(pool_user_, r, answer);
     }
     progress_tick();
@@ -765,8 +786,11 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
               mapped(64, (void**) &h_flagA_, (void**) &m_flagA_) &&
               mapped(64, (void**) &h_flagB_, (void**) &m_flagB_) &&
               mapped(64, (void**) &h_plan_err_, (void**) &m_plan_err_) &&
-              lane_box_.init(2, (int) T, (int) K, (int) N, true, err);   // (2: a window's two row groups in flight)
+              lane_box_.init(2, (int) T, (int) K, (int) N, true, err,
+                             (int) lenders_.size());   // (2: a window's two row groups in flight)
     if (!ok) { err = "verify: mapped staging allocation failed " + strata::core::pin_exhausted_hint(); return false; }
+    for (size_t h = 0; h < lenders_.size(); ++h)
+        lenders_[h]->set_mailbox(lane_box_, (int) h);
     // the GPU plan: counts(4) | start(cap+1) | dst(cap) | tok(cap) | pad | ptr(cap u64) | ptr2(cap u64) | start2(cap+1)
     // | pad
     {
@@ -1908,7 +1932,12 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             return false;
         }
         stamp(l, 16, grp);
-        const bool q8_ffn = gr_read_group(1, true, inj_, inj2_);   // true: nat_xq_ holds the MoE input's q8_1 (STRATA_QFUSE)
+        bool q8_ffn = gr_read_group(1, true, inj_, inj2_);   // true: nat_xq_ holds the MoE input's q8_1 (STRATA_QFUSE)
+        const bool lends = !lenders_.empty() && !ar_on();
+        if (lends && !q8_ffn) {   // (the request for the lenders takes it)
+            quantize_q8_1_rows(xm, n, N, nat_xq_ + (size_t) tb * (N / 32) * 36, cs);
+            q8_ffn = true;
+        }
         stamp(l, 32, grp);   // the profile only: the FFN-side read ends here, the router starts
         // with CPU experts in the window the shared expert forks off once the doorbell is published (it no longer
         // competes with it for the GPU's first microseconds); STRATA_SH_FORK_LATE=0 forks at the top as before
@@ -1928,7 +1957,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         const WeightRef* w_sgi = lfuse_on(n) && g_lfuse_gate() ? v.get("ffn_gate_inp_shexp.weight") : nullptr;
         const bool biased = are_picks_biased();
         const bool fuse_rpp = dec_batch && n == 1 && w_router != nullptr && native_router_enabled() && NE == 512 &&
-                              K == 10 && !biased && route_resident_cfg().margin <= 0.0f && !may_drop_rows &&
+                              K == 10 && !biased && route_resident_cfg().margin <= 0.0f && !may_drop_rows && !lends &&
                               (ar_on() || (gpu_plan_ && !always_publish_ && hits_.d_res != nullptr));
         bool sg_ready = false;
         if (dec_batch && n >= 1 && w_router != nullptr && native_router_enabled() && NE == 512 && K == 10) {
@@ -2016,7 +2045,8 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                                              !always_publish_ ? layer_res : nullptr,
                                              (int) g.n_expert, n, (int) K, (int) N, (int) l, grp | tb << 8, ring, cs,
                                              gpu_plan_ ? pl + 5 + (int64_t) max_t_ * K : nullptr,
-                                             gpu_plan_ ? pl + 1 : nullptr);
+                                             gpu_plan_ ? pl + 1 : nullptr,
+                                             lends ? nat_xq_ + (size_t) tb * (N / 32) * 36 : nullptr);
             }
         }
         strata::kernels::count_routing((biased ? uids_ : ids_) + tb * K, n, (int) K, (int) K, (int) l, cs);
@@ -2073,7 +2103,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 shared_expert_multi(n, xm, sh_bf16_ + tb * N, nsw, (const uint16_t*) wgi->data, sh_gate_ + (size_t) tb * g.n_ff,
                                     sh_up_ + (size_t) tb * g.n_ff, sh_g_ + tb, shared_ + tb * N, N, g.n_ff, sh_stream,
                                     qdedup ? (const void*) (nat_xq_ + (size_t) tb * (N / 32) * 36) : nullptr,
-                                    (sg_ready ? 1 : 0) | (lfuse_on(n) && g_lfuse_pair() ? 2 : 0));
+                                    (sg_ready ? 1 : 0) | (g_lfuse_pair() && (lfuse_on(n) || is_pair_faster()) ? 2 : 0));
                 sg_gated_[grp] = sg_ready;
             } catch (const std::exception& e) {
                 err = std::string("verify shared expert: ") + e.what();
@@ -3113,8 +3143,11 @@ bool Verifier::run_slot_rows(const int* rows, int S, const int32_t* tokens, cons
     } else {
         if (h_done_ != nullptr)
             h_done_[0] = h_done_[1] = 0;
-        if (!launch_window(rows, S, "verify: batch launch: ", err))
+        if (!launch_lenders(S, err) || !launch_window(rows, S, "verify: batch launch: ", err)) {
+            if (!lenders_.empty())   // (one may wait for the window's requests)
+                (void) release_gpu_waits(5000);
             return false;
+        }
     }
     direct_ = direct;
     // with the next window launched early, the sampling is queued before it and the host waits for this one only
@@ -3193,6 +3226,8 @@ bool Verifier::run_slot_rows(const int* rows, int S, const int32_t* tokens, cons
                 if (q != cudaErrorNotReady && !lane_->answered(lane_id_, want)) {
                     err = "verify batch: layer " + std::to_string(l) + " never rang (" +
                           (q == cudaSuccess ? std::string("graph finished") : std::string(cudaGetErrorString(q))) + ")";
+                    if (!lenders_.empty())
+                        (void) release_gpu_waits(5000);
                     return false;
                 }
             }
@@ -4003,6 +4038,11 @@ bool Verifier::launch_window(const int* rows, int S, const char* what, std::stri
         return true;
     err = what + err + released_note(release_gpu_waits(5000));
     return false;
+}
+
+bool Verifier::launch_lenders(int rows, std::string& err) {
+    return ar_on() || std::all_of(lenders_.begin(), lenders_.end(),
+                                  [&](strata::qwen38::LentWindow* lender) { return lender->launch(rows, err); });
 }
 
 bool Verifier::wait_window_end(int stamp, std::string& err) {

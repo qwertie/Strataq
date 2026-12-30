@@ -28,32 +28,10 @@ static bool handoff_pipe_worker() {
     static const bool v = strata::settings().is_on("handoff-pipe-worker", true);
     return handoff_pipe_pieces() > 0 && v;
 }
-// S23 (opt-in STRATA_HC_UPMIX=1): the hyper-connection read's up projection and gr_mix_r as one kernel (gr_upmix: gfx11,
-// and CUDA sm_80+ on chunks of 33+ tokens - there, with CUDA 13.3 on an RTX 5090, cuBLAS's up GEMM sums K in the fused
-// kernel's order and the read is the default pair's bits: gr_upmix_parity, STRATA_HC_UPMIX_CHECK);
-// STRATA_HC_UPMIX_CHECK=N also runs the default pair on the first N reads and reports the difference of `mixed`
-static int64_t pf_switch_min_t() {   // S23: STRATA_PF_SWITCH_MIN_T=N - the rounding-level prompt switches only on chunks of
-    // N or more tokens (shorter prompts keep the default numerics, and their outputs; the switches pay on long ones)
-    static const int64_t v = (int64_t) strata::settings().i64_or("pf-switch-min-t", 0);
-    return v;
-}
 // STRATA_PF_DM16 (gfx11, the F16 fused expert kernels): the down rows go to the combine as FP16 instead of FP32 (half the bytes written and read)
 inline bool pf_dm16() {
     static const bool on = strata::settings().is_on("pf-dm16", false);
     return on;
-}
-inline bool hc_upmix() {
-    static const bool v = strata::settings().is_on("hc-upmix", false);
-    return v;
-}
-// CUDA: the fused read only on chunks of 33+ tokens - below that cuBLAS's up GEMM takes another kernel, rounding-level
-// apart, so short chunks keep the default pair
-inline int64_t hc_upmix_min_t() {
-#if defined(__HIPCC__)
-    return 0;
-#else
-    return 33;
-#endif
 }
 // one MMQ product range: experts [a, b) of the layer's order, and its relative bounds' offset in the bounds table
 struct MoeRange { int32_t a, b, rel; };
@@ -130,8 +108,10 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                            (ss.ple.w.key_bf16 != nullptr || ss.ple.w.key_native_data != nullptr) &&
                            m.region_bytes / ((uint64_t) (3 * g.hc_dim() + N + 4) * 4 + (uint64_t) N * 2 + 4096) >= 64;
     const int32_t prev0[2] = {prev[0], prev[1]};
-    auto ple_gather = [&m, &ss, tokens, n, prev0, C](int64_t c0, int buf, std::string& e) -> bool {
+    auto ple_gather = [this, &m, &ss, tokens, n, pos0, prev0, C](int64_t c0, int buf, std::string& e) -> bool {
         const int64_t T = std::min(C, n - c0);
+        if (wait_for_rows)
+            wait_for_rows(pos0 + c0 + T);
         auto at = [&](int64_t i) { return i < 2 ? prev0[i] : (int32_t) tokens[i - 2]; };   // prev0, then the tokens
         int32_t pv[2] = {at(c0), at(c0 + 1)};
         for (int64_t t = 0; t < T; ++t) {
@@ -155,9 +135,45 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
     std::future<bool> ple_next;             // declared after everything it reads: an early return waits for it
     int ple_buf = 0;
 
+    struct CopiesArrive {   // however the run ends: the copies' owner may use or drop them then
+        StateCopier* copier = nullptr;
+        std::vector<core::RunningStateCopy*> copies;
+        ~CopiesArrive() {
+            if (copier && !copier->finish())
+                for (core::RunningStateCopy* copy : copies)
+                    copy->at = -1;
+        }
+    } copies_arrive;
+    // the restore points' copies of the running state, and the start's, which is a point at the first chunk's first row
+    std::vector<core::RunningStateCopy*> state_copies = points;
+    if (start != nullptr)
+        state_copies.insert(state_copies.begin(), start);
+    core::ConversationStateSizes state_sizes;
+    if (!state_copies.empty()) {
+        if (!core::conversation_session_sizes(g, ss, state_sizes, err))
+            return false;
+        if (!m.state_copier)
+            m.state_copier = std::make_unique<StateCopier>(m.device);
+        copies_arrive.copier = m.state_copier.get();
+        copies_arrive.copies = state_copies;
+        for (core::RunningStateCopy* copy : state_copies)
+            m.state_copier->prepare([copy, &ss, &g] {
+                std::string ignored;
+                return core::resize_running_copy(ss, g, *copy, ignored);
+            });
+    }
+    const size_t indexer_bytes = state_sizes.tail + state_sizes.dead + state_sizes.block_pos;
+    // where a part of the running state is in a copy's vector for it (conversation_snapshot.hpp)
+    const auto get_gdn_offset = [&](int64_t ordinal) {
+        return (size_t) (ordinal - ss.gdn_ord0) * gdn_floats * sizeof(float);
+    };
+    const auto get_indexer_offset = [&](int64_t ordinal) {
+        return (ss.ple_hist ? state_sizes.ple : 0) + (size_t) (ordinal - ss.qsa_ord0) * indexer_bytes;
+    };
     if (hand_in_ == nullptr) stopped_at_ = -1;
     for (int64_t c0 = 0; c0 < n; c0 += C) {
-        if (is_stopped(err)) return false;
+        // (with `start` a run is given up in a layer, where what is left of the state before it can be copied)
+        if ((start == nullptr || c0 > 0) && is_stopped(err)) return false;
         m.pacer.restart();
         // the first stage: end the run before this chunk (every chunk before it is handed on; the caller's drain
         // waits for the later stages to read them)
@@ -344,6 +360,31 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
         }
 
         int64_t qsa_index = 0, gdn_index = 0;
+        // the copies this chunk takes of a part of the running state, at `offset` in their vector `part`
+        const auto get_copies = [&](std::vector<uint8_t> core::RunningStateCopy::*part, size_t offset) {
+            Impl::PointCopies copies;
+            for (core::RunningStateCopy* copy : state_copies)
+                if (copy == start ? c0 == 0 : copy->at > p0 && copy->at <= p0 + T)
+                    copies.push_back({copy == start ? 0 : copy->at - p0, &(copy->*part), offset});
+            return copies;
+        };
+        // Copies to `start` what the layers from `layer` on still hold of it, as the run is given up there
+        const auto finish_start = [&](int64_t layer) {
+            if (start == nullptr || c0 > 0)
+                return true;
+            bool ok = true;
+            if (layer <= 1 && ss.ple_hist != nullptr)
+                ok = m.state_copier->copy(start->unpaged, 0, ss.ple_hist, state_sizes.ple, m.cs);
+            for (int64_t j = ss.gdn_ord0; ok && j < ss.gdn_ord0 + ss.gdn_alloc; ++j)
+                if (j >= gdn_index)
+                    ok = m.state_copier->copy(start->gdn, get_gdn_offset(j), ss.gdn_state + get_gdn_offset(j) / 4,
+                                              gdn_floats * sizeof(float), m.cs);
+            for (int64_t j = ss.qsa_ord0; ok && j < ss.qsa_ord0 + ss.qsa_alloc; ++j)
+                if (j >= qsa_index)
+                    ok = m.copy_state_to({0, &start->unpaged, get_indexer_offset(j)},
+                                         m.get_indexer_state(ss.qsa_states[j], s));
+            return ok && m.state_copier->finish();
+        };
         for (int64_t l = 0; l < LB; ++l) (core::is_qsa_layer(g, l) ? qsa_index : gdn_index) += 1;
         int64_t kv_pending = -1;
         auto kv_prefetch_after = [&](int64_t layer, int64_t ordinal) -> bool {
@@ -616,6 +657,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
         };
         host_setup_ms += ms_since(tsetup);
         bool normed = false;   // F-2: the previous half's write already normed R for this half (grs, xn16)
+        // the residual's rows as BF16 from the first read on that no n-gram rows come after, until the last write
+        uint16_t* narrow = nullptr;
         // #579 #613 (opt-in diagnosis, STRATA_PF_STEP_SYNC=1): the compute and copy streams are waited for after each
         // step named below, a step that took over 250 ms is logged, and a stall's report names the step it is in.
         // Slower (a sync per step); the bytes are the same.
@@ -634,7 +677,12 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
             if (T >= kPacedTokens) {
                 const int64_t finished = m.pacer.finish_step(cs);
                 if (on_progress) on_progress(p0 + T * finished / (LE - LB + 1));
-                if (next_ == nullptr && hand_in_ == nullptr && is_stopped(err)) return false;
+            }
+            const bool may_stop = T >= kPacedTokens || (start != nullptr && c0 == 0 && l == LB);
+            if (may_stop && next_ == nullptr && hand_in_ == nullptr && is_stopped(err)) {
+                if (!finish_start(l))
+                    err = "prefill: the copy of the running state before a stopped read failed";
+                return false;
             }
             core::progress_beat();   // the serve watchdog: a prompt chunk of 8192 tokens is still moving
             if (l > LB) pf_step("reading the prompt (batched, step sync): the experts and the rest of layer", l - 1);
@@ -646,7 +694,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
             }
             // ---- the PLE block at layer 1 (batched or token by token)
             if (l == 1 && ple_on &&
-                !m.run_ple_block(ss.ple.w, ss.ple.hist, ss.ple.scratch, T, ple_batch, pt, stats_.ms_ple, err)) {
+                !m.run_ple_block(ss.ple.w, ss.ple.hist, ss.ple.scratch, T, ple_batch,
+                                 get_copies(&core::RunningStateCopy::unpaged, 0), pt, stats_.ms_ple, err)) {
                 return false;
             }
             for (int half = 0; half < 2; ++half) {
@@ -662,13 +711,21 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     hc_upmix() && T >= std::max(pf_switch_min_t(), hc_upmix_min_t()) && !gr_unfused() && !m.lo16_lo &&
                     !m.mixed_bf_lo;
                 hc_opts.detail_marks = true;
+                if (!narrow && !normed && narrow_residual() && m.narrow && hc_opts.allow_upmix && !xf16 && ldx == D &&
+                    !m.xn16_lo && !(l == 0 && ple_on)) {
+                    pt.mark(kPfHc, cs);
+                    narrow = m.narrow;
+                    gr_narrow(m.R, narrow, T, cs);
+                }
+                hc_opts.narrow = narrow;
                 if (!m.run_hc_read(v, l, half, T, normed, hc_opts, pt, err))
                     return false;
                 if (half == 0 && !core::is_qsa_layer(g, l)) {
                     // ======================= GDN =======================
                     float* state = ss.gdn_state + (size_t) (gdn_index - ss.gdn_ord0) * gdn_floats;
                     const int64_t ld_y = pf_pad() && T >= std::max<int64_t>(pf_switch_min_t(), 64) ? ZV + ZV_PAD : 0;
-                    if (!m.run_gdn_layer(v, state, T, ld_y, pt, err))
+                    if (!m.run_gdn_layer(v, state, T, ld_y,
+                                         get_copies(&core::RunningStateCopy::gdn, get_gdn_offset(gdn_index)), pt, err))
                         return false;
                     ++gdn_index;
                 } else if (half == 0) {
@@ -681,7 +738,9 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     qsa_opts.kv_pending = &kv_pending;
                     qsa_opts.kv_qsa_index = qsa_index;
                     qsa_opts.pf_step = pf_step;
-                    if (!m.run_qsa_layer(v, ss.qsa_states[qsa_index], s, l, p0, T, qsa_opts, pt, err))
+                    if (!m.run_qsa_layer(v, ss.qsa_states[qsa_index], s, l, p0, T, qsa_opts,
+                                         get_copies(&core::RunningStateCopy::unpaged, get_indexer_offset(qsa_index)),
+                                         pt, err))
                         return false;
                     ++qsa_index;
                     if (!kv_prefetch_after(l + 1, qsa_index))
@@ -730,6 +789,11 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     const bool fused_l = (use_mmq || fused_only) && stream_all && no_peer && lay.native && !had_gu && !had_d &&
                                          fused::native_supported(mmq_gt, mmq_dt, N, kFF);
                     bool dm16_used = false;   // STRATA_PF_DM16: this layer's down rows are FP16 (fused::dm_f16_used() after the experts)
+                    // Q6_K and Q8_0 experts in FP16 tiles (moe_f16_tiles.hpp), on the fused kernels' walk: the
+                    // grouping tables in H and the kernels' own H in GU
+                    const bool tiles_l = stream_all && m.moe_layout == MoeLayout::Tiles;
+                    const auto geom = lay.native ? get_native_geometry(lay.fmt[(size_t) l]) : fused::NativeGeom{};
+                    void* const group_tables = tiles_l ? m.H : m.GU;
                     if (m.group_cap > 0 && (fused_l || !use_mmq)) {   // GU / H / Hq are one group's size
                         err = "prefill: STRATA_PF_GROUP_SCRATCH needs MMQ on every layer (a layer took the fused or FP16 path)";
                         return false;
@@ -737,13 +801,14 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     // #583 / #954: the fused layout's GU/H/Xq hold the grouping tables and the int8 rows, sized for
                     // stream_all_min() - 1 tokens of MMQ's rows, so a layer that takes MMQ or the FP16 path at the FULL
                     // chunk would write T*K rows into a (stream_all_min() - 1)*K-row buffer: an illegal access, or a kernel
-                    // that never returns (the first ck() to see it is `prefill mmq: iota`, one prompt later).  fused_layout()
-                    // and fused_ring() keep the shrink and this decision in step; this is the backstop for anything that
-                    // drifts: a clear error, never a hang.
-                    // STRATA_DBG_FORCE_SLOW_LAYER=1 (a test of the backstop): layer 0 counts as one the fused path does not take
+                    // that never returns (the first ck() to see it is `prefill mmq: iota`, one prompt later).
+                    // get_moe_layout() and fused_ring() keep the shrink and this decision in step; this is the
+                    // backstop for anything that drifts: a clear error, never a hang. STRATA_DBG_FORCE_SLOW_LAYER=1 (a
+                    // test of the backstop): layer 0 counts as one the fused path does not take
                     static const bool force_slow = strata::settings().is_on("dbg-force-slow-layer", false);
-                    if ((!fused_l || (force_slow && l == 0)) && m.fused_bufs && T >= stream_all_min()) {
-                        err = "prefill: the fused layout's MoE buffers are too small for layer " + std::to_string(l) +
+                    if (((!fused_l && !tiles_l) || (force_slow && l == 0)) && m.moe_layout != MoeLayout::Mmq &&
+                        T >= stream_all_min()) {
+                        err = "prefill: this layout's MoE buffers are too small for layer " + std::to_string(l) +
                               "'s expert path at a chunk of " + std::to_string(T) + " tokens";
                         return false;
                     }
@@ -761,7 +826,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     bool cpu_arm = true;                  // auto: this layer may share (false: the arm without)
                     int cpu_set = -1;                     // auto: the wall events' set, -1 when not measured
                     bool cpu_cold = false;                // auto: one-time costs in the window (no reading)
-                    if (fused_l) {
+                    if (fused_l || tiles_l) {
                         // this path groups on the GPU, so on_routes and the routed walk's skipping cost a
                         // download of the ids that only they make
                         if (on_routes || rs_on) {
@@ -782,13 +847,16 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         }
                         if (static bool said = false; !said) {
                             said = true;
-                            std::fprintf(stderr, "strata: prompt experts on the fused int8 kernels (STRATA_PF_FUSED=1, "
-                                                 "#136)\n");
+                            std::fprintf(stderr, "strata: prompt experts on %s\n",
+                                         tiles_l ? "FP16 tiles (STRATA_PF_TILES=0 turns them off)"
+                                                 : "the fused int8 kernels (STRATA_PF_FUSED=1, #136)");
                         }
                         pt.mark(kPfGather, cs);
                         // the layer's input to int8 once per token; the rows of each expert from the router's ids
-                        fused::quantize_act_native(m.mixed, T, N, m.Xq, m.cs);
-                        fused::group(m.ids, T * K, (int) K, (int) m.g->n_expert, m.GU, m.slot_dev, m.src_dev, m.cs);
+                        if (tiles_l) f16_tiles::scale_input(m.mixed, T, m.Xq, m.cs);
+                        else fused::quantize_act_native(m.mixed, T, N, m.Xq, m.cs);
+                        fused::group(m.ids, T * K, (int) K, (int) m.g->n_expert, group_tables, m.slot_dev, m.src_dev,
+                                     m.cs);
                         // launches over the experts in id order, each at most kMaxBatch experts (STRATA_PF_BATCH: below)
                         // of which at most a third of the ring streamed: the next batch's blobs arrive while one computes.
                         // An expert the routing did not pick has no tiles; its ring slot is given back with its batch.
@@ -803,7 +871,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             const int n = strata::settings().int_or("pf-batch", 0);
                             return n > 0 ? std::min(n, fused::kBatchRoom) : fused::kMaxBatch;
                         }();
-                        const bool wide = pf_batch > fused::kMaxBatch && fused::native_wide(N, kFF);
+                        const bool wide = !tiles_l && pf_batch > fused::kMaxBatch && fused::native_wide(N, kFF);
                         const int per_launch = wide ? pf_batch : std::min(pf_batch, fused::kMaxBatch);
                         for (int32_t e = 0; e < m.g->n_expert;) {
                             fused::Batch b;
@@ -838,19 +906,19 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             }
                             pt.mark(kPfGemmGU, cs);
                             fused::want_dm_f16(pf_dm16() && rows_cpu == 0 && ((reinterpret_cast<uintptr_t>(m.shared) | reinterpret_cast<uintptr_t>(m.bo)) & 15) == 0);
-                            const auto& f = lay.fmt[(size_t) l];
-                            const fused::NativeGeom ng{f.gu_type, f.d_type, f.gu_row, f.d_row, f.up_off, f.down_off,
-                                                       f.n_embd, f.n_ff};
-                            if (wb) {
+                            if (tiles_l) {
+                                f16_tiles::run(b, geom, (int) m.g->n_expert, T * K, group_tables, m.Xq, T, m.src_dev,
+                                               m.GU, reinterpret_cast<uint16_t*>(m.Dm), m.cs);
+                            } else if (wb) {
                                 wb->e0 = b.e0;
                                 wb->e1 = b.e1;
-                                fused::experts_native(*wb, ng, (int) m.g->n_expert, T * K, m.GU, m.Xq, m.src_dev,
+                                fused::experts_native(*wb, geom, (int) m.g->n_expert, T * K, m.GU, m.Xq, m.src_dev,
                                                       m.H, m.Dm, m.cs);
                             } else {
-                                fused::experts_native(b, ng, (int) m.g->n_expert, T * K, m.GU, m.Xq, m.src_dev, m.H,
+                                fused::experts_native(b, geom, (int) m.g->n_expert, T * K, m.GU, m.Xq, m.src_dev, m.H,
                                                       m.Dm, m.cs);
                             }
-                            dm16_used = fused::dm_f16_used();
+                            dm16_used = tiles_l || fused::dm_f16_used();
                             for (size_t kk = k0; kk < k; ++kk) {
                                 gpu::record_event(m.used[kk % (size_t) m.ring], m.cs);
                                 m.used_of[kk % (size_t) m.ring] = (int) (kk % (size_t) m.ring);
@@ -1684,9 +1752,11 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         // (fused: GU and H hold the grouping tables and int8 rows, not floats)
                         // (the CPU's rows, the last rows_cpu of GU and H, are never written by the GPU: not checked)
                         const int64_t gpu_rows = T * K - rows_cpu;
-                        const int64_t bgu = fused_l || m.group_cap > 0 ? 0 : bad(m.GU, gpu_rows * kFF2), bdm = bad(m.Dm, T * K * N),
+                        const bool floats = !fused_l && !tiles_l;
+                        const int64_t bgu = !floats || m.group_cap > 0 ? 0 : bad(m.GU, gpu_rows * kFF2),
+                                      bdm = dm16_used ? 0 : bad(m.Dm, T * K * N),
                                       bbo = bad(m.bo, T * N), bsh = bad(m.shared, T * N), bsg = bad(m.sg, T), bw = bad(m.w, T * K);
-                        const int64_t bh = m.H && !fused_l && m.group_cap == 0 ? bad(m.H, gpu_rows * kFF) : -1;   // (group scratch: the last range's rows)
+                        const int64_t bh = m.H && floats && m.group_cap == 0 ? bad(m.H, gpu_rows * kFF) : -1;   // (group scratch: the last range's rows)
                         static int64_t reported = -1;
                         if ((bgu || bdm || bbo || bsh || bsg || bw || bh > 0) && reported != stats_.chunks) {
                             reported = stats_.chunks;
@@ -1710,7 +1780,13 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     wnn = need(vn, half == 0 ? "hc_ffn_norm.weight" : "hc_attn_norm.weight", err);
                     if (!wnn) return false;
                 }
-                if (wnn) {
+                if (narrow && fuse) {
+                    if (!m.write_read_narrow(narrow, m.bo, core::LayerView(*m.wt, nl), half ^ 1, T, err)) return false;
+                    normed = true;
+                } else if (narrow) {
+                    gr_write_wide(narrow, m.bo, m.inj, m.R, T, m.cs);
+                    narrow = nullptr;
+                } else if (wnn) {
                     gr_write_norm_rs(m.R, m.bo, m.inj, HC, (const float*) wnn->data, EPS, m.grs, m.xn16, T, m.cs,
                                      m.xn16_lo, ldx, xf16);
                     normed = true;
@@ -1839,6 +1915,10 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
         }
         std::fprintf(stderr, "strata KV prefetch: %lld layer prefixes, single existing staging pool\n",
                      (long long) kv_prefetches);
+    }
+    if (!state_copies.empty() && !m.state_copier->finish()) {
+        err = "prefill: a restore point's copy of the running state failed";
+        return false;
     }
     stats_.ms_total += ms_since(t_start);
     if (strata::kernels::qsa_two_pass_on()) {   // STRATA_SELECT_TWO_PASS: what the two-pass scorer did in this prompt

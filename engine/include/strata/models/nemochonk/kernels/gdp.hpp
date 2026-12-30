@@ -32,7 +32,8 @@ struct GdpRows {
 ///
 /// `y` (rows of [24][64], or null) gets the outputs; `gamma` is the output norm's weight [24][64].  The state is
 /// written back only with `write_state`.  A window of guessed tokens runs without it, and those that are kept again with
-/// it and without outputs.  How the tokens are cut into runs does not change a bit of the results.
+/// it and without outputs.  How the tokens are cut into runs of up to 16 does not change a bit of the
+/// results; longer ones take other kernels on NVIDIA cards, which round differently.
 void gdp_scan(float* state, const GdpRows& rows, const float* gamma, float eps, float* y, int n_tok, bool write_state,
               void* stream);
 

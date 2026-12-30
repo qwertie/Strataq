@@ -21,7 +21,8 @@ add_library(strata_mxfp4_rows STATIC src/common/kernels/cpu/mxfp4_rows.cpp)
 target_include_directories(strata_mxfp4_rows PUBLIC include)
 # Plan v0.3 P6: speculation components that need no GPU.
 add_library(strata_spec STATIC src/common/spec/suffix_drafter.cpp
-            src/common/spec/draft_policy.cpp src/common/spec/draft_source.cpp src/common/spec/step.cpp)
+            src/common/spec/draft_policy.cpp src/common/spec/draft_source.cpp src/common/spec/series_drafter.cpp
+            src/common/spec/step.cpp src/common/spec/window_planner.cpp)
 target_include_directories(strata_spec PUBLIC include)
 # The engine side of the server's line protocol (src/common/serve): no GPU.
 add_library(strata_serve STATIC src/common/serve/protocol.cpp src/common/serve/request.cpp
@@ -128,6 +129,9 @@ if(STRATA_BUILD_TESTS)
   add_executable(suffix_drafter_test src/common/spec/suffix_drafter_test.cpp)
   target_link_libraries(suffix_drafter_test PRIVATE strata_spec)
   add_test(NAME suffix_drafter_test COMMAND suffix_drafter_test)
+  add_executable(series_drafter_test src/common/spec/series_drafter_test.cpp)
+  target_link_libraries(series_drafter_test PRIVATE strata_spec)
+  add_test(NAME series_drafter_test COMMAND series_drafter_test)
   add_executable(draft_policy_test src/common/spec/draft_policy_test.cpp)
   target_link_libraries(draft_policy_test PRIVATE strata_spec)
   add_test(NAME draft_policy_test COMMAND draft_policy_test)
@@ -177,7 +181,7 @@ if(STRATA_BUILD_TESTS)
   target_include_directories(gated_proposal_test PRIVATE include)
   add_test(NAME gated_proposal_test COMMAND gated_proposal_test)
   # the admission law of that packet, enumerated exactly (no Monte Carlo), in the three gate modes (CPU)
-  add_executable(spec_admission_test src/common/spec/spec_admission_test.cpp src/common/spec/draft_policy.cpp)
+  add_executable(spec_admission_test src/common/spec/spec_admission_test.cpp)
   target_include_directories(spec_admission_test PRIVATE include)
   add_test(NAME spec_admission_default COMMAND ${CMAKE_COMMAND} -E env --unset=STRATA_SPEC_PROB_GATE $<TARGET_FILE:spec_admission_test>)
   add_test(NAME spec_admission_pick COMMAND ${CMAKE_COMMAND} -E env STRATA_SPEC_PROB_GATE=pick $<TARGET_FILE:spec_admission_test> pick)

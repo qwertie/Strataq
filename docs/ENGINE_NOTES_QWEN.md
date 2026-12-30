@@ -9,8 +9,8 @@ Part of [ENGINE_NOTES.md](ENGINE_NOTES.md), which lists all the parts.
 
 ## Rows per step, lookahead and conversations at once (strata-qwen4)
 
-strata-qwen4 decodes each step as one pass of up to 8 rows in a default CUDA build, 16 in HIP ("rows per step";
-`kVerifyMaxT`). `STRATA_WINDOW_MAX_T` can set the build's limit to 8, 12 or 16. Each conversation that decodes gets a
+strata-qwen4 decodes each step as one pass of up to 16 rows (`kVerifyMaxT`; `STRATA_WINDOW_MAX_T` can set the build's
+limit to 8, 12 or 16), 8 by default ("rows per step"; a lookup's guesses may take more, `--lookup-rows`). Each conversation that decodes gets a
 row for its next token; the rows left over go to the drafter's
 guesses, shared evenly, at most "lookahead" per conversation ([MEMORY_MANAGER_PLAN.md](MEMORY_MANAGER_PLAN.md#how-rows-are-shared-the-owners-rule)).
 Both, and the conversations at once, change while the engine runs (the Memory panel, `set`).
